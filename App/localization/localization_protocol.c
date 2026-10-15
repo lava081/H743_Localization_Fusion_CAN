@@ -1,0 +1,5 @@
+#include "localization_protocol.h"
+#include <string.h>
+uint16_t Localization_Crc16(const uint8_t *data, size_t length){uint16_t crc=0xFFFFU;size_t i;uint8_t bit;if(data==NULL)return 0U;for(i=0U;i<length;++i){crc^=data[i];for(bit=0U;bit<8U;++bit)crc=(uint16_t)((crc>>1U)^((crc&1U)?0xA001U:0U));}return crc;}
+uint16_t Localization_Pack(const FusionPose_t *pose, LocalizationPacket_t *packet){if((pose==NULL)||(packet==NULL))return 0U;memset(packet,0,sizeof(*packet));packet->latitude=pose->latitude;packet->longitude=pose->longitude;packet->altitude=pose->altitude;packet->yaw=pose->yaw;packet->velocity=pose->vehicle_speed_mps;packet->accuracy=pose->position_accuracy;packet->fix_status=pose->fix_type;packet->imu_status=pose->imu_valid;packet->timestamp=pose->timestamp_ms;packet->crc=Localization_Crc16((const uint8_t *)packet,offsetof(LocalizationPacket_t,crc));return (uint16_t)sizeof(*packet);}
+uint8_t Localization_Send(const LocalizationPacket_t *packet, LocalizationTransportWrite_t write){if((packet==NULL)||(write==NULL))return 0U;return write((const uint8_t *)packet,sizeof(*packet));}

@@ -1,0 +1,36 @@
+#ifndef RUNTIME_BUDGET_H
+#define RUNTIME_BUDGET_H
+#include <stddef.h>
+#include <stdint.h>
+
+/* Deadlines and ages use modulo uint32 ticks; periods must be < 2^31 ms. */
+int runtime_cycle_sample_valid(uint32_t cycles, uint32_t elapsed_ms, uint32_t core_hz);
+int runtime_due(uint32_t now, uint32_t *next, uint32_t period, uint32_t *skipped);
+uint16_t runtime_dma_position(uint32_t remaining, uint16_t capacity);
+uint32_t runtime_dma_total(uint32_t turns, uint32_t remaining, uint16_t capacity, int transfer_complete_pending);
+
+#define RUNTIME_TX_SLOTS 4U
+#define RUNTIME_TX_MAX_BYTES 1280U
+#define RUNTIME_TX_MAX_AGE_MS 150U
+#define RUNTIME_UART_BYTES_PER_SECOND 10368U /* 90% of 115200/10 */
+#define RUNTIME_LOCALIZATION_RESERVE_BYTES 512U
+
+typedef struct {
+  uint32_t enqueued_ms;
+  uint16_t length;
+  uint8_t data[RUNTIME_TX_MAX_BYTES];
+} runtime_tx_slot_t;
+typedef struct {
+  runtime_tx_slot_t slots[RUNTIME_TX_SLOTS];
+  uint8_t head, tail, count;
+  uint32_t credit_millibytes, credit_ms;
+  uint32_t accepted, completed, full_drops, stale_drops, rate_drops, invalid_drops, errors;
+  uint32_t max_start_age_ms;
+} runtime_tx_queue_t;
+/* Main-loop-owned queue. IRQ completion only raises a flag in main.c. */
+void runtime_tx_init(runtime_tx_queue_t *q, uint32_t now);
+int runtime_tx_push(runtime_tx_queue_t *q, const void *data, size_t length,
+                    uint32_t now, int localization);
+const runtime_tx_slot_t *runtime_tx_front(runtime_tx_queue_t *q, uint32_t now);
+void runtime_tx_complete(runtime_tx_queue_t *q, int success);
+#endif
