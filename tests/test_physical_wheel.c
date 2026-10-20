@@ -27,14 +27,50 @@ static PhysicalWheelSpeed read_latest(void)
 }
 static void reset(void) { tick = 0U; host_irq_mask = 0U; PhysicalWheelSpeed_HostReset(); }
 
+/* 160 encoded pulses/s represents one wheel revolution/s, not 80/s
+ * and not a count of the high/low framing edges of each encoded pulse.
+ * Pulses straddle arbitrary DMA chunks; extra marker/glitch edges must not
+ * double the inferred frequency. Expected distance uses independent geometry. */
+static void revolution_ms(unsigned *sample_index, unsigned reverse, unsigned noise)
+{
+  uint16_t samples[200];
+  for(unsigned j=0;j<100U;++j) {
+    unsigned phase=(*sample_index)++%625U;
+    unsigned left=reverse?20U:10U,right=reverse?10U:20U;
+    samples[2U*j]=phase<left?1500U:1000U;
+    samples[2U*j+1U]=phase<right?1500U:1000U;
+    if(noise && phase>=300U && phase<445U) samples[2U*j]=samples[2U*j+1U]=1500U;
+    if(noise && phase==500U) samples[2U*j]=samples[2U*j+1U]=1500U;
+  }
+  PhysicalWheelSpeed_ProcessDMA(samples,200U);tick++;
+}
+static void test_one_revolution_distance(void)
+{
+  const double circumference=3.14159265358979323846*.650;
+  for(unsigned reverse=0;reverse<2U;++reverse)for(unsigned noise=0;noise<2U;++noise) {
+    reset();unsigned index=0;
+    for(unsigned ms=0;ms<100U;++ms)revolution_ms(&index,reverse,noise);
+    double distance=0;
+    for(unsigned ms=0;ms<1000U;++ms) {
+      revolution_ms(&index,reverse,noise);PhysicalWheelSpeed p=read_latest();
+      assert(p.physical_valid && p.fl_frequency_millihz==160000U && p.fr_frequency_millihz==160000U);
+      assert(p.fl_rpm_milli==(reverse?-60000:60000));
+      assert(p.fr_rpm_milli==(reverse?-60000:60000));
+      distance+=p.physical_vehicle_speed_mps*.001;
+    }
+    assert(fabs(distance-(reverse?-circumference:circumference))<.00001);
+  }
+}
+
 int main(void)
 {
+  test_one_revolution_distance();
   reset();
   assert(!read_latest().physical_valid);
   for (unsigned i = 0; i < 5; i++) period(10U, 20U);
   PhysicalWheelSpeed out = read_latest();
   assert(out.physical_valid && !out.single_wheel_mode && !out.direction_mismatch);
-  assert(fabsf(out.physical_vehicle_speed_mps - 1.245910886F) < 0.00001F);
+  assert(fabsf(out.physical_vehicle_speed_mps - 12.762720155F) < 0.00001F);
   assert(out.fl_frequency_millihz == 1000000U && out.fl_rpm_milli == 375000);
   assert(out.timestamp_ms == 4U && out.age_ms_fl < 2U);
   host_irq_mask = 1U; out = read_latest(); assert(host_irq_mask == 1U); host_irq_mask = 0U;
@@ -63,7 +99,7 @@ int main(void)
   out = read_latest(); assert(out.physical_valid && out.single_wheel_mode && out.wheel_valid_fl && !out.wheel_valid_fr);
   for (unsigned i = 0; i < 500; i++) period(0U, 0U);
   out = read_latest();
-  assert(out.physical_valid && out.physical_vehicle_speed_mps > 0.0F && out.physical_vehicle_speed_mps < 0.003F);
+  assert(out.physical_valid && out.physical_vehicle_speed_mps > 0.0F && out.physical_vehicle_speed_mps < 0.026F);
   for (unsigned i = 0; i < 501; i++) period(0U, 0U);
   out = read_latest(); assert(!out.physical_valid);
   reset();

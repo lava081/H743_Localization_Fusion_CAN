@@ -35,7 +35,7 @@ void runtime_tx_init(runtime_tx_queue_t *q, uint32_t now)
 {
   memset(q, 0, sizeof(*q));
   q->credit_ms = now;
-  q->credit_millibytes = RUNTIME_TX_MAX_BYTES * 1000U;
+  q->credit_millibytes = RUNTIME_TX_BURST_BYTES * 1000U;
 }
 int runtime_tx_push(runtime_tx_queue_t *q, const void *data, size_t length,
                     uint32_t now, int localization)
@@ -43,7 +43,7 @@ int runtime_tx_push(runtime_tx_queue_t *q, const void *data, size_t length,
   if (!data || !length || length > RUNTIME_TX_MAX_BYTES) { q->invalid_drops++; return 0; }
   uint32_t elapsed = now - q->credit_ms;
   uint64_t credit = q->credit_millibytes + (uint64_t)elapsed * RUNTIME_UART_BYTES_PER_SECOND;
-  uint32_t maximum = RUNTIME_TX_MAX_BYTES * 1000U;
+  uint32_t maximum = RUNTIME_TX_BURST_BYTES * 1000U;
   q->credit_millibytes = credit > maximum ? maximum : (uint32_t)credit;
   q->credit_ms = now;
   uint32_t required = (uint32_t)length * 1000U;

@@ -56,7 +56,7 @@ static void rel_payload(uint8_t p[64], uint32_t itow)
   put32(p + 8, 10U);
   put32(p + 12, (uint32_t)-10);
   put32(p + 16, 1U);
-  put32(p + 20, 100U);
+  put32(p + 20, 300U);
   put32(p + 24, (uint32_t)-19000000);
   p[32] = 99; p[33] = (uint8_t)-99; p[34] = (uint8_t)-99; p[35] = 99;
   put32(p + 52, 10000U);
@@ -173,7 +173,9 @@ static void test_relative_heading(void)
   const zed_f9p_stats_t *s = zed_f9p_stats(F9P_B);
   assert(zed_f9p_heading_is_fresh(F9P_B, 0U));
   assert(s->rel_n_mm == 110 && s->rel_e_mm == -110 && s->rel_d_mm == 0);
-  assert(s->baseline_mm == 1010U);
+  assert(s->baseline_mm == 3010U);
+  /* User-restored +180deg mounting; raw baseline remains diagnostic data. */
+  assert(s->last_valid_rel_heading_1e5deg == 17000000);
   assert(s->last_valid_vehicle_heading_1e5deg == 35000000);
   assert(zed_f9p_heading_is_fresh(F9P_B, ZED_F9P_DATA_MAX_AGE_MS));
   assert(!zed_f9p_heading_is_fresh(F9P_B, ZED_F9P_DATA_MAX_AGE_MS+1U));
@@ -285,8 +287,194 @@ static void test_one_hz_receiver_continuity(void)
   }
   assert(zed_f9p_stats(F9P_A)->timeout_events==0U);
 }
+static void resolved_pvt(uint8_t p[92], uint32_t itow)
+{
+  pvt_payload(p, itow);
+  p[11] = 7U; /* validDate, validTime, fullyResolved; not a local clock source */
+}
+static void test_epoch_reacquisition(void)
+{
+  const uint32_t old_times[] = {18000U, 444000U, 18000U, 439654000U};
+  const uint32_t new_times[] = {439654000U, 439648000U, 86401000U, 18000U};
+  uint8_t p[92], rel[64], status[16] = {0};
+  for (unsigned k = 0; k < 4U; k++) {
+    f9p_id_t id = (k & 1U) ? F9P_A : F9P_B;
+    const zed_f9p_stats_t *s;
+    zed_f9p_init();
+    pvt_payload(p, old_times[k]); p[21] = 0U;
+    emit(id, 1, 7, p, sizeof(p), 100U, false);
+    rel_payload(rel, old_times[k]); put32(rel + 60, 1U);
+    emit(id, 1, 0x3c, rel, sizeof(rel), 100U, false);
+    for (unsigned i = 0; i < 3U; i++) {
+      resolved_pvt(p, new_times[k] + i * 1000U);
+      emit(id, 1, 7, p, sizeof(p), 2000U + i * 1000U, false);
+      s = zed_f9p_stats(id);
+      if (i < 2U) {
+        assert(!s->pvt_valid && s->epoch_resyncs == 0U);
+        assert(zed_f9p_latest(id)->timestamp_ms == 100U);
+      }
+    }
+    assert(s->pvt_valid && s->epoch_resyncs == 1U);
+    assert(zed_f9p_latest(id)->timestamp_ms == 4000U);
+    assert(!zed_f9p_heading_is_fresh(id, 4000U));
+    rel_payload(rel, new_times[k] + 2000U);
+    emit(id, 1, 0x3c, rel, sizeof(rel), 4001U, false);
+    assert(zed_f9p_heading_is_fresh(id, 4001U));
+    /* Old-domain position, heading and loss-of-fix cannot poison the new one. */
+    resolved_pvt(p, old_times[k] + 1000U);
+    emit(id, 1, 7, p, sizeof(p), 4002U, false);
+    rel_payload(rel, old_times[k] + 1000U);
+    emit(id, 1, 0x3c, rel, sizeof(rel), 4002U, false);
+    put32(status, old_times[k] + 1000U);
+    emit(id, 1, 3, status, sizeof(status), 4002U, false);
+    assert(s->pvt_valid && s->heading_valid && s->epoch_resyncs == 1U);
+    assert(zed_f9p_latest(id)->timestamp_ms == 4000U);
+    /* A failure in the current epoch still revokes both immediately. */
+    put32(status, new_times[k] + 2000U);
+    emit(id, 1, 3, status, sizeof(status), 4003U, false);
+    assert(!s->pvt_valid && !s->heading_valid);
+    resolved_pvt(p, new_times[k] + 2000U);
+    emit(id, 1, 7, p, sizeof(p), 4004U, false);
+    assert(!s->pvt_valid); /* same failed epoch cannot revive */
+    resolved_pvt(p, new_times[k] + 3000U);
+    emit(id, 1, 7, p, sizeof(p), 5000U, false);
+    assert(s->pvt_valid);
+    for (uint32_t i = 1U; i <= 5U; i++) {
+      rel_payload(rel, new_times[k] + 3000U + i * 1000U);
+      emit(id, 1, 0x3c, rel, sizeof(rel), 5000U + i * 1000U, false);
+      zed_f9p_poll(5000U + i * 1000U);
+      assert(zed_f9p_heading_is_fresh(id, 5000U + i * 1000U));
+    }
+    assert(!s->pvt_valid); /* fresh RELPOS is independent of missing PVT */
+    put32(status, new_times[k] + 8000U);
+    emit(id, 1, 3, status, sizeof(status), 10001U, false);
+    assert(!s->heading_valid); /* fresh STATUS still revokes the relative epoch */
+    /* Receivers resynchronize independently. */
+    assert(zed_f9p_stats(id == F9P_A ? F9P_B : F9P_A)->epoch_resyncs == 0U);
+  }
+}
+static void test_epoch_resync_rejects_unconfirmed_input(void)
+{
+  uint8_t p[92];
+  const uint32_t base = 439654000U;
+  for (unsigned mode = 0; mode < 8U; mode++) {
+    zed_f9p_init(); pvt_payload(p, 18000U); p[21] = 0U;
+    emit(F9P_A, 1, 7, p, sizeof(p), 0U, false);
+    for (unsigned i = 0; i < 6U; i++) {
+      uint32_t epoch = base + i * 1000U, now = 2000U + i * 1000U;
+      if (mode == 0U) epoch = base; /* duplicate candidate cannot renew */
+      if (mode == 1U) now = 2000U + i; /* buffered burst */
+      if (mode == 2U) epoch = base - i * 1000U; /* reversed candidate */
+      if (mode == 3U) now = 2000U + i * 2000U; /* candidate expires */
+      if (mode == 7U) now = 2000U + i * 500U; /* cumulative pacing mismatch */
+      resolved_pvt(p, epoch);
+      if (mode == 4U) p[11] = 3U; /* unresolved time */
+      if (mode == 5U) p[21] = 0U; /* no fix */
+      emit(F9P_A, 1, 7, p, sizeof(p), now, mode == 6U);
+      zed_f9p_poll(now);
+      assert(!zed_f9p_stats(F9P_A)->pvt_valid);
+      assert(zed_f9p_stats(F9P_A)->epoch_resyncs == 0U);
+      assert(zed_f9p_latest(F9P_A)->timestamp_ms == 0U);
+    }
+  }
+  /* A single outlier cannot change a fresh accepted observation. */
+  zed_f9p_init(); resolved_pvt(p, 18000U);
+  emit(F9P_A, 1, 7, p, sizeof(p), 0U, false);
+  resolved_pvt(p, base); emit(F9P_A, 1, 7, p, sizeof(p), 100U, false);
+  assert(zed_f9p_stats(F9P_A)->pvt_valid);
+  assert(zed_f9p_latest(F9P_A)->timestamp_ms == 0U);
+  resolved_pvt(p, 19000U); emit(F9P_A, 1, 7, p, sizeof(p), 1000U, false);
+  assert(zed_f9p_latest(F9P_A)->timestamp_ms == 1000U);
+  assert(zed_f9p_stats(F9P_A)->epoch_resyncs == 0U);
+  /* Invalid/unresolved input and a resumed normal domain break confirmation. */
+  for (unsigned mode = 0; mode < 3U; mode++) {
+    zed_f9p_init(); pvt_payload(p, 18000U); p[21] = 0U;
+    emit(F9P_A, 1, 7, p, sizeof(p), 0U, false);
+    for (uint32_t i = 0; i < 2U; i++) {
+      resolved_pvt(p, base + i * 1000U);
+      emit(F9P_A, 1, 7, p, sizeof(p), 2000U + i * 1000U, false);
+    }
+    resolved_pvt(p, base + 2000U);
+    if (mode == 0U) p[21] = 0U;
+    if (mode == 1U) p[11] = 0U;
+    if (mode == 2U) put32(p, 19000U);
+    emit(F9P_A, 1, 7, p, sizeof(p), 4000U, false);
+    resolved_pvt(p, base + 3000U);
+    emit(F9P_A, 1, 7, p, sizeof(p), 5000U, false);
+    assert(zed_f9p_stats(F9P_A)->epoch_resyncs == 0U);
+  }
+}
+static void test_epoch_resync_tick_wrap_and_stream_reset(void)
+{
+  uint8_t p[92];
+  const uint32_t start = UINT32_MAX - 2500U, base = WEEK_MS - 1500U;
+  zed_f9p_init(); pvt_payload(p, 18000U); p[21] = 0U;
+  emit(F9P_A, 1, 7, p, sizeof(p), start, false);
+  for (uint32_t i = 0; i < 3U; i++) {
+    resolved_pvt(p, (base + 1000U * i) % WEEK_MS);
+    emit(F9P_A, 1, 7, p, sizeof(p), start + 2000U + 1000U * i, false);
+  }
+  assert(zed_f9p_stats(F9P_A)->epoch_resyncs == 1U);
+  assert(zed_f9p_stats(F9P_A)->pvt_valid);
+  zed_f9p_poll(start + 5501U);
+  assert(!zed_f9p_stats(F9P_A)->pvt_valid);
+  /* UART recovery clears partial confirmation, not the replay history. */
+  zed_f9p_init(); pvt_payload(p, 18000U); p[21] = 0U;
+  emit(F9P_A, 1, 7, p, sizeof(p), 0U, false);
+  for (uint32_t i = 0; i < 2U; i++) {
+    resolved_pvt(p, 439654000U + 1000U * i);
+    emit(F9P_A, 1, 7, p, sizeof(p), 2000U + 1000U * i, false);
+  }
+  zed_f9p_reset_stream(F9P_A);
+  resolved_pvt(p, 439656000U);
+  emit(F9P_A, 1, 7, p, sizeof(p), 4000U, false);
+  assert(zed_f9p_stats(F9P_A)->epoch_resyncs == 0U);
+  assert(!zed_f9p_stats(F9P_A)->pvt_valid);
+}
+static void test_vehicle_baseline_guard(void)
+{
+  const uint32_t lengths[]={2399U,2400U,3000U,4300U,4301U,21000U};
+  uint8_t p[64];
+  for(unsigned i=0;i<sizeof(lengths)/sizeof(lengths[0]);++i) {
+    zed_f9p_init();rel_payload(p,100U);
+    put32(p+20,lengths[i]/10U);p[35]=(uint8_t)((lengths[i]%10U)*10U);
+    emit(F9P_B,1,0x3c,p,sizeof(p),100U,false);
+    bool expected=lengths[i]>=2400U && lengths[i]<=4300U;
+    assert(zed_f9p_heading_is_fresh(F9P_B,100U)==expected);
+    assert(zed_f9p_stats(F9P_B)->relpos_last_valid_count==(expected?1U:0U));
+  }
+  /* A new CRC-valid 21m baseline revokes current heading immediately without
+   * replacing the last good 3m history, at rest or while driving. */
+  zed_f9p_init();rel_payload(p,100U);put32(p+20,300U);p[35]=0;
+  emit(F9P_B,1,0x3c,p,sizeof(p),100U,false);
+  assert(zed_f9p_heading_is_fresh(F9P_B,100U));
+  put32(p+4,200U);put32(p+20,2100U);
+  emit(F9P_B,1,0x3c,p,sizeof(p),200U,false);
+  assert(!zed_f9p_heading_is_fresh(F9P_B,200U));
+  assert(zed_f9p_stats(F9P_B)->last_valid_baseline_mm==3000U);
+  assert(zed_f9p_stats(F9P_B)->relpos_last_valid_count==1U);
+}
+static void test_vehicle_mounting_half_turn(void)
+{
+  const int32_t raw[]={0,9000000,18000000,35999999};
+  const int32_t vehicle[]={18000000,27000000,0,17999999};
+  for(unsigned i=0;i<4U;++i) {
+    uint8_t p[64];zed_f9p_init();rel_payload(p,100U);
+    put32(p+24,(uint32_t)raw[i]);emit(F9P_B,1,0x3c,p,sizeof(p),100U,false);
+    const zed_f9p_stats_t *s=zed_f9p_stats(F9P_B);
+    assert(zed_f9p_heading_is_fresh(F9P_B,100U));
+    assert(s->rel_heading_1e5deg==raw[i] && s->last_valid_rel_heading_1e5deg==raw[i]);
+    assert(s->last_valid_vehicle_heading_1e5deg==vehicle[i]);
+  }
+}
+
 int main(void)
 {
+  test_vehicle_mounting_half_turn();
+  test_vehicle_baseline_guard();
+  test_epoch_reacquisition();
+  test_epoch_resync_rejects_unconfirmed_input();
+  test_epoch_resync_tick_wrap_and_stream_reset();
   test_one_hz_receiver_continuity();
   test_pvt_fields_and_timeout();
   test_invalid_fix_and_status();

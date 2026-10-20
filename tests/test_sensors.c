@@ -182,6 +182,46 @@ static void test_wheel_manager(void)
   WheelSpeedManager_GetLatest(&out); assert(!out.physical_valid);
 }
 
+static void test_slip_is_scoped_to_selected_wheel(void)
+{
+  WheelSpeedData out;
+  PhysicalWheelSpeed p=physical(10.0F,100U);
+  wheel_sample_t c={.timestamp_ms=100U,.linear_mps=1.0F,.state=SENSOR_ONLINE};
+  WheelSpeedManager_Init();WheelSpeedManager_SetSlipContext(1,1,0,1);
+  for(unsigned k=0;k<WHEEL_SLIP_CONFIRM_COUNT;++k)WheelSpeedManager_Update(100,&p,&c);
+  WheelSpeedManager_GetLatest(&out);assert(out.slip_suspected);
+  WheelSpeedManager_Update(100,NULL,&c);
+  WheelSpeedManager_GetLatest(&out);
+  assert(out.valid && out.source==WHEEL_SOURCE_CAN);
+  for(unsigned k=0;k<10;++k)WheelSpeedManager_Update(100,NULL,&c);
+  WheelSpeedManager_GetLatest(&out);
+  assert(out.source==WHEEL_SOURCE_CAN && !out.slip_suspected);
+  /* CAN itself can slip. It must be checked even without physical sensors. */
+  c.linear_mps=10;
+  for(unsigned k=0;k<WHEEL_SLIP_CONFIRM_COUNT;++k)WheelSpeedManager_Update(100,NULL,&c);
+  WheelSpeedManager_GetLatest(&out);assert(out.slip_suspected);
+  WheelSpeedManager_SetSlipContext(10,1,0,1);
+  for(unsigned k=0;k<WHEEL_SLIP_CLEAR_COUNT;++k)WheelSpeedManager_Update(100,NULL,&c);
+  WheelSpeedManager_GetLatest(&out);assert(!out.slip_suspected);
+}
+
+static void test_bad_doppler_does_not_poison_wheel(void)
+{
+  WheelSpeedData out;
+  wheel_sample_t c={.timestamp_ms=2000U,.linear_mps=2.0F,.state=SENSOR_ONLINE};
+  gnss_sample_t a={.state=SENSOR_ONLINE,.timestamp_ms=0U,.ground_speed_valid=1U,
+      .ground_speed_mps=20.0F,.velocity_accuracy_mps=0.1F,.rtk_status=1U};
+  gnss_sample_t b=a;b.timestamp_ms=2000U;b.velocity_accuracy_mps=10.0F;
+  WheelSpeedManager_Init();
+  WheelSpeedManager_SetNavigationContext(2000U,&a,&b,NULL);
+  for(unsigned k=0;k<20;++k)WheelSpeedManager_Update(2000U,NULL,&c);
+  WheelSpeedManager_GetLatest(&out);assert(out.valid && !out.slip_suspected);
+  b.velocity_accuracy_mps=0.1F;
+  WheelSpeedManager_SetNavigationContext(2000U,&a,&b,NULL);
+  for(unsigned k=0;k<20;++k)WheelSpeedManager_Update(2000U,NULL,&c);
+  WheelSpeedManager_GetLatest(&out);assert(out.slip_suspected);
+}
+
 static void speed_frame(int32_t rpm, uint8_t valid)
 {
   memset(rx_payload, 0, sizeof(rx_payload));
@@ -204,7 +244,7 @@ static void test_can(void)
   test_tick = 0U; fifo_pending = 1U;
   HAL_FDCAN_RxFifo0Callback(&handle, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
   chassis_can_poll(0U);
-  assert(chassis_can_latest()->state == SENSOR_ONLINE && fabsf(chassis_can_latest()->linear_mps + 11.398F) < 0.05F);
+  assert(chassis_can_latest()->state == SENSOR_ONLINE && fabsf(chassis_can_latest()->linear_mps + 11.5761634F) < 0.0001F);
   host_irq_mask = 1U; Vehicle_CAN_State_GetSnapshot(&copy); assert(host_irq_mask == 1U);
   host_irq_mask = 0U; Vehicle_CAN_State_GetSnapshot(&copy); assert(host_irq_mask == 0U);
   assert(copy.motor_rpm == -5000 && copy.last_speed_ms == 0U);
@@ -247,7 +287,7 @@ static void test_can(void)
 
 int main(void)
 {
-  test_imu(); test_wheel_manager(); test_can();
+  test_imu(); test_wheel_manager(); test_can(); test_slip_is_scoped_to_selected_wheel(); test_bad_doppler_does_not_poison_wheel();
   puts("sensor regressions: IMU validity/recovery, wheel slip/fallback, CAN parser/IRQ/fault gates passed");
   return 0;
 }

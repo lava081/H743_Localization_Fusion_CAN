@@ -1,0 +1,5 @@
+# Keep source text stable across the Jetson CRLF vendor tree and Git.
+* text=auto
+*.bin -text
+*.elf -text
+*.hex -text

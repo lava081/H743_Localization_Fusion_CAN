@@ -1,5 +1,11 @@
 PROJECT := H743_Localization_Fusion_CAN_Final
 BUILD ?= build
+# Explicit build-time source; empty keeps the standalone/test geometry default.
+WHEEL_PROFILE ?=
+ifneq ($(strip $(WHEEL_PROFILE)),)
+WHEEL_HEADER := $(BUILD)/generated/wheel_profile.h
+WHEEL_DEFS := -include $(WHEEL_HEADER)
+endif
 # Set TOOLBIN to a toolchain bin directory, or resolve ARM GCC through PATH.
 TOOLBIN ?=
 CROSS_COMPILE ?= arm-none-eabi-
@@ -9,7 +15,7 @@ OBJCOPY := $(TOOL_PREFIX)objcopy
 SIZE := $(TOOL_PREFIX)size
 CPU := -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard
 BUILD_ID ?= ins-20261015
-DEFS := -DSTM32H743xx -DUSE_HAL_DRIVER -DUSE_USB_FS -DFUSION_BUILD_ID='"$(BUILD_ID)"' $(EXTRA_DEFS)
+DEFS := -DSTM32H743xx -DUSE_HAL_DRIVER -DUSE_USB_FS -DFUSION_BUILD_ID='"$(BUILD_ID)"' $(EXTRA_DEFS) $(WHEEL_DEFS)
 INCS := -ICore/Inc -IApp/runtime -IApp/protocol -IApp/config -IApp/drivers/yb_mra02 -IApp/drivers/rs485_auto -IApp/drivers/zed_f9p -IApp/drivers/chassis_can -IApp/drivers/wheel_speed -IApp/drivers/usb_cdc -IApp/fusion -IApp/simulation -IApp/diagnostics \
  -IDrivers/STM32H7xx_HAL_Driver/Inc -IDrivers/STM32H7xx_HAL_Driver/Inc/Legacy -IDrivers/CMSIS/Device/ST/STM32H7xx/Include -IDrivers/CMSIS/Include \
  -IMiddlewares/ST/STM32_USB_Device_Library/Core/Inc -IMiddlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc
@@ -56,3 +62,9 @@ $(BUILD)/.build-id: FORCE
 	@printf '%s\n' '$(BUILD_ID)' > "$@.tmp"
 	@if ! cmp -s "$@.tmp" "$@"; then mv "$@.tmp" "$@"; else rm "$@.tmp"; fi
 $(BUILD)/Core/Src/main.o: $(BUILD)/.build-id
+
+ifneq ($(strip $(WHEEL_PROFILE)),)
+$(WHEEL_HEADER): FORCE tools/generate_wheel_config.py
+	python3 tools/generate_wheel_config.py --profile "$(WHEEL_PROFILE)" --output "$@" > /dev/null
+$(OBJ): $(WHEEL_HEADER)
+endif

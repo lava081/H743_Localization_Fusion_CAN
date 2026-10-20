@@ -1,4 +1,5 @@
 #include "physical_wheel_speed.h"
+#include "vehicle_wheel_config.h"
 #include <string.h>
 #include <math.h>
 extern volatile uint32_t g_boot_fault_code,g_boot_hal_status,g_boot_dma_error;
@@ -18,8 +19,6 @@ extern volatile uint32_t g_boot_fault_code,g_boot_hal_status,g_boot_dma_error;
 #define PULSE_MARKER_MAX_US 1550U
 #define PULSE_TIMEOUT_SAMPLES 100000U
 #define DIRECTION_CONFIRM_PULSES 3U
-#define PULSES_PER_REV 160U
-#define METERS_PER_PULSE 0.001245910886F
 
 typedef struct {
   uint32_t sample_count, last_ordinary_rising, last_period_samples, rising_sample;
@@ -172,8 +171,8 @@ static float speed_from(const decoder_t *d)
   uint32_t period = d->last_period_samples;
   uint32_t elapsed = d->sample_count - d->last_ordinary_rising;
   if (elapsed > period) period = elapsed;
-  /* METERS_PER_PULSE already is a distance, not a radius. */
-  return ((float)ADC_SAMPLE_RATE_HZ / (float)period) * METERS_PER_PULSE *
+  /* Each accepted encoded pulse spans circumference / 160 motion events. */
+  return ((float)ADC_SAMPLE_RATE_HZ / (float)period) * PHYSICAL_WHEEL_METERS_PER_PULSE *
       (d->direction == DIR_REVERSE ? -1.0F : 1.0F);
 }
 
@@ -208,8 +207,8 @@ void PhysicalWheelSpeed_Update(uint32_t now_ms)
   latest.physical_vehicle_speed_mps = latest.physical_valid ? (lv && rv ? (ls + rs) * 0.5F : lv ? ls : rs) : 0.0F;
   latest.fl_frequency_millihz = lv ? (uint32_t)(100000000.0F / (float)left.last_period_samples) : 0U;
   latest.fr_frequency_millihz = rv ? (uint32_t)(100000000.0F / (float)right.last_period_samples) : 0U;
-  latest.fl_rpm_milli = lv ? (int32_t)((uint64_t)latest.fl_frequency_millihz * 60U / PULSES_PER_REV) * (left.direction == DIR_REVERSE ? -1 : 1) : 0;
-  latest.fr_rpm_milli = rv ? (int32_t)((uint64_t)latest.fr_frequency_millihz * 60U / PULSES_PER_REV) * (right.direction == DIR_REVERSE ? -1 : 1) : 0;
+  latest.fl_rpm_milli = lv ? (int32_t)((uint64_t)latest.fl_frequency_millihz * 60U / PHYSICAL_WHEEL_PULSES_PER_REV) * (left.direction == DIR_REVERSE ? -1 : 1) : 0;
+  latest.fr_rpm_milli = rv ? (int32_t)((uint64_t)latest.fr_frequency_millihz * 60U / PHYSICAL_WHEEL_PULSES_PER_REV) * (right.direction == DIR_REVERSE ? -1 : 1) : 0;
   /* Ages are relative to timestamp_ms; callers add snapshot age exactly once. */
   latest.age_ms_fl = pulse_age(&left, 0U);
   latest.age_ms_fr = pulse_age(&right, 0U);

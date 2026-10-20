@@ -4,7 +4,7 @@
 #include "fusion_types.h"
 #include "vehicle_can_config.h"
 typedef enum { WHEEL_SOURCE_NONE=0, WHEEL_SOURCE_PHYSICAL=1, WHEEL_SOURCE_CAN=2 } wheel_source_t;
-enum { WHEEL_SLIP_REASON_PHYSICAL_GNSS=1U, WHEEL_SLIP_REASON_PHYSICAL_CAN=2U, WHEEL_SLIP_REASON_LEFT_RIGHT=4U, WHEEL_SLIP_REASON_SENSOR_INSUFFICIENT=8U };
+enum { WHEEL_SLIP_REASON_PHYSICAL_GNSS=1U, WHEEL_SLIP_REASON_PHYSICAL_CAN=2U, WHEEL_SLIP_REASON_LEFT_RIGHT=4U, WHEEL_SLIP_REASON_SENSOR_INSUFFICIENT=8U, WHEEL_SLIP_REASON_CAN_GNSS=16U };
 typedef enum { WHEEL_STATE_PHYSICAL_ACTIVE=0, WHEEL_STATE_CAN_FALLBACK=1, WHEEL_STATE_NO_WHEEL_SPEED=2 } wheel_manager_state_t;
 typedef struct {
   uint32_t timestamp_ms;
@@ -23,6 +23,7 @@ typedef struct {
 #define PHYSICAL_RECOVERY_CONFIRM_COUNT 5U
 #define CAN_WHEEL_TIMEOUT_MS 500U
 void WheelSpeedManager_Init(void);
+void WheelSpeedManager_SetNavigationContext(uint32_t now, const gnss_sample_t *a, const gnss_sample_t *b, const imu_sample_t *imu);
 void WheelSpeedManager_Update(uint32_t now_ms, const PhysicalWheelSpeed *physical, const wheel_sample_t *can_sample);
 void WheelSpeedManager_GetLatest(WheelSpeedData *out);
 wheel_manager_state_t WheelSpeedManager_State(void);

@@ -9,6 +9,7 @@
 #include "fusion_output_config.h"
 #include "runtime_budget.h"
 #include "localization_text.h"
+#include "navigation_text.h"
 #include "fusion_debug.h"
 #include "chassis_can.h"
 #include "physical_wheel_speed.h"
@@ -167,28 +168,14 @@ static void Runtime_Report(uint32_t now)
 }
 static void Navigation_Report(uint32_t now)
 {
-  const fusion_nav_diag_t *d=fusion_navigation_diag();
-  const fusion_frame_t *f=fusion_pipeline_output();
-  FusionPose_t snapshot;Fusion_GetPose(&snapshot);
-  char lat[24],lon[24],dist[24],line[768];
-  localization_fmt_fixed(lat,sizeof(lat),d->origin_latitude_deg,8);
-  localization_fmt_fixed(lon,sizeof(lon),d->origin_longitude_deg,8);
-  localization_fmt_fixed(dist,sizeof(dist),d->dr_distance_m,3);
-  int n=snprintf(line,sizeof(line),
-      "NAV_DIAG,ts=%lu,source=%u,dr=%u,continuous=%u,aligned=%u,alignment_source=%u,estimate_flags=%u,heading_reliable=%u,accuracy_current=%u,stationary=%u,static_hold=%u,static_degraded=%u,drift_reject=%u,origin_valid=%u,origin_lat=%s,origin_lon=%s,dr_age=%lu,aiding_age=%lu,dr_distance=%s,limit=%u,recovery=%u,gnss_reject=%lu,heading_reject=%lu,time_gap=%lu,reanchors=%lu,debug_mask=%lu,imu_age=%lu,gnss_a_age=%lu,gnss_b_age=%lu,wheel_age=%lu,gnss_hacc_limit=%.3f\r\n",
-      (unsigned long)now,(unsigned)d->position_source,(unsigned)d->dr_active,
-      (unsigned)d->continuous,(unsigned)d->heading_aligned,(unsigned)d->heading_alignment_source,(unsigned)snapshot.estimate_flags,(unsigned)(snapshot.heading_valid && (d->heading_alignment_source==1U||d->heading_alignment_source==2U)),(unsigned)snapshot.absolute_position_valid,(unsigned)d->stationary,(unsigned)d->static_hold,(unsigned)d->static_degraded,(unsigned)d->drift_reject_count,(unsigned)d->origin_valid,
-      lat,lon,(unsigned long)d->dr_age_ms,(unsigned long)d->aiding_age_ms,dist,(unsigned)d->limit_exceeded,
-      (unsigned)d->recovery_count,(unsigned long)d->rejected_gnss,
-      (unsigned long)d->rejected_heading,(unsigned long)d->time_gaps,
-      (unsigned long)d->reanchors,(unsigned long)fusion_debug_mask(),
-      (unsigned long)(f->imu.euler_valid?now-f->imu.euler_timestamp_ms:UINT32_MAX),
-      (unsigned long)(f->gnss_a.state==SENSOR_ONLINE?now-f->gnss_a.timestamp_ms:UINT32_MAX),
-      (unsigned long)(f->gnss_b.state==SENSOR_ONLINE?now-f->gnss_b.timestamp_ms:UINT32_MAX),
-      (unsigned long)(wheel_speed.valid?now-wheel_speed.timestamp_ms:UINT32_MAX),
-      (double)FUSION_GNSS_MAX_HACC_M);
-  if(n>0 && (size_t)n<sizeof(line))USART1_Transmit(line,(uint16_t)n);
+  FusionPose_t snapshot;
+  char line[NAVIGATION_TEXT_CAPACITY];
+  if (!Fusion_GetPose(&snapshot)) return;
+  int n=navigation_text_format(line,sizeof(line),now,fusion_navigation_diag(),
+      fusion_pipeline_output(),&wheel_speed,&snapshot,yb_mra02_stats(),fusion_debug_mask());
+  if(n>0)USART1_Transmit(line,(uint16_t)n);
 }
+
 int main(void)
 {
   uint8_t can_available = 0U;
@@ -237,11 +224,7 @@ int main(void)
     if (runtime_due(now, &next_wheel, 10U, &wheel_skipped)) {
       PhysicalWheelSpeed_Update(now); PhysicalWheelSpeed_GetLatest(now, &physical_wheels);
       const imu_sample_t *imu=yb_mra02_latest();
-      const gnss_sample_t *gnss=zed_f9p_latest(F9P_A);
-      if (gnss->state != SENSOR_ONLINE) gnss=zed_f9p_latest(F9P_B);
-      WheelSpeedManager_SetSlipContext(gnss->ground_speed_mps, gnss->ground_speed_valid,
-          imu->gyro_rps[2], imu->state==SENSOR_ONLINE && imu->raw_valid &&
-          (uint32_t)(now-imu->raw_timestamp_ms)<=100U);
+      WheelSpeedManager_SetNavigationContext(now,zed_f9p_latest(F9P_A),zed_f9p_latest(F9P_B),imu);
       WheelSpeedManager_Update(now, &physical_wheels, chassis_can_latest());
       WheelSpeedManager_GetLatest(&wheel_speed); fusion_pipeline_set_wheel_speed(&wheel_speed);
     }

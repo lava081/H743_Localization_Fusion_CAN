@@ -8,6 +8,8 @@
 #define UBX_MAX_PAYLOAD (8U + 12U * 255U)
 #define UBX_INTERBYTE_TIMEOUT_MS 100U
 #define GNSS_WEEK_MS 604800000U
+#define EPOCH_TIMING_MARGIN_MS 500U
+#define EPOCH_RESYNC_SAMPLES 3U
 #define HEADING_CIRCLE_1E5DEG 36000000L
 
 typedef struct {
@@ -17,6 +19,9 @@ typedef struct {
 typedef struct {
   bool frame_seen, byte_seen, pvt_seen, rel_seen, invalid_fix_seen;
   uint32_t last_byte_ms, pvt_itow, rel_itow, invalid_fix_itow;
+  bool epoch_resynced;
+  uint8_t resync_samples;
+  uint32_t resync_first_itow, resync_first_ms, resync_itow, resync_ms;
 } receiver_t;
 
 static parser_t parser[2];
@@ -43,10 +48,19 @@ static int32_t signed_byte(uint8_t value)
 }
 
 /* iTOW is GNSS measurement time, never the monotonic timeout clock. */
+static uint32_t epoch_delta(uint32_t next, uint32_t previous)
+{
+  return next >= previous ? next - previous : GNSS_WEEK_MS - previous + next;
+}
 static int epoch_order(uint32_t next, uint32_t previous)
 {
-  uint32_t delta = next >= previous ? next - previous : GNSS_WEEK_MS - previous + next;
+  uint32_t delta = epoch_delta(next, previous);
   return delta == 0U ? 0 : (delta < GNSS_WEEK_MS / 2U ? 1 : -1);
+}
+static bool epoch_near(uint32_t a, uint32_t b)
+{
+  return epoch_delta(a, b) <= ZED_F9P_DATA_MAX_AGE_MS ||
+         epoch_delta(b, a) <= ZED_F9P_DATA_MAX_AGE_MS;
 }
 static bool accept_epoch(uint32_t itow, bool *seen, uint32_t *previous,
                          zed_f9p_stats_t *t)
@@ -96,6 +110,61 @@ static bool fix_epoch_allowed(const receiver_t *r, uint32_t itow)
 {
   return !r->invalid_fix_seen || epoch_order(itow, r->invalid_fix_itow) > 0;
 }
+static bool pvt_discontinuity(const receiver_t *r, const zed_f9p_stats_t *t,
+                              uint32_t itow, uint32_t now)
+{
+  if (!r->pvt_seen || itow >= GNSS_WEEK_MS || itow == r->pvt_itow) return false;
+  return epoch_order(itow, r->pvt_itow) < 0 ||
+      (uint64_t)epoch_delta(itow, r->pvt_itow) >
+          (uint64_t)(uint32_t)(now - t->last_pvt_ms) + EPOCH_TIMING_MARGIN_MS;
+}
+static bool epoch_timing_matches(uint32_t advance, uint32_t elapsed)
+{
+  return advance > 0U &&
+      (advance >= elapsed ? advance - elapsed : elapsed - advance) <= EPOCH_TIMING_MARGIN_MS;
+}
+/* A receiver can acquire/correct its week time without a UART reset. Require
+ * stale old PVT plus three resolved, valid PVT epochs paced by the MCU clock.
+ * No candidate, duplicate or RELPOS frame refreshes the accepted measurement.
+ * All work and state are bounded; GNSS UTC never disciplines HAL_GetTick(). */
+static bool resync_epoch(f9p_id_t id, uint32_t itow, uint32_t now,
+                          bool fix_ok, bool time_resolved)
+{
+  receiver_t *r = &receiver[id];
+  zed_f9p_stats_t *t = &stats[id];
+  uint32_t step, elapsed;
+  if (!fix_ok || !time_resolved || itow >= GNSS_WEEK_MS ||
+      (uint32_t)(now - t->last_pvt_ms) <= ZED_F9P_DATA_MAX_AGE_MS) {
+    r->resync_samples = 0U;
+    return false;
+  }
+  if (r->resync_samples != 0U &&
+      (uint32_t)(now - r->resync_ms) > ZED_F9P_DATA_MAX_AGE_MS)
+    r->resync_samples = 0U;
+  if (r->resync_samples != 0U && itow == r->resync_itow) return false;
+  step = epoch_delta(itow, r->resync_itow);
+  elapsed = now - r->resync_ms;
+  if (r->resync_samples == 0U || step > ZED_F9P_DATA_MAX_AGE_MS ||
+      !epoch_timing_matches(step, elapsed) ||
+      !epoch_timing_matches(epoch_delta(itow, r->resync_first_itow),
+                            now - r->resync_first_ms)) {
+    r->resync_samples = 1U;
+    r->resync_first_itow = itow;
+    r->resync_first_ms = now;
+  } else {
+    r->resync_samples++;
+  }
+  r->resync_itow = itow;
+  r->resync_ms = now;
+  if (r->resync_samples < EPOCH_RESYNC_SAMPLES) return false;
+  r->resync_samples = 0U;
+  r->pvt_seen = r->rel_seen = r->invalid_fix_seen = false;
+  r->epoch_resynced = true;
+  invalidate_pvt(id);
+  invalidate_heading(id);
+  t->epoch_resyncs++;
+  return true;
+}
 static int32_t normalize_heading(int64_t heading)
 {
   heading %= HEADING_CIRCLE_1E5DEG;
@@ -117,6 +186,15 @@ static void parse_pvt(f9p_id_t id, const uint8_t *p, uint32_t now)
                 lat >= -900000000L && lat <= 900000000L &&
                 u32(p + 40) != UINT32_MAX && u32(p + 44) != UINT32_MAX;
   t->nav_pvt_frames++;
+  if (pvt_discontinuity(r, t, itow, now)) {
+    if (!resync_epoch(id, itow, now, fix_ok, (p[11] & 7U) == 7U)) {
+      t->out_of_order_epochs++;
+      if (!fix_ok) { invalidate_pvt(id); invalidate_heading(id); }
+      return;
+    }
+  } else {
+    r->resync_samples = 0U;
+  }
   /* A loss-of-fix report at the same epoch must still revoke the older fix. */
   if (!fix_ok) note_invalid_fix(id, itow);
   if (!accept_epoch(itow, &r->pvt_seen, &r->pvt_itow, t)) return;
@@ -177,12 +255,24 @@ static void parse_relpos(f9p_id_t id, const uint8_t *p, uint32_t now)
   zed_f9p_stats_t *t = &stats[id];
   receiver_t *r = &receiver[id];
   uint32_t itow = u32(p + 4), flags = u32(p + 60);
+  /* Seed from the new PVT domain, then advance on RELPOS's own local clock.
+   * Loss of the PVT message stream must not expire fresh relative heading. */
+  if (r->epoch_resynced && r->pvt_seen && itow < GNSS_WEEK_MS &&
+      ((!r->rel_seen && !epoch_near(itow, r->pvt_itow)) ||
+       (r->rel_seen && epoch_order(itow, r->rel_itow) > 0 &&
+        (uint64_t)epoch_delta(itow, r->rel_itow) >
+            (uint64_t)(uint32_t)(now - t->last_relposned_ms) + EPOCH_TIMING_MARGIN_MS))) {
+    t->out_of_order_epochs++;
+    return;
+  }
   uint8_t carr = (uint8_t)((flags >> 3) & 3U);
   int32_t north = 0, east = 0, down = 0, length = 0;
   bool fields_ok = p[0] == 1U && relative_mm(p + 8, p[32], &north) &&
                    relative_mm(p + 12, p[33], &east) &&
                    relative_mm(p + 16, p[34], &down) &&
-                   relative_mm(p + 20, p[35], &length) && length > 0 &&
+                   relative_mm(p + 20, p[35], &length) &&
+                   length >= (int32_t)ZED_F9P_VEHICLE_BASELINE_MIN_MM &&
+                   length <= (int32_t)ZED_F9P_VEHICLE_BASELINE_MAX_MM &&
                    u32(p + 52) <= 18000000U;
   /* isMoving describes moving-base mode, including a stationary vehicle. */
   bool valid = fields_ok && ((flags & 0x127U) == 0x127U) &&
@@ -237,6 +327,12 @@ static void parse_frame(f9p_id_t id, uint32_t now)
     case 0x03U:
       if (x->len == 16U) {
         t->nav_status_frames++;
+        if (receiver[id].epoch_resynced && receiver[id].pvt_seen &&
+            u32(p) < GNSS_WEEK_MS && !epoch_near(u32(p), receiver[id].pvt_itow) &&
+            (!receiver[id].rel_seen || !epoch_near(u32(p), receiver[id].rel_itow))) {
+          t->out_of_order_epochs++;
+          break;
+        }
         if ((p[5] & 1U) == 0U || (p[4] != 3U && p[4] != 4U))
           note_invalid_fix(id, u32(p));
       } else t->length_errors++;
@@ -284,6 +380,7 @@ void zed_f9p_reset_stream(f9p_id_t id)
   parser[id].len = parser[id].pos = 0U;
   receiver[id].byte_seen = false;
   receiver[id].frame_seen = false;
+  receiver[id].resync_samples = 0U;
   stats[id].online = false;
   invalidate_pvt(id);
   invalidate_heading(id);

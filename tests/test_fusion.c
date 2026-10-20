@@ -19,7 +19,9 @@ static gnss_sample_t gnss[2];
 static zed_f9p_stats_t stats[2];
 static wheel_sample_t can_wheels;
 static WheelSpeedData wheels;
-static uint32_t tick;
+static uint32_t tick, motion_tick;
+static float motion_turn;
+static uint8_t have_motion;
 static unsigned cases;
 static uint8_t dual_current;
 
@@ -54,12 +56,16 @@ static void reset(uint32_t now)
   memset(&can_wheels, 0, sizeof(can_wheels));
   memset(&wheels, 0, sizeof(wheels));
   dual_current = 0U;
-  tick = now;
+  tick = now;have_motion=0U;motion_tick=now;motion_turn=0.0F;
   fusion_debug_init();
   fusion_pipeline_init();
 }
 static void fresh_motion(float compass_turn_deg, float speed)
 {
+  imu.gyro_rps[2]=(have_motion && tick!=motion_tick && (uint32_t)(tick-motion_tick)<=50U) ?
+      remainderf(compass_turn_deg-motion_turn,360.0F)*(float)(PI/180.0)*1000.0F/
+      ((float)(tick-motion_tick)*FUSION_GYRO_YAW_TO_COMPASS_SIGN) : 0.0F;
+  motion_tick=tick;motion_turn=compass_turn_deg;have_motion=1U;
   imu.state = SENSOR_ONLINE;
   imu.raw_valid = true;
   imu.euler_valid = true;
@@ -147,7 +153,7 @@ static void test_mode_combinations(void)
   for (unsigned mask = 0; mask < 8; ++mask) {
     reset(100);
     if (mask & 1) fix(0, 0, 0);
-    if (mask & 2) { imu.state = SENSOR_ONLINE; imu.euler_valid = true; imu.euler_timestamp_ms = tick; }
+    if (mask & 2) { imu.state = SENSOR_ONLINE; imu.raw_valid = imu.euler_valid = true; imu.raw_timestamp_ms = imu.euler_timestamp_ms = tick; }
     if (mask & 4) { wheels.valid = 1; wheels.timestamp_ms = tick; wheels.vehicle_speed_mps = -2; }
     fusion_pipeline_set_wheel_speed(&wheels);
     fusion_pipeline_step_100hz(tick);
@@ -207,7 +213,8 @@ static void test_alignment_wrap_turn_and_heading_outlier(void)
   drop_gnss();
   tick += 10; step(2, 1);
   near(get().yaw * 180.0 / PI, 1, 1e-4);
-  tick += 10; step(92, 1);
+  /* A physical 90-degree turn is sampled over time, not a sensor reset. */
+  for (unsigned k=1;k<=18;++k) {tick+=10;step(2.0F+5.0F*k,1);}
   near(get().yaw * 180.0 / PI, 91, 1e-4);
   assert(get().velocity_x > 0.99F);
   tick += 10; heading(271); step(92, 1);
@@ -488,7 +495,10 @@ static void test_debug_observation_mask_and_recovery(void)
 
   start(0, 1);
   inject(FUSION_DEBUG_MASK_A, 1000U);
-  tick += 10; fix(1, 0, 0.01); step(0, 1);
+  for (unsigned k=1;k<=3;++k) {
+    tick+=10;fix(1,0,0.01*k);step(0,1);
+    if(k<3)assert(!get().absolute_position_valid);
+  }
   assert(get().absolute_position_valid && get().gnss_b_valid && !get().gnss_a_valid);
   assert(fusion_pipeline_output()->gnss_a.state == SENSOR_OFFLINE);
   assert(fusion_pipeline_output()->gnss_b.state == SENSOR_ONLINE);
@@ -496,7 +506,7 @@ static void test_debug_observation_mask_and_recovery(void)
 
   start(90, 1);
   inject(FUSION_DEBUG_MASK_HEADING, 1000U);
-  tick += 10; step(20, 1);
+  for (unsigned k=1;k<=4;++k) {tick+=10;step(5.0F*k,1);}
   assert(get().heading_valid && get().absolute_position_valid);
   near(get().yaw * 180.0 / PI, 110, 1e-4);
   uint8_t dual_valid = 1U;
@@ -566,8 +576,71 @@ static void test_reference_survives_missing_interval(void)
   assert(fusion_navigation_diag()->heading_alignment_source==3U);
   cases++;
 }
+static void test_gyro_learning_rejects_bad_reference(void)
+{
+  for (unsigned scenario=0;scenario<5;scenario++) {
+    start(180,1);
+    float raw=0,truth=180;
+    for (unsigned k=1;k<=1600;k++) {
+      float rate=(float)((int)(((k-1U)/400U)%4U)-2)*3;
+      raw+=rate*.01F;truth+=(1.08F*rate+0.3F)*.01F;
+      tick+=10;
+      if (k%100U==0U) {
+        heading(truth);
+        stats[1].last_valid_carr=scenario==0 ? 1U:2U;
+        stats[1].rel_acc_heading_1e5deg=scenario==1 ? 20001U:10000U;
+        stats[1].last_valid_baseline_mm=scenario==2 ? 4301U:
+            (scenario==4 && (k/100U)%2U ? 3300U:3200U);
+        if (scenario==3) stats[1].last_valid_tick_ms-=100U;
+      }
+      step(raw,1);
+    }
+    const fusion_gyro_calibration_t *cal=fusion_gyro_calibration_diag();
+    assert(!cal->calibrated && !cal->updates && !cal->count);
+    cases++;
+  }
+}
+/* Regression: learn independent gyro rate error during good dual reception,
+ * then retain corrected turns in outage despite wheel scale/direction changes. */
+static void test_gyro_learning_and_wheel_independence(void)
+{
+  const float speeds[]={0.8F,1.2F,-0.8F,-1.2F};
+  float learned_heading[4];
+  for (unsigned scenario=0;scenario<4;scenario++) {
+    start(180,speeds[scenario]);
+    stats[1].last_valid_baseline_mm=3200U;
+    stats[1].rel_acc_heading_1e5deg=10000U;
+    float raw=0,truth=180;
+    for (unsigned k=1;k<=24000;k++) {
+      float raw_rate=(float)((int)(((k-1U)/400U)%8U)-4)*3.0F;
+      raw+=raw_rate*0.01F;truth+=(1.08F*raw_rate+0.3F)*0.01F;
+      tick+=10;
+      if (k%100U==0U) heading(truth);
+      step(raw,speeds[scenario]);
+    }
+    const fusion_gyro_calibration_t *cal=fusion_gyro_calibration_diag();
+    assert(cal->calibrated && cal->updates>60U);
+    near(cal->scale,1.08,0.001);near(cal->bias_dps,0.3,0.001);
+    drop_gnss();
+    float begin=get().yaw*180.0F/(float)PI;
+    for (unsigned k=0;k<1000;k++) {
+      tick+=10;raw+=((6.0F-0.3F)/1.08F)*0.01F;
+      step(raw,speeds[scenario]);
+    }
+    float delta=remainderf(get().yaw*180.0F/(float)PI-begin,360);
+    near(delta,60,0.03);
+    assert(cal->calibrated && !cal->count && !cal->have_epoch);
+    learned_heading[scenario]=get().yaw;
+    tick+=60;step(raw,speeds[scenario]);
+    assert(!cal->calibrated);near(cal->scale,1,0);near(cal->bias_dps,0,0);
+    cases++;
+  }
+  for (unsigned i=1;i<4;i++) near(learned_heading[i],learned_heading[0],1e-6);
+}
 int main(void)
 {
+  test_gyro_learning_rejects_bad_reference();
+  test_gyro_learning_and_wheel_independence();
   test_reference_survives_missing_interval();
   test_course_alignment_without_dual();
   test_projection_and_geodesy();

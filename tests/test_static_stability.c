@@ -40,6 +40,12 @@ static void feed_fix(double east, double north)
   Fusion_Dr_EnuToWgs84(31.0, 121.0, east, north, &g->latitude_deg, &g->longitude_deg);
   g->height_m = 10.0F; g->horizontal_accuracy_m = 0.10F; g->rtk_status = 3U;
 }
+static void feed_weak_secondary(void)
+{
+  gnss_sample_t primary=gnss[0];
+  feed_fix(18,0);gnss[1]=gnss[0];gnss[0]=primary;
+  gnss[1].rtk_status=1U;gnss[1].horizontal_accuracy_m=3.4F;
+}
 static void step(float speed, float yaw_deg, float gyro_z, uint8_t imu_good, uint8_t wheel_good)
 {
   imu.state = SENSOR_ONLINE; imu.raw_valid = imu.euler_valid = imu_good != 0U;
@@ -184,9 +190,10 @@ static void test_indoor_accuracy_aware_static_hold(void)
     step(0,0,0,1,1);
   }
   assert(fusion_navigation_diag()->static_hold && !fusion_navigation_diag()->static_degraded);
-  assert(pose().absolute_position_valid && pose().heading_valid && pose().speed_valid);
-  assert(fusion_navigation_diag()->aiding_age_ms<FUSION_GNSS_MAX_AGE_MS);
-  puts("G12 indoor 8m hAcc noise retains stationary aided estimate");
+  assert(pose().position_valid && !pose().absolute_position_valid && pose().heading_valid && pose().speed_valid);
+  assert(fusion_navigation_diag()->aiding_age_ms<=10000U);
+  assert(fusion_navigation_diag()->aiding_level==1U);
+  puts("G12 indoor 8m hAcc noise: stationary hold and low-frequency geographic aiding");
 }
 static void test_recovery_after_near_reanchor_and_input_gap(void)
 {
@@ -239,8 +246,183 @@ static void test_static_rejected_receiver_falls_back(void)
   assert(fusion_navigation_diag()->rejected_gnss>=5U);
   puts("G14 a static outlier from A cannot starve coherent B recovery");
 }
+static void test_rtk_source_order_and_secondary_isolation(void)
+{
+  reset(); acquire_static();
+  for(unsigned k=0;k<1500U;++k) {
+    /* Secondary epochs precede the primary by 120ms and disagree by 18m. */
+    if(k%100U==0U) {
+      feed_weak_secondary();
+    }
+    if(k%100U==12U) feed_fix(0,0);
+    step(0,0,0,1,1);
+  }
+  assert(pose().absolute_position_valid && pose().gnss_a_valid);
+  assert(!fusion_navigation_diag()->static_degraded);
+  assert(fusion_navigation_diag()->aiding_level==3U);
+  assert(fabs(pose().local_east_m)<0.01);
+  /* A better observation must also win when a weak B was accepted first. */
+  reset();feed_fix(18,0);gnss[1]=gnss[0];gnss[0].state=SENSOR_OFFLINE;
+  gnss[1].rtk_status=1;gnss[1].horizontal_accuracy_m=3.4F;
+  step(0,0,0,1,1);
+  for(unsigned k=0;k<10000U;++k) {
+    if(k%100U==0U) {
+      feed_weak_secondary();
+    }
+    if(k>=500U && k%100U==12U)feed_fix(0,0);
+    step(0,0,0,1,1);
+    if(k<3000U) assert(fusion_navigation_diag()->reanchors==0U);
+  }
+  assert(pose().absolute_position_valid && pose().gnss_a_valid);
+  assert(fusion_navigation_diag()->reanchors==0U);
+  assert(!fusion_navigation_diag()->static_degraded);
+  /* Keep the original ENU origin; report the explicit reference relocation. */
+  assert(fabs(pose().local_east_m+18.0F)<0.51);
+  puts("G15 phased secondary epochs cannot degrade primary RTK; weak-first startup converges through bounded aiding without ENU reset");
+}
+static void test_reference_upgrade_rejects_unproven_fixes(void)
+{
+  for(unsigned scenario=0;scenario<3U;++scenario) {
+    reset();
+    for(unsigned k=0;k<600U;++k) {
+      if(k%100U==0U)feed_weak_secondary();
+      step(0,0,0,1,1);
+    }
+    assert(fusion_navigation_diag()->static_hold);
+    gnss[1].state=SENSOR_TIMEOUT;
+    for(unsigned k=0;k<5000U;++k) {
+      if(k%100U==0U) {
+        feed_fix(scenario==2U?150.0:scenario==0U?2.0*((k/100U)%2U):0.0,0);
+        if(scenario==1U)gnss[0].rtk_status=1U;
+      }
+      step(0,0,0,1,1);
+      assert(fusion_navigation_diag()->reanchors==0U);
+    }
+    assert(!pose().absolute_position_valid);
+  }
+  puts("G16 reference upgrade rejects spatially unstable, non-differential and >100m fixes after DR expiry");
+}
+/* Field regression: a 0.495m Float reference rejects a later 0.02m Float
+ * displaced by 3.5m. Both receivers deliver phased 1Hz epochs. */
+static void test_float_reference_recovery(void)
+{
+  for(unsigned scenario=0;scenario<3U;++scenario) {
+    reset();
+    for(unsigned k=0;k<400U;++k) {
+      if(k%100U==0U) {feed_fix(0,0);gnss[0].rtk_status=2U;gnss[0].horizontal_accuracy_m=0.495F;}
+      step(0,0,0,1,1);
+    }
+    assert(fusion_navigation_diag()->static_hold);
+    /* A good observation at the held position must not rewrite the quality
+     * of the coordinate that is still frozen at the old reference. */
+    if(scenario==1U) {
+      feed_fix(0,0);gnss[0].rtk_status=2U;gnss[0].horizontal_accuracy_m=0.02F;
+      for(unsigned k=0;k<100U;++k)step(0,0,0,1,1);
+    }
+    if(scenario==2U)tick=UINT32_MAX-35000U; /* cross tick wrap via init below */
+    if(scenario==2U) {
+      fusion_pipeline_init();gnss[0].state=SENSOR_OFFLINE;
+      for(unsigned k=0;k<400U;++k) {
+        if(k%100U==0U) {feed_fix(0,0);gnss[0].rtk_status=2U;gnss[0].horizontal_accuracy_m=0.495F;}
+        step(0,0,0,1,1);
+      }
+    }
+    double last=pose().local_east_m;
+    for(unsigned k=0;k<6500U;++k) {
+      if(k%100U==0U || k%100U==12U) {
+        unsigned id=k%100U==0U?0U:1U;
+        gnss_sample_t saved=gnss[0];feed_fix(3.5,0);
+        gnss[0].rtk_status=2U;gnss[0].horizontal_accuracy_m=0.02F;
+        if(id) {gnss[1]=gnss[0];gnss[0]=saved;}
+      }
+      step(0,0,0,1,1);
+      double current=pose().local_east_m;
+      assert(fabs(current-last)<=0.501);last=current;
+      if(k<3000U)assert(fabs(current)<0.01);
+    }
+    assert(pose().absolute_position_valid && pose().position_valid);
+    assert(!fusion_navigation_diag()->static_degraded && !fusion_navigation_diag()->limit_exceeded);
+    assert(fusion_navigation_diag()->reanchors==0U);
+    assert(fabs(pose().local_east_m-3.5)<0.51);
+  }
+  puts("G17 Float hAcc improvement recovers with phased A/B, held quality and monotonic wrap; no position jump");
+}
+
+static void test_float_upgrade_rejects_unproven_quality(void)
+{
+  for(unsigned scenario=0;scenario<7U;++scenario) {
+    reset();
+    for(unsigned k=0;k<400U;++k) {
+      if(k%100U==0U) {
+        feed_fix(0,0);gnss[0].rtk_status=scenario==4U?3U:2U;
+        gnss[0].horizontal_accuracy_m=scenario==6U?0.02F:0.495F;
+      }
+      step(0,0,0,1,1);
+    }
+    for(unsigned k=0;k<6000U;++k) {
+      if(k%100U==0U) {
+        feed_fix(scenario==3U?150.0:3.5+(scenario==2U?2.0*((k/100U)%2U):0.0),0);
+        gnss[0].rtk_status=scenario==1U?1U:2U;
+        gnss[0].horizontal_accuracy_m=scenario==0U?0.13F:scenario==5U?0.0F:0.02F;
+      }
+      step(0,0,0,1,1);
+    }
+    assert(!pose().absolute_position_valid && fabs(pose().local_east_m)<0.01);
+    assert(fusion_navigation_diag()->reanchors==0U);
+  }
+  puts("G18 same-tier upgrade rejects insufficient improvement, non-differential, unstable, >100m, carrier downgrade, zero hAcc and unchanged quality");
+}
+
+static void test_claimed_fixed_secondary_cannot_revoke_healthy_float(void)
+{
+  reset();
+  for(unsigned k=0;k<400U;++k) {
+    if(k%100U==0U) {feed_fix(0,0);gnss[0].rtk_status=2U;gnss[0].horizontal_accuracy_m=0.02F;}
+    step(0,0,0,1,1);
+  }
+  unsigned corrections=fusion_navigation_diag()->position_corrections;
+  for(unsigned k=0;k<6000U;++k) {
+    if(k%100U==0U) {feed_fix(0,0);gnss[0].rtk_status=2U;gnss[0].horizontal_accuracy_m=0.02F;}
+    if(k%100U==12U) {
+      gnss_sample_t a=gnss[0];feed_fix(3.0,0);gnss[1]=gnss[0];gnss[0]=a;
+      gnss[1].rtk_status=(k/1000U)%2U?2U:3U;
+    }
+    step(0,0,0,1,1);
+    assert(pose().position_valid && pose().absolute_position_valid && pose().gnss_a_valid);
+    assert(!fusion_navigation_diag()->static_degraded && !fusion_navigation_diag()->recovery_count);
+    assert(fusion_navigation_diag()->aiding_level==2U && fusion_navigation_diag()->aiding_interval_ms==1000U);
+    assert(fabs(pose().local_east_m)<0.01);
+  }
+  assert(fusion_navigation_diag()->position_corrections>corrections+50U);
+  assert(fusion_navigation_diag()->rejected_gnss>0U);
+  puts("G19 secondary Float/Fixed changes cannot revoke healthy Float primary after a spatial rejection");
+}
+
+static void test_one_hz_fix_arriving_before_correction_deadline(void)
+{
+  reset();feed_fix(0,0);gnss[0].rtk_status=2U;step(0,0,0,1,1);
+  for(unsigned k=1U;k<=6000U;++k) {
+    /* First epoch is 10ms early; the latest fix remains fresh when due. */
+    if(k%100U==99U) {feed_fix(0,0);gnss[0].rtk_status=2U;}
+    step(0,0,0,1,1);
+    assert(pose().position_valid && pose().absolute_position_valid);
+  }
+  assert(fusion_navigation_diag()->position_corrections==61U);
+  assert(fusion_navigation_diag()->aiding_age_ms<=1010U);
+  for(unsigned k=0;k<200U;++k)step(0,0,0,1,1);
+  assert(fusion_navigation_diag()->position_corrections==61U);
+  assert(fusion_navigation_diag()->aiding_age_ms>1500U && !pose().absolute_position_valid);
+  puts("G20 1Hz receive jitter retains the latest inspected fix until the monotonic correction deadline without re-dating it");
+}
+
 int main(void)
 {
+  test_one_hz_fix_arriving_before_correction_deadline();
+  test_claimed_fixed_secondary_cannot_revoke_healthy_float();
+  test_float_upgrade_rejects_unproven_quality();
+  test_float_reference_recovery();
+  test_reference_upgrade_rejects_unproven_fixes();
+  test_rtk_source_order_and_secondary_isolation();
   test_recovery_after_near_reanchor_and_input_gap();
   test_static_rejected_receiver_falls_back();
   test_indoor_accuracy_aware_static_hold();

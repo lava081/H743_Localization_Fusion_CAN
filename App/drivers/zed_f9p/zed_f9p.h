@@ -6,9 +6,23 @@
 /* Existing receivers deliver navigation epochs at 1 Hz. Allow one epoch plus
  * 500 ms scheduling/transport margin; invalid-fix reports revoke immediately. */
 #define ZED_F9P_DATA_MAX_AGE_MS 1500U
-/* Installation convention: reference-to-rover baseline points backwards. */
+/* 2026-10-20 user reports the displayed vehicle heading is reversed and
+ * explicitly restores +180deg. Apply mounting once here so fusion, DR, ROS
+ * and recording share the frame; retain raw baseline heading in diagnostics. */
 #ifndef ZED_F9P_VEHICLE_HEADING_OFFSET_1E5DEG
 #define ZED_F9P_VEHICLE_HEADING_OFFSET_1E5DEG 18000000L
+#endif
+/* User: antenna spacing lies between the 2.60m wheelbase and 4.10m body
+ * length. Use a coarse +/-0.20m installation guard, not a calibrated length
+ * or accuracy claim. Applies in motion and at rest, before heading caching. */
+#ifndef ZED_F9P_VEHICLE_BASELINE_MIN_MM
+#define ZED_F9P_VEHICLE_BASELINE_MIN_MM 2400U
+#endif
+#ifndef ZED_F9P_VEHICLE_BASELINE_MAX_MM
+#define ZED_F9P_VEHICLE_BASELINE_MAX_MM 4300U
+#endif
+#if ZED_F9P_VEHICLE_BASELINE_MIN_MM > ZED_F9P_VEHICLE_BASELINE_MAX_MM
+#error "Invalid vehicle antenna baseline bounds"
 #endif
 
 typedef enum { F9P_A = 0, F9P_B = 1 } f9p_id_t;
@@ -28,6 +42,8 @@ typedef struct {
   bool online, pvt_valid, relpos_valid, heading_valid, is_moving, has_valid_relpos;
   uint8_t rtk_state, fix_type, num_sv, gnss_fix_ok, diff_soln, carr_soln;
   uint8_t rel_carr_soln, last_valid_carr;
+  /* SWD diagnostic; no change to the 23-field business/wire contract. */
+  uint32_t epoch_resyncs;
 } zed_f9p_stats_t;
 
 void zed_f9p_init(void);

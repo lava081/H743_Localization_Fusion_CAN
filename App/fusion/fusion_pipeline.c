@@ -4,6 +4,7 @@
 #include "chassis_can.h"
 #include "fusion_output.h"
 #include "fusion_dr.h"
+#include "fusion_aiding.h"
 #include "fusion_debug.h"
 #include <math.h>
 #include <stddef.h>
@@ -16,13 +17,18 @@ static fusion_frame_t out;
 static FusionPose_t pose;
 static WheelSpeedData wheel;
 static fusion_nav_diag_t nav;
-static uint32_t last_step_ms, last_aiding_ms;
+static uint32_t last_step_ms, last_aiding_ms, last_correction_ms, previous_imu_ms;
+static fusion_aiding_t aiding[2];
 static uint8_t have_step, previous_wheel_ok, previous_nav_ok;
 static float previous_speed, previous_east_speed, previous_north_speed;
 static uint8_t previous_imu_ok, aligned;
 static float previous_imu_deg, compass_deg, heading_offset_deg;
+static float gyro_motion_deg, gyro_step_deg, raw_gyro_motion_deg;
+static fusion_gyro_calibration_t gyro_calibration;
 static uint32_t last_dual_ms;
-static uint8_t have_dual;
+static uint8_t have_dual, have_heading_aid, heading_aid_good;
+static uint32_t heading_aid_ms, heading_recovery_started_ms;
+static float heading_recovery_target;
 static uint8_t course_count, course_source;
 static uint32_t course_ms;
 static float course_compass_deg, course_imu_deg;
@@ -30,14 +36,21 @@ static gnss_sample_t anchor;
 static float anchor_east, anchor_north;
 static uint8_t have_anchor, accepted_id;
 static uint32_t examined_ms[2];
-static uint8_t have_examined[2], recovering;
+static uint8_t have_examined[2], aid_pending[2], preserved_reject[2], recovering;
 static uint32_t recovery_last_ms;
 static float recovery_east, recovery_north;
-static uint8_t previous_gnss_ok, recovery_source, recovery_far;
+static uint8_t recovery_source, recovery_far;
+typedef struct {
+  uint8_t count;
+  uint32_t started_ms, last_ms;
+  float east, north;
+} reference_upgrade_t;
+static reference_upgrade_t upgrades[2];
 static uint32_t static_candidate_ms, moving_candidate_ms, drift_last_ms;
 static uint8_t static_candidate, moving_candidate, stationary, static_hold, static_degraded;
 static uint8_t drift_reject_count, integrity_reference_valid;
-static float static_ref_east, static_ref_north;
+static float static_ref_east, static_ref_north, static_ref_hacc;
+static uint8_t static_ref_rtk;
 static float integrity_east, integrity_north, integrity_ref_east, integrity_ref_north;
 static float integrity_ref_dr_east, integrity_ref_dr_north;
 static float heading_imu_deg, heading_dual_deg, heading_error_deg;
@@ -67,6 +80,7 @@ static void update_motion_state(uint32_t now, uint8_t imu_ok, uint8_t wheel_nav_
   if (!sensors_ok) {
     stationary=static_candidate=moving_candidate=static_hold=0U;
     static_candidate_ms=moving_candidate_ms=0U;
+    nav.static_yaw_hold=0U;
     nav.stationary=nav.static_hold=0U;
     return;
   }
@@ -76,8 +90,14 @@ static void update_motion_state(uint32_t now, uint8_t imu_ok, uint8_t wheel_nav_
       if (!static_candidate) { static_candidate=1U; static_candidate_ms=now; }
       if ((uint32_t)(now-static_candidate_ms)>=FUSION_STATIC_ENTER_MS) {
         stationary=1U; static_candidate=0U;
-        if (have_anchor && integrity_reference_valid) {
-          static_ref_east=anchor_east; static_ref_north=anchor_north;
+        /* Bounded aiding may still be converging from a weak initial fix.
+         * Do not freeze its lagging prediction and then reject the very
+         * admitted observation it is approaching. */
+        if (have_anchor && integrity_reference_valid &&
+            hypotf(pose.local_east_m-integrity_ref_east,pose.local_north_m-integrity_ref_north)<=
+              fmaxf(FUSION_STATIC_GNSS_DRIFT_M,FUSION_DRIFT_HACC_SCALE*anchor.horizontal_accuracy_m)) {
+          static_ref_east=integrity_ref_east; static_ref_north=integrity_ref_north;
+          static_ref_hacc=anchor.horizontal_accuracy_m;static_ref_rtk=anchor.rtk_status;
           static_hold=1U; static_degraded=0U; drift_reject_count=0U;
         }
       }
@@ -92,6 +112,7 @@ static void update_motion_state(uint32_t now, uint8_t imu_ok, uint8_t wheel_nav_
       }
     } else moving_candidate=0U;
   }
+  nav.static_yaw_hold=(uint8_t)(stationary && still);
   nav.stationary=stationary; nav.static_hold=static_hold; nav.static_degraded=static_degraded;
   nav.drift_reject_count=drift_reject_count;
 }
@@ -118,6 +139,18 @@ static uint8_t euler_ok(const imu_sample_t *imu, uint32_t now)
       fabsf(imu->euler_rad[2]) <= 4.0F * PI_F);
 }
 
+/* Euler roll/pitch rotate body rates into yaw rate. The near-vertical
+ * singularity is outside the supported ground-vehicle envelope. No gap is
+ * integrated, and held raw data expire independently of the Euler stream. */
+static float yaw_rate_dps(const imu_sample_t *imu)
+{
+  float cp=cosf(imu->euler_rad[1]);
+  if (!imu->raw_valid || !isfinite(imu->gyro_rps[0]) ||
+      !isfinite(imu->gyro_rps[1]) || !isfinite(imu->gyro_rps[2]) || fabsf(cp)<0.5F) return NAN;
+  return FUSION_GYRO_YAW_TO_COMPASS_SIGN*RAD_TO_DEG*
+      (imu->gyro_rps[1]*sinf(imu->euler_rad[0])+imu->gyro_rps[2]*cosf(imu->euler_rad[0]))/cp;
+}
+
 static uint8_t gnss_ok(const gnss_sample_t *g, uint32_t now)
 {
   return (uint8_t)(g->state == SENSOR_ONLINE &&
@@ -132,7 +165,8 @@ static uint8_t gnss_ok(const gnss_sample_t *g, uint32_t now)
 static uint8_t bootstrap_course(uint32_t now, uint8_t imu_continuous, float imu_deg)
 {
   if (!imu_continuous) course_count=0U;
-  if (!imu_continuous || !wheel.valid || wheel.timeout || wheel.direction_mismatch ||
+  if (!imu_continuous || !wheel.valid || wheel.timeout ||
+      (wheel.source==WHEEL_SOURCE_PHYSICAL && wheel.direction_mismatch) ||
       wheel.slip_suspected || (now-wheel.timestamp_ms)>FUSION_WHEEL_MAX_AGE_MS ||
       !isfinite(wheel.vehicle_speed_mps) || fabsf(wheel.vehicle_speed_mps)<FUSION_COURSE_MIN_SPEED_MPS ||
       fabsf(wheel.vehicle_speed_mps)>FUSION_MAX_WHEEL_SPEED_MPS ||
@@ -142,7 +176,10 @@ static uint8_t bootstrap_course(uint32_t now, uint8_t imu_continuous, float imu_
   }
   uint8_t source=gnss_ok(&out.gnss_a,now)?0U:1U;
   const gnss_sample_t *g=source?&out.gnss_b:&out.gnss_a;
-  if (!gnss_ok(g,now)) return 0U;
+  /* Doppler course has its own speed, accuracy and temporal consistency
+   * checks. Position recovery must not block the heading aid needed to
+   * correct the very yaw drift that caused the position innovation. */
+  if (!gnss_ok(g,now) || g->horizontal_accuracy_m>FUSION_AID_NORMAL_HACC_M) return 0U;
   float speed=hypotf(g->velocity_east_mps,g->velocity_north_mps);
   if (!g->velocity_vector_valid || !isfinite(speed) || speed<FUSION_COURSE_MIN_SPEED_MPS ||
       speed>FUSION_MAX_WHEEL_SPEED_MPS || !isfinite(g->velocity_accuracy_mps) ||
@@ -155,13 +192,23 @@ static uint8_t bootstrap_course(uint32_t now, uint8_t imu_continuous, float imu_
       (wheel.vehicle_speed_mps<0.0F?180.0F:0.0F));
   if (course_count && (source!=course_source ||
       (g->timestamp_ms-course_ms)>FUSION_GNSS_RECOVERY_MAX_GAP_MS ||
-      fabsf(shortest_deg(candidate-course_compass_deg-FUSION_IMU_YAW_TO_COMPASS_SIGN*
-          shortest_deg(imu_deg-course_imu_deg)))>FUSION_COURSE_MAX_ERROR_DEG)) course_count=0U;
+      fabsf(shortest_deg(candidate-course_compass_deg-shortest_deg(imu_deg-course_imu_deg)))>FUSION_COURSE_MAX_ERROR_DEG)) course_count=0U;
   course_source=source;course_ms=g->timestamp_ms;
   course_compass_deg=candidate;course_imu_deg=imu_deg;
   if (course_count<FUSION_COURSE_ALIGN_FIXES)course_count++;
   if (course_count<FUSION_COURSE_ALIGN_FIXES)return 0U;
-  compass_deg=candidate;aligned=1U;nav.heading_alignment_source=2U;
+  float remaining_error=0.0F;
+  if (aligned && nav.heading_alignment_source!=3U) {
+    float error=shortest_deg(candidate-compass_deg);
+    /* Coherent signed-motion course can recover accumulated yaw drift while
+     * driving. Keep the existing one-degree per-epoch bound and advertise
+     * an unreliable absolute reference until the residual has converged. */
+    float correction=fmaxf(-1.0F,fminf(1.0F,0.05F*error));
+    compass_deg=wrap_deg(compass_deg+correction);remaining_error=error-correction;
+  } else compass_deg=candidate;
+  aligned=1U;nav.heading_alignment_source=2U;
+  have_heading_aid=1U;heading_aid_good=(uint8_t)(fabsf(remaining_error)<=FUSION_COURSE_MAX_ERROR_DEG);
+  heading_aid_ms=g->timestamp_ms;
   return 1U;
 }
 
@@ -169,6 +216,7 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
 {
   const zed_f9p_stats_t *dual = zed_f9p_stats(F9P_B);
   uint8_t dual_ok = (uint8_t)(zed_f9p_heading_is_fresh(F9P_B, now) &&
+      dual->rel_acc_heading_1e5deg<=FUSION_DUAL_MAX_ACCURACY_1E5DEG &&
       !(debug_mask & FUSION_DEBUG_MASK_HEADING));
   uint8_t new_dual = (uint8_t)(dual_ok &&
       (!have_dual || last_dual_ms != dual->last_valid_tick_ms));
@@ -176,9 +224,23 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
   float imu_deg = imu_ok ? wrap_deg(out.imu.euler_rad[2] * RAD_TO_DEG) : 0.0F;
   float target = wrap_deg((float)dual->last_valid_vehicle_heading_1e5deg * 1.0e-5F);
 
+  /* Train from raw gyro increments and distinct receiver epochs, never from
+   * the already corrected compass or wheel-derived displacement. Processing
+   * delay is bounded here; receiver/IMU UTC alignment is not claimed. */
+  if (!dual_ok || !imu_continuous) fusion_gyro_calibration_break(&gyro_calibration);
+  if (new_dual) fusion_gyro_calibration_observe(&gyro_calibration,
+      dual->last_valid_tick_ms, raw_gyro_motion_deg, target,
+      dual->last_valid_baseline_mm, dual->rel_acc_heading_1e5deg,
+      (uint8_t)(dual->last_valid_carr==2U),
+      (uint8_t)(imu_continuous && (uint32_t)(now-dual->last_valid_tick_ms)<=30U &&
+          dual->last_valid_baseline_mm>=ZED_F9P_VEHICLE_BASELINE_MIN_MM &&
+          dual->last_valid_baseline_mm<=ZED_F9P_VEHICLE_BASELINE_MAX_MM));
+
   heading_imu_deg = imu_deg;
   heading_dual_deg = target;
   heading_dual_valid = dual_ok;
+  nav.dual_heading_accuracy_deg=dual->relpos_last_valid_count ?
+      (float)dual->rel_acc_heading_1e5deg*1e-5F : NAN;
   heading_dual_carr = dual->last_valid_carr;
   heading_dual_age_ms = dual->relpos_last_valid_count == 0U ? UINT32_MAX :
       now - dual->last_valid_tick_ms;
@@ -188,10 +250,10 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
   heading_source = "UNALIGNED";
 
   /* An unobserved IMU interval cannot be reconstructed from held yaw. */
-  if (!imu_continuous) { aligned = 0U; nav.heading_alignment_source=0U; }
+  if (!imu_continuous) {aligned=heading_aid_good=0U;nav.heading_alignment_source=0U;nav.heading_recovery=0U;}
+  if (!dual_ok) nav.heading_recovery=0U;
   if (aligned && imu_continuous) {
-    compass_deg = wrap_deg(compass_deg + FUSION_IMU_YAW_TO_COMPASS_SIGN *
-        shortest_deg(imu_deg - previous_imu_deg));
+    if (!nav.static_yaw_hold) compass_deg = wrap_deg(compass_deg + gyro_step_deg);
     pose.heading_valid = 1U;
     heading_source = "IMU_ALIGNED";
   }
@@ -200,38 +262,89 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
       compass_deg = target;
       /* After an IMU gap, a cached pre-gap dual sample cannot realign DR. */
       aligned = (uint8_t)(imu_ok && new_dual);
-      if(aligned)nav.heading_alignment_source=1U;
+      if(aligned) {
+        nav.heading_alignment_source=1U;
+        have_heading_aid=heading_aid_good=1U;heading_aid_ms=dual->last_valid_tick_ms;
+      }
       pose.heading_valid = 1U;
       heading_source = "DUAL_GNSS";
     } else if (new_dual) {
       float correction;
       heading_error_deg = shortest_deg(target - compass_deg);
-      if (fabsf(heading_error_deg) <= FUSION_HEADING_INNOVATION_MAX_DEG) {
+      /* A manual coarse reference is superseded only by distinct coherent
+       * dual epochs plus dwell, even when the angular difference is small. */
+      if (nav.heading_alignment_source!=4U &&
+          fabsf(heading_error_deg) <= FUSION_HEADING_INNOVATION_MAX_DEG) {
         correction = heading_error_deg * (dual->last_valid_carr == 2U ? 0.35F : 0.12F);
         /* Bound a measurement correction independently of loop frequency. */
         if (correction > FUSION_HEADING_CORRECTION_MAX_DEG) correction = FUSION_HEADING_CORRECTION_MAX_DEG;
         if (correction < -FUSION_HEADING_CORRECTION_MAX_DEG) correction = -FUSION_HEADING_CORRECTION_MAX_DEG;
         compass_deg = wrap_deg(compass_deg + correction);
         heading_source = "DUAL_GNSS";
+        nav.heading_recovery=0U;have_heading_aid=1U;heading_aid_ms=dual->last_valid_tick_ms;
+        heading_aid_good=(uint8_t)(fabsf(heading_error_deg-correction)<=FUSION_COURSE_MAX_ERROR_DEG);
       } else {
-        nav.rejected_heading++;
+        nav.rejected_heading++;heading_aid_good=0U;
+        /* Validate an absolute-heading offset against IMU increments, so
+         * real turns do not reset recovery. Distinct coherent epochs plus
+         * dwell are required in motion as well as at rest. */
+        if (imu_continuous) {
+          float reference=wrap_deg(target-gyro_motion_deg);
+          if (!nav.heading_recovery ||
+              (uint32_t)(dual->last_valid_tick_ms-last_dual_ms)>FUSION_GNSS_RECOVERY_MAX_GAP_MS ||
+              fabsf(shortest_deg(reference-heading_recovery_target))>FUSION_HEADING_RECOVERY_SPREAD_DEG) {
+            nav.heading_recovery=0U;heading_recovery_started_ms=dual->last_valid_tick_ms;
+            heading_recovery_target=reference;
+          }
+          if (nav.heading_recovery<FUSION_HEADING_RECOVERY_FIXES) nav.heading_recovery++;
+          if (nav.heading_recovery>=FUSION_HEADING_RECOVERY_FIXES &&
+              (uint32_t)(dual->last_valid_tick_ms-heading_recovery_started_ms)>=FUSION_HEADING_RECOVERY_DWELL_MS) {
+            if (nav.static_yaw_hold && nav.heading_alignment_source!=4U) {
+              compass_deg=target;nav.heading_recovery=0U;heading_aid_good=1U;
+              nav.continuous=previous_nav_ok=0U;
+              heading_source="DUAL_REALIGNED";
+            } else {
+              float elapsed=fminf(1.0F,(float)(dual->last_valid_tick_ms-last_dual_ms)*0.001F);
+              float bound=FUSION_HEADING_RECOVERY_RATE_DPS*elapsed;
+              float correction=fmaxf(-bound,fminf(bound,heading_error_deg));
+              compass_deg=wrap_deg(compass_deg+correction);
+              heading_aid_good=(uint8_t)(fabsf(heading_error_deg-correction)<=FUSION_COURSE_MAX_ERROR_DEG);
+              heading_source="DUAL_RECOVERING";
+            }
+            /* Keep manual provenance while its residual is still large, so
+             * a later stationary epoch cannot jump past the bounded handover. */
+            if (nav.heading_alignment_source!=4U || heading_aid_good)
+              nav.heading_alignment_source=1U;
+            have_heading_aid=1U;
+            heading_aid_ms=dual->last_valid_tick_ms;
+          }
+        }
       }
     }
     last_dual_ms = dual->last_valid_tick_ms;
     have_dual = 1U;
   }
-  if ((!aligned || nav.heading_alignment_source==3U) && !dual_ok && bootstrap_course(now,imu_continuous,imu_deg)) {
+  /* Single-receiver course must not replace the initial mounting reference
+   * before the requested trustworthy dual-antenna handover. */
+  if (!dual_ok && nav.heading_alignment_source!=4U && bootstrap_course(now,imu_continuous,gyro_motion_deg)) {
     pose.heading_valid=1U;heading_source="COURSE_INIT";
   }
   /* Stationary initialization must provide a best-effort heading even before
    * absolute alignment. Raw IMU yaw establishes a provisional compass reference. */
   if (!aligned && imu_ok && !dual_ok) {
-    compass_deg=wrap_deg(FUSION_IMU_YAW_TO_COMPASS_SIGN*imu_deg+heading_offset_deg);
-    aligned=1U;nav.heading_alignment_source=3U;
+    /* Following an unknown interval or a sensor reset, retain the last
+     * compass estimate and rebase the new IMU reference. Unknown motion is
+     * signalled by continuous=0 and provisional alignment, never integrated. */
+    uint8_t initial=(uint8_t)!(pose.estimate_flags & FUSION_ESTIMATE_HEADING);
+    if (initial) compass_deg=wrap_deg(FUSION_IMU_YAW_TO_COMPASS_SIGN*imu_deg+
+        (FUSION_MANUAL_HEADING_ENABLE ? FUSION_MANUAL_HEADING_OFFSET_DEG : 0.0F));
+    aligned=1U;nav.heading_alignment_source=(uint8_t)(initial && FUSION_MANUAL_HEADING_ENABLE ? 4U : 3U);
     pose.heading_valid=1U;heading_source="IMU_INITIAL";
   }
   if (aligned && nav.heading_alignment_source==3U && pose.heading_valid)
     heading_source="IMU_PROVISIONAL";
+  if (aligned && nav.heading_alignment_source==4U && pose.heading_valid)
+    heading_source="IMU_MANUAL_COARSE";
   if (pose.heading_valid) {
     pose.yaw = compass_deg * DEG_TO_RAD;
     pose.estimate_flags |= FUSION_ESTIMATE_HEADING;
@@ -241,6 +354,13 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
   previous_imu_deg = imu_deg;
   previous_imu_ok = imu_ok;
   nav.heading_aligned = aligned;
+  nav.imu_yaw_bias_deg=pose.heading_valid ? heading_offset_deg : NAN;
+  nav.manual_heading_error_deg=nav.heading_alignment_source==4U ?
+      FUSION_MANUAL_HEADING_REFERENCE_ERROR_DEG : NAN;
+  nav.heading_aid_age_ms=have_heading_aid ? now-heading_aid_ms : UINT32_MAX;
+  nav.heading_reference_valid=(uint8_t)(pose.heading_valid && aligned && heading_aid_good &&
+      nav.heading_alignment_source!=3U && nav.heading_alignment_source!=4U &&
+      nav.heading_aid_age_ms<=FUSION_HEADING_REFERENCE_MAX_AGE_MS);
 }
 
 static void start_recovery(void)
@@ -254,7 +374,7 @@ static void start_recovery(void)
 enum { CANDIDATE_REJECT = 0, CANDIDATE_WAIT = 1, CANDIDATE_ACCEPT = 2 };
 
 static uint8_t candidate_acceptable(const gnss_sample_t *g, uint8_t source,
-                                     uint32_t now, float east, float north)
+                                     uint32_t now, float east, float north, uint8_t preserve_current)
 {
   float age_s, limit, innovation;
   uint8_t far;
@@ -267,11 +387,19 @@ static uint8_t candidate_acceptable(const gnss_sample_t *g, uint8_t source,
   if (limit < FUSION_GNSS_INNOVATION_MIN_M) limit = FUSION_GNSS_INNOVATION_MIN_M;
   if (limit > FUSION_GNSS_INNOVATION_MAX_M) limit = FUSION_GNSS_INNOVATION_MAX_M;
   innovation = hypotf(east - pose.local_east_m, north - pose.local_north_m);
+  /* A bounded correction can deliberately leave the output far from the
+   * accepted fix. Check displacement from that admitted observation as well:
+   * the lagging output must not veto every subsequent coherent correction. */
+  if (integrity_reference_valid && nav.continuous) {
+    float observation_error=hypotf(east-integrity_ref_east-integrity_east+integrity_ref_dr_east,
+                                  north-integrity_ref_north-integrity_north+integrity_ref_dr_north);
+    innovation=fminf(innovation,observation_error);
+  }
   far = (uint8_t)(innovation > limit);
   /* Static recovery has already passed its own held-reference gate. Reusing
    * the earlier moving integrity reference here can permanently reject a fix
    * near the CURRENT static anchor after a legitimate GNSS correction. */
-  if (!static_hold && (!far || nav.limit_exceeded) && integrity_reference_valid && nav.continuous) {
+  if (!static_hold && !recovering && !nav.limit_exceeded && !far && integrity_reference_valid && nav.continuous) {
     float expected_east=integrity_ref_east+integrity_east-integrity_ref_dr_east;
     float expected_north=integrity_ref_north+integrity_north-integrity_ref_dr_north;
     float err=hypotf(east-expected_east,north-expected_north);
@@ -280,6 +408,8 @@ static uint8_t candidate_acceptable(const gnss_sample_t *g, uint8_t source,
         FUSION_DRIFT_DISTANCE_SCALE*hypotf(integrity_east-integrity_ref_dr_east,
                                            integrity_north-integrity_ref_dr_north);
     if (err>gate) {
+      /* Reject the alternate observation, not a still-fresh admitted source. */
+      if (preserve_current) {nav.rejected_gnss++;return CANDIDATE_REJECT;}
       if (!drift_last_ms || (uint32_t)(g->timestamp_ms-drift_last_ms)>=FUSION_DRIFT_WINDOW_MS) {
         if (drift_reject_count<255U) drift_reject_count++;
         drift_last_ms=g->timestamp_ms;
@@ -292,7 +422,8 @@ static uint8_t candidate_acceptable(const gnss_sample_t *g, uint8_t source,
     }
     drift_reject_count=0U; drift_last_ms=g->timestamp_ms; nav.drift_reject_count=0U;
   }
-  if (far && nav.continuous) {
+  if (far && nav.continuous && !nav.limit_exceeded) {
+    if (preserve_current) {nav.rejected_gnss++;return CANDIDATE_REJECT;}
     nav.rejected_gnss++;
     start_recovery();
     nav.recovery_count = 0U;
@@ -307,8 +438,11 @@ static uint8_t candidate_acceptable(const gnss_sample_t *g, uint8_t source,
       nav.recovery_count = 0U;
     if (nav.recovery_count != 0U) {
       uint32_t elapsed = g->timestamp_ms - recovery_last_ms;
-      float consistency = FUSION_GNSS_RECOVERY_MARGIN_M +
-          FUSION_MAX_WHEEL_SPEED_MPS * (float)elapsed * 0.001F;
+      uint8_t speed_observed=(uint8_t)(wheel.valid && !wheel.timeout && !wheel.slip_suspected &&
+          (uint32_t)(now-wheel.timestamp_ms)<=FUSION_WHEEL_MAX_AGE_MS &&
+          isfinite(wheel.vehicle_speed_mps) && fabsf(wheel.vehicle_speed_mps)<=FUSION_MAX_WHEEL_SPEED_MPS);
+      float speed_bound=speed_observed ? fabsf(wheel.vehicle_speed_mps) : FUSION_MAX_WHEEL_SPEED_MPS;
+      float consistency=FUSION_GNSS_RECOVERY_MARGIN_M+speed_bound*(float)elapsed*0.001F;
       if (elapsed == 0U) return CANDIDATE_WAIT;
       if (elapsed > FUSION_GNSS_RECOVERY_MAX_GAP_MS ||
           hypotf(east - recovery_east, north - recovery_north) > consistency)
@@ -325,160 +459,202 @@ static uint8_t candidate_acceptable(const gnss_sample_t *g, uint8_t source,
   return CANDIDATE_ACCEPT;
 }
 
-static uint8_t update_gnss(uint32_t now, uint8_t raw_a_ok, uint8_t raw_b_ok)
+static uint8_t sample_level(const gnss_sample_t *g)
 {
-  const gnss_sample_t *samples[2] = {&out.gnss_a, &out.gnss_b};
-  uint8_t raw_ok[2] = {raw_a_ok, raw_b_ok};
-  uint8_t selected = (uint8_t)(recovering && nav.recovery_count && raw_ok[recovery_source] ?
-      recovery_source : have_anchor && raw_ok[accepted_id] ? accepted_id : raw_a_ok ? 0U : 1U);
-  uint8_t current_ok;
-  pose.gnss_a_valid = 0U;
-  pose.gnss_b_valid = 0U;
+  return (g->rtk_status==3U && g->horizontal_accuracy_m<=FUSION_AID_STRONG_HACC_M)
+      ? FUSION_AID_STRONG : g->horizontal_accuracy_m<=FUSION_AID_NORMAL_HACC_M
+      ? FUSION_AID_NORMAL : FUSION_AID_WEAK;
+}
+
+static uint8_t confirm_reference_upgrade(const gnss_sample_t *g, uint8_t source,
+                                         float east, float north, uint32_t now, uint8_t motion_ok)
+{
+  reference_upgrade_t *u=&upgrades[source];
+  /* A held coordinate retains its original quality. Accepted noise samples
+   * update reported hAcc, but do not make that frozen coordinate more precise. */
+  float reference_hacc=static_hold?static_ref_hacc:anchor.horizontal_accuracy_m;
+  uint8_t reference_rtk=static_hold?static_ref_rtk:anchor.rtk_status;
+  uint8_t reference_level=(reference_rtk==3U && reference_hacc<=FUSION_AID_STRONG_HACC_M)
+      ? FUSION_AID_STRONG : reference_hacc<=FUSION_AID_NORMAL_HACC_M
+      ? FUSION_AID_NORMAL : FUSION_AID_WEAK;
+  uint8_t better=(uint8_t)(aiding[source].level>reference_level ||
+      (g->rtk_status>=reference_rtk && g->horizontal_accuracy_m>0.0F &&
+       g->horizontal_accuracy_m<=FUSION_REFERENCE_PRECISE_HACC_M &&
+       FUSION_REFERENCE_HACC_RATIO*g->horizontal_accuracy_m<=reference_hacc));
+  if (!motion_ok || !nav.continuous || !have_anchor ||
+      (uint32_t)(now-last_aiding_ms)<=FUSION_DR_MAX_AGE_MS ||
+      !better || g->rtk_status<2U ||
+      g->horizontal_accuracy_m>FUSION_AID_STRONG_HACC_M ||
+      hypotf(east-pose.local_east_m,north-pose.local_north_m)>FUSION_GNSS_INNOVATION_MAX_M) {
+    u->count=0U;return 0U;
+  }
+  if (u->count && g->timestamp_ms==u->last_ms) return 0U;
+  /* Per-receiver confirmation cannot be reset by phased secondary epochs.
+   * Subtract signed predicted travel, including reverse motion and turns. */
+  float offset_east=east-integrity_east,offset_north=north-integrity_north;
+  if (!u->count ||
+      (uint32_t)(g->timestamp_ms-u->last_ms)>FUSION_GNSS_RECOVERY_MAX_GAP_MS ||
+      hypotf(offset_east-u->east,offset_north-u->north)>FUSION_REFERENCE_UPGRADE_SPREAD_M) {
+    u->count=0U;u->started_ms=g->timestamp_ms;
+    u->east=offset_east;u->north=offset_north;
+  }
+  u->last_ms=g->timestamp_ms;
+  if (u->count<FUSION_REFERENCE_UPGRADE_FIXES) u->count++;
+  return (uint8_t)(u->count>=FUSION_REFERENCE_UPGRADE_FIXES &&
+      (uint32_t)(g->timestamp_ms-u->started_ms)>=FUSION_REFERENCE_UPGRADE_DWELL_MS);
+}
+
+static uint8_t update_gnss(uint32_t now, uint8_t raw_a_ok, uint8_t raw_b_ok, uint8_t motion_ok)
+{
+  const gnss_sample_t *samples[2]={&out.gnss_a,&out.gnss_b};
+  uint8_t raw_ok[2]={raw_a_ok,raw_b_ok};
+  uint8_t selected=(uint8_t)(have_anchor && raw_ok[accepted_id] ? accepted_id : raw_a_ok ? 0U : 1U);
+  /* Confirmed quality wins over arrival order. Equal quality stays on the
+   * accepted/recovery receiver; a weaker secondary cannot inspect its epoch
+   * through a duplicate primary and poison global integrity state. */
+  uint8_t confirming=(uint8_t)(recovering && nav.recovery_count && raw_ok[recovery_source]);
+  if (confirming) selected=recovery_source;
+  if (!confirming && raw_ok[selected^1U] && aiding[selected^1U].level>aiding[selected].level) {
+    double e=0.0,n=0.0;
+    if (nav.origin_valid) Fusion_Dr_Wgs84ToEnu(nav.origin_latitude_deg,nav.origin_longitude_deg,
+        samples[selected^1U]->latitude_deg,samples[selected^1U]->longitude_deg,&e,&n);
+    /* A declared quality upgrade cannot defeat the outer jump bound while
+     * another usable receiver is present. Coherent fallback keeps priority. */
+    if (!have_anchor || hypotf((float)e-pose.local_east_m,(float)n-pose.local_north_m)<=
+        FUSION_GNSS_INNOVATION_MAX_M) selected^=1U;
+  }
+  if (!motion_ok || !nav.continuous) memset(upgrades,0,sizeof(upgrades));
+  if (!raw_a_ok) upgrades[0].count=0U;
+  if (!raw_b_ok) upgrades[1].count=0U;
+  nav.aiding_level=aiding[selected].level;nav.aiding_target=aiding[selected].target;
+  nav.aiding_interval_ms=fusion_aiding_interval(nav.aiding_level);
+  pose.gnss_a_valid=pose.gnss_b_valid=0U;
   if (!raw_a_ok && !raw_b_ok) {
     if (have_anchor) start_recovery();
     return 0U;
   }
-  current_ok = (uint8_t)(have_anchor && raw_ok[accepted_id] &&
-      samples[accepted_id]->timestamp_ms == anchor.timestamp_ms);
-  if (have_anchor && !current_ok && !previous_gnss_ok) start_recovery();
-
-  if (static_hold && have_anchor) {
-    const gnss_sample_t *g=samples[accepted_id];
-    if (!raw_ok[accepted_id]) { start_recovery();current_ok=0U; }
-    if (raw_ok[accepted_id] && (!have_examined[accepted_id] || examined_ms[accepted_id]!=g->timestamp_ms)) {
-      double e=0.0,n=0.0;
-      if (nav.origin_valid) Fusion_Dr_Wgs84ToEnu(nav.origin_latitude_deg,nav.origin_longitude_deg,
-          g->latitude_deg,g->longitude_deg,&e,&n);
-      float drift=hypotf((float)e-static_ref_east,(float)n-static_ref_north);
-      /* Receiver hAcc is a quality hint, not a proven covariance. A fixed
-       * sub-metre threshold must not reject every ordinary indoor GNSS fix. */
-      float noise_gate=FUSION_DRIFT_HACC_SCALE*
-          hypotf(anchor.horizontal_accuracy_m,g->horizontal_accuracy_m);
-      float static_gate=fmaxf(FUSION_STATIC_GNSS_DRIFT_M,noise_gate);
-      float hard_gate=fmaxf(FUSION_STATIC_HARD_JUMP_M,2.0F*noise_gate);
-      examined_ms[accepted_id]=g->timestamp_ms;have_examined[accepted_id]=1U;
-      if (drift>static_gate) {
-        if (drift_reject_count<255U) drift_reject_count++;
-        nav.drift_reject_count=drift_reject_count;
-        if (drift>hard_gate || drift_reject_count>=FUSION_DRIFT_REJECT_COUNT) {
-          static_degraded=1U;nav.static_degraded=1U;nav.rejected_gnss++;start_recovery();current_ok=0U;
-        }
-      } else {
-        drift_reject_count=0U;nav.drift_reject_count=0U;
-        if (recovering && (!nav.recovery_count || recovery_source==accepted_id) &&
-            candidate_acceptable(g,accepted_id,now,(float)e,(float)n)==CANDIDATE_ACCEPT) {
-          recovering=static_degraded=0U;nav.static_degraded=0U;
-          nav.recovery_count=0U;nav.continuous=1U;nav.dr_distance_m=0.0F;
-        }
-      }
-    }
-    /* A valid fix can still fail integrity. Do not let the preferred receiver
-     * monopolize static recovery while the other has coherent fresh fixes.
-     * The held spatial reference stays unchanged; inspect at most one extra
-     * receiver and require the ordinary distinct-epoch confirmation. */
-    if (static_degraded || recovering) {
-      uint8_t other=(uint8_t)(accepted_id^1U);
-      const gnss_sample_t *fallback=samples[other];
-      if (raw_ok[other] && (!have_examined[other] || examined_ms[other]!=fallback->timestamp_ms)) {
-        double e=0.0,n=0.0;
-        if (nav.origin_valid) Fusion_Dr_Wgs84ToEnu(nav.origin_latitude_deg,nav.origin_longitude_deg,
-            fallback->latitude_deg,fallback->longitude_deg,&e,&n);
-        float gate=fmaxf(FUSION_STATIC_GNSS_DRIFT_M,FUSION_DRIFT_HACC_SCALE*
-            hypotf(anchor.horizontal_accuracy_m,fallback->horizontal_accuracy_m));
-        examined_ms[other]=fallback->timestamp_ms;have_examined[other]=1U;
-        if (hypotf((float)e-static_ref_east,(float)n-static_ref_north)<=gate) {
-          if (candidate_acceptable(fallback,other,now,(float)e,(float)n)==CANDIDATE_ACCEPT) {
-            accepted_id=other;g=fallback;
-            recovering=static_degraded=0U;nav.static_degraded=0U;
-            drift_reject_count=nav.drift_reject_count=0U;
-            nav.recovery_count=0U;nav.continuous=1U;nav.dr_distance_m=0.0F;
-          }
-        } else {
-          nav.rejected_gnss++;
-        }
-      }
-    }
-    if (raw_ok[accepted_id] && !static_degraded && !recovering) {
-      pose.local_east_m=static_ref_east;pose.local_north_m=static_ref_north;
-      pose.latitude=anchor.latitude_deg;pose.longitude=anchor.longitude_deg;pose.altitude=anchor.height_m;
-      /* Refresh observation age without feeding static position noise back
-       * into the held spatial reference. */
-      last_aiding_ms=g->timestamp_ms;
-      anchor.horizontal_accuracy_m=g->horizontal_accuracy_m;
-      anchor.rtk_status=g->rtk_status;
-      current_ok=1U;
-    }
-    nav.stationary=stationary;nav.static_hold=static_hold;nav.static_degraded=static_degraded;
-    if (current_ok) { pose.gnss_a_valid=(uint8_t)(accepted_id==0U);pose.gnss_b_valid=(uint8_t)(accepted_id==1U);pose.fix_type=anchor.rtk_status; }
-    return current_ok;
-  }
-
-  /* At most two candidate inspections per release; a waiting recovery source
-   * owns its sequence, so two receivers cannot accelerate confirmation. */
-  for (uint8_t attempt = 0U; attempt < 2U; ++attempt, selected ^= 1U) {
-    const gnss_sample_t *g = samples[selected];
-    double east = 0.0, north = 0.0;
-    uint8_t decision;
+  if (have_anchor && !raw_ok[accepted_id]) start_recovery();
+  uint8_t current_ok=(uint8_t)(have_anchor && raw_ok[accepted_id] && !recovering &&
+      (uint32_t)(now-last_aiding_ms)<=FUSION_GNSS_MAX_AGE_MS);
+  /* A deliberate weak-aid interval is not an outage. Recovery confirmation is
+   * required after invalid input/integrity loss, not between scheduled aids. */
+  for (uint8_t attempt=0U;attempt<2U;++attempt,selected^=1U) {
+    const gnss_sample_t *g=samples[selected];
     if (!raw_ok[selected]) continue;
-    if (have_examined[selected] && examined_ms[selected] == g->timestamp_ms) {
-      if (recovering && nav.recovery_count && recovery_source == selected) break;
-      if (current_ok && !recovering) break;
+    if (have_examined[selected] && examined_ms[selected]==g->timestamp_ms) {
+      /* A rejected cached alternate cannot hide a newly arrived primary. */
+      if (preserved_reject[selected]) continue;
+      uint8_t due=(uint8_t)(aid_pending[selected] &&
+          (uint32_t)(now-last_correction_ms)>=fusion_aiding_interval(aiding[selected].level));
+      if (!due) {
+        if ((recovering && nav.recovery_count && recovery_source==selected) || current_ok ||
+            (!confirming && raw_ok[selected^1U] && aiding[selected].level>aiding[selected^1U].level &&
+             sample_level(g)>sample_level(samples[selected^1U]))) break;
+        continue;
+      }
+    }
+    aid_pending[selected]=preserved_reject[selected]=0U;
+    examined_ms[selected]=g->timestamp_ms;have_examined[selected]=1U;
+    double e=0.0,n=0.0;
+    if (nav.origin_valid) Fusion_Dr_Wgs84ToEnu(nav.origin_latitude_deg,nav.origin_longitude_deg,
+        g->latitude_deg,g->longitude_deg,&e,&n);
+    uint8_t reference_upgrade=confirm_reference_upgrade(g,selected,(float)e,(float)n,now,motion_ok);
+    uint8_t preserve_current=(uint8_t)(current_ok && selected!=accepted_id);
+    if (static_hold && have_anchor && !reference_upgrade) {
+      float noise=FUSION_DRIFT_HACC_SCALE*hypotf(anchor.horizontal_accuracy_m,g->horizontal_accuracy_m);
+      float gate=fmaxf(FUSION_STATIC_GNSS_DRIFT_M,noise);
+      float drift=hypotf((float)e-static_ref_east,(float)n-static_ref_north);
+      if (drift>gate) {
+          /* A better declared carrier class alone cannot invalidate coherent
+           * primary aiding. Its own stale/invalid/inconsistent epoch still
+           * revokes it through the normal path and enables real fallback. */
+          if (preserve_current) {preserved_reject[selected]=1U;nav.rejected_gnss++;continue;}
+          if (drift_reject_count<255U) drift_reject_count++;
+          nav.drift_reject_count=drift_reject_count;
+          if (drift>fmaxf(FUSION_STATIC_HARD_JUMP_M,2.0F*noise) ||
+              drift_reject_count>=FUSION_DRIFT_REJECT_COUNT) {
+            static_degraded=nav.static_degraded=1U;nav.rejected_gnss++;start_recovery();
+          }
+          current_ok=0U;
+          if (raw_ok[selected^1U] && aiding[selected].level>aiding[selected^1U].level &&
+              sample_level(g)>sample_level(samples[selected^1U])) break;
+          continue;
+      }
+      drift_reject_count=nav.drift_reject_count=0U;
+    }
+    /* A/B switching cannot bypass the global correction interval. Every new
+     * epoch is inspected for integrity even when no correction is scheduled. */
+    uint8_t decision=reference_upgrade ? CANDIDATE_ACCEPT :
+        candidate_acceptable(g,selected,now,(float)e,(float)n,preserve_current);
+    if (decision==CANDIDATE_REJECT) {
+      if (preserve_current) preserved_reject[selected]=1U;
+      else current_ok=0U;
       continue;
     }
-    examined_ms[selected] = g->timestamp_ms;
-    have_examined[selected] = 1U;
-    if (nav.origin_valid) {
-      Fusion_Dr_Wgs84ToEnu(nav.origin_latitude_deg, nav.origin_longitude_deg,
-                           g->latitude_deg, g->longitude_deg, &east, &north);
+    if (decision==CANDIDATE_WAIT) {current_ok=0U;break;}
+    uint32_t interval=fusion_aiding_interval(aiding[selected].level);
+    if (have_anchor && !recovering && (uint32_t)(now-last_correction_ms)<interval) {
+      /* Keep only this already-inspected latest observation until the local
+       * correction deadline. Recheck freshness/integrity once due; arrival
+       * jitter must not consume a 1Hz fix just before its 1s deadline. */
+      aid_pending[selected]=1U;break;
     }
-    decision = candidate_acceptable(g, selected, now, (float)east, (float)north);
-    if (decision == CANDIDATE_REJECT) {
-      current_ok = 0U;
-      continue;
-    }
-    if (decision == CANDIDATE_WAIT) {
-      current_ok = 0U;
-      break;
-    }
+    uint8_t reinitialize=(uint8_t)(!have_anchor || !nav.continuous);
+    if (reference_upgrade) static_hold=nav.static_hold=0U;
     if (!nav.origin_valid) {
-      nav.origin_latitude_deg = g->latitude_deg;
-      nav.origin_longitude_deg = g->longitude_deg;
-      nav.origin_valid = 1U;
+      nav.origin_latitude_deg=g->latitude_deg;nav.origin_longitude_deg=g->longitude_deg;
+      nav.origin_valid=1U;
     }
-    /* A confirmed correction after an input gap establishes the new integrity
-     * reference even when it was INSIDE the expanded recovery innovation gate.
-     * Otherwise the next outage compares against a stale pre-gap reference. */
-    if (!integrity_reference_valid || !nav.continuous || (recovering && recovery_far)) {
-      integrity_ref_east=(float)east;integrity_ref_north=(float)north;
-      integrity_ref_dr_east=integrity_east;integrity_ref_dr_north=integrity_north;
-      integrity_reference_valid=1U;drift_reject_count=0U;
+    if (reinitialize) {
+      if (have_anchor) nav.reanchors++;
+      pose.local_east_m=(float)e;pose.local_north_m=(float)n;
+    } else if (!static_hold) {
+      fusion_aiding_correct(aiding[selected].level,0.001F*(float)(g->timestamp_ms-last_aiding_ms),
+          (float)e,(float)n,&pose.local_east_m,&pose.local_north_m);
     }
-    if (recovering && recovery_far) nav.reanchors++;
-    anchor = *g;
-    last_aiding_ms=g->timestamp_ms;
-    anchor_east = (float)east;
-    anchor_north = (float)north;
-    pose.local_east_m = anchor_east;
-    pose.local_north_m = anchor_north;
-    pose.estimate_flags |= FUSION_ESTIMATE_GEODETIC|FUSION_ESTIMATE_LOCAL|FUSION_ESTIMATE_GNSS_ACCURACY;
-    pose.latitude = g->latitude_deg;
-    pose.longitude = g->longitude_deg;
-    pose.altitude = g->height_m;
-    accepted_id = selected;
-    have_anchor = 1U;
-    if (stationary) { static_ref_east=(float)east;static_ref_north=(float)north;static_hold=1U;static_degraded=0U;nav.static_hold=1U; }
-    recovering = recovery_far = 0U;
-    nav.recovery_count = 0U;
-    nav.dr_distance_m = 0.0F;
-    nav.continuous = 1U;
-    current_ok = 1U;
-    break;
+    /* Compare the NEXT observation's displacement with the intervening wheel
+     * motion. An indefinitely old DR reference is not independent truth: it
+     * would eventually reject every good GNSS correction of IMU yaw drift.
+     * Recovery still needs coherent epochs and the outer jump gate; static
+     * integrity uses its separate held reference and never follows drift. */
+    integrity_ref_east=(float)e;integrity_ref_north=(float)n;
+    integrity_ref_dr_east=integrity_east;integrity_ref_dr_north=integrity_north;
+    integrity_reference_valid=1U;drift_reject_count=0U;
+    if (!static_hold || reinitialize) {
+      anchor=*g;anchor_east=(float)e;anchor_north=(float)n;
+      pose.altitude=g->height_m;
+    } else {
+      /* Static coordinates and their reference epoch remain held. Observation
+       * aiding age is independent, and obeys the same quality-rate policy. */
+      anchor.horizontal_accuracy_m=g->horizontal_accuracy_m;anchor.rtk_status=g->rtk_status;
+    }
+    last_aiding_ms=g->timestamp_ms;last_correction_ms=now;nav.position_corrections++;
+    memset(aid_pending,0,sizeof(aid_pending));
+    accepted_id=selected;have_anchor=1U;
+    memset(upgrades,0,sizeof(upgrades));
+    pose.estimate_flags|=FUSION_ESTIMATE_GEODETIC|FUSION_ESTIMATE_LOCAL|FUSION_ESTIMATE_GNSS_ACCURACY;
+    if (stationary && hypotf(pose.local_east_m-(float)e,pose.local_north_m-(float)n)<=
+        fmaxf(FUSION_STATIC_GNSS_DRIFT_M,FUSION_DRIFT_HACC_SCALE*g->horizontal_accuracy_m)) {
+      if (!static_hold || reinitialize) {
+        static_ref_hacc=g->horizontal_accuracy_m;static_ref_rtk=g->rtk_status;
+        static_ref_east=(float)e;static_ref_north=(float)n;
+      }
+      static_hold=nav.static_hold=1U;
+    }
+    recovering=recovery_far=static_degraded=nav.static_degraded=0U;
+    nav.recovery_count=0U;nav.dr_distance_m=0.0F;nav.continuous=1U;
+    nav.aiding_level=aiding[selected].level;nav.aiding_target=aiding[selected].target;
+    nav.aiding_interval_ms=interval;
+    current_ok=1U;break;
   }
-  if (recovering) current_ok = 0U;
+  if (recovering) current_ok=0U;
   if (current_ok) {
-    pose.gnss_a_valid = (uint8_t)(accepted_id == 0U);
-    pose.gnss_b_valid = (uint8_t)(accepted_id == 1U);
-    pose.fix_type = anchor.rtk_status;
+    pose.gnss_a_valid=(uint8_t)(accepted_id==0U);pose.gnss_b_valid=(uint8_t)(accepted_id==1U);
+    pose.fix_type=anchor.rtk_status;
+    /* Diagnostics describe the admitted receiver, not a higher-quality
+     * alternate whose spatial observation was just rejected. */
+    nav.aiding_level=aiding[accepted_id].level;nav.aiding_target=aiding[accepted_id].target;
+    nav.aiding_interval_ms=fusion_aiding_interval(nav.aiding_level);
   }
   return current_ok;
 }
@@ -489,21 +665,29 @@ void fusion_pipeline_init(void)
   memset(&pose, 0, sizeof(pose));
   memset(&wheel, 0, sizeof(wheel));
   memset(&nav, 0, sizeof(nav));
+  memset(aiding,0,sizeof(aiding));previous_imu_ms=0U;
+  gyro_motion_deg=gyro_step_deg=raw_gyro_motion_deg=0.0F;
+  fusion_gyro_calibration_init(&gyro_calibration);
+  have_heading_aid=heading_aid_good=0U;heading_aid_ms=heading_recovery_started_ms=0U;
+  heading_recovery_target=0.0F;nav.heading_aid_age_ms=UINT32_MAX;nav.dual_heading_accuracy_deg=NAN;
+  nav.imu_yaw_bias_deg=nav.manual_heading_error_deg=NAN;
   memset(&anchor, 0, sizeof(anchor));
   memset(examined_ms, 0, sizeof(examined_ms));
   memset(have_examined, 0, sizeof(have_examined));
-  last_step_ms = last_dual_ms = recovery_last_ms = last_aiding_ms = 0U;
+  memset(aid_pending,0,sizeof(aid_pending));memset(preserved_reject,0,sizeof(preserved_reject));
+  last_step_ms = last_dual_ms = recovery_last_ms = last_aiding_ms = last_correction_ms = 0U;
   course_count=course_source=0U;course_ms=0U;course_compass_deg=course_imu_deg=0.0F;
   have_step = previous_wheel_ok = previous_nav_ok = previous_imu_ok = 0U;
-  aligned = have_dual = have_anchor = accepted_id = recovering = previous_gnss_ok = 0U;
+  aligned = have_dual = have_anchor = accepted_id = recovering = 0U;
   recovery_source = recovery_far = 0U;
+  memset(upgrades,0,sizeof(upgrades));
   previous_speed = previous_east_speed = previous_north_speed = 0.0F;
   previous_imu_deg = compass_deg = heading_offset_deg = anchor_east = anchor_north = 0.0F;
   recovery_east = recovery_north = 0.0F;
   static_candidate_ms=moving_candidate_ms=drift_last_ms=0U;
   static_candidate=moving_candidate=stationary=static_hold=static_degraded=0U;
   drift_reject_count=integrity_reference_valid=0U;
-  static_ref_east=static_ref_north=0.0F;
+  static_ref_east=static_ref_north=static_ref_hacc=0.0F;static_ref_rtk=0U;
   integrity_east=integrity_north=integrity_ref_east=integrity_ref_north=0.0F;
   integrity_ref_dr_east=integrity_ref_dr_north=0.0F;
   heading_imu_deg = heading_dual_deg = heading_error_deg = 0.0F;
@@ -539,10 +723,37 @@ void fusion_pipeline_step_100hz(uint32_t now)
     out.gnss_b.ground_speed_valid = out.gnss_b.velocity_vector_valid = 0U;
   }
   imu_ok = euler_ok(&out.imu, now);
+  float yaw_rate=imu_ok ? yaw_rate_dps(&out.imu) : NAN;
+  imu_ok=(uint8_t)(imu_ok && out.imu.raw_valid &&
+      (uint32_t)(now-out.imu.raw_timestamp_ms)<=FUSION_IMU_MAX_AGE_MS &&
+      isfinite(yaw_rate) && fabsf(yaw_rate)<=FUSION_IMU_MAX_YAW_RATE_DPS+0.001F);
+  if (!(imu_ok && previous_imu_ok && time_ok))
+    fusion_gyro_calibration_init(&gyro_calibration);
+  raw_gyro_motion_deg=wrap_deg(raw_gyro_motion_deg+
+      ((imu_ok && previous_imu_ok && time_ok) ? yaw_rate*dt : 0.0F));
+  yaw_rate=fusion_gyro_calibration_rate(&gyro_calibration,yaw_rate);
+  gyro_step_deg=(imu_ok && previous_imu_ok && time_ok) ? yaw_rate*dt : 0.0F;
+  gyro_motion_deg=wrap_deg(gyro_motion_deg+gyro_step_deg);
+  if (imu_ok && previous_imu_ok && out.imu.euler_timestamp_ms!=previous_imu_ms) {
+    uint32_t sample_dt=out.imu.euler_timestamp_ms-previous_imu_ms;
+    float delta=shortest_deg(out.imu.euler_rad[2]*RAD_TO_DEG-previous_imu_deg);
+    if (sample_dt<=FUSION_IMU_MAX_AGE_MS && fabsf(delta)>
+        FUSION_IMU_YAW_JUMP_MARGIN_DEG+FUSION_IMU_MAX_YAW_RATE_DPS*0.001F*(float)sample_dt) {
+      /* A disturbed magnetic yaw is not a body rotation. Count the
+       * rejected Euler increment; fresh physical rates remain usable. */
+      nav.imu_yaw_rejects++;
+    }
+  }
+  previous_imu_ms=out.imu.euler_timestamp_ms;
+  fusion_aiding_observe(&aiding[0],&out.gnss_a,gnss_ok(&out.gnss_a,now),(uint8_t)!have_anchor);
+  fusion_aiding_observe(&aiding[1],&out.gnss_b,gnss_ok(&out.gnss_b,now),(uint8_t)!have_anchor);
   wheel_ok = (uint8_t)(wheel.valid && !wheel.timeout &&
       (now - wheel.timestamp_ms) <= FUSION_WHEEL_MAX_AGE_MS &&
       isfinite(wheel.vehicle_speed_mps) && fabsf(wheel.vehicle_speed_mps) <= FUSION_MAX_WHEEL_SPEED_MPS);
-  wheel_nav_ok = (uint8_t)(wheel_ok && !wheel.direction_mismatch && !wheel.slip_suspected);
+  /* Direction disagreement belongs to the physical pair. A validated signed
+   * CAN fallback must not inherit that unrelated physical fault. */
+  wheel_nav_ok = (uint8_t)(wheel_ok &&
+      !(wheel.source==WHEEL_SOURCE_PHYSICAL && wheel.direction_mismatch) && !wheel.slip_suspected);
   if (have_step && !time_ok) {
     nav.time_gaps++;
     nav.continuous = 0U;
@@ -560,10 +771,10 @@ void fusion_pipeline_step_100hz(uint32_t now)
     pose.roll = out.imu.euler_rad[0];
     pose.pitch = out.imu.euler_rad[1];
   }
-  update_heading(now, imu_ok, time_ok, debug_mask);
   update_motion_state(now, imu_ok, wheel_nav_ok);
+  update_heading(now, imu_ok, time_ok, debug_mask);
   motion_ok = (uint8_t)(wheel_nav_ok && imu_ok && aligned && pose.heading_valid);
-  if (motion_ok) Fusion_Dr_Project(wheel.vehicle_speed_mps, pose.yaw, &ve, &vn);
+  if (motion_ok && !nav.static_yaw_hold) Fusion_Dr_Project(wheel.vehicle_speed_mps, pose.yaw, &ve, &vn);
   if (have_step) {
     if (time_ok && previous_nav_ok && motion_ok) {
       Fusion_Dr_Integrate(&pose.local_east_m, &pose.local_north_m,
@@ -582,7 +793,7 @@ void fusion_pipeline_step_100hz(uint32_t now)
     pose.wheel_distance_m = Fusion_WheelDistance_Step(pose.wheel_distance_m,
         0.5F * (fabsf(previous_speed) + fabsf(wheel.vehicle_speed_mps)), dt);
   }
-  good_gnss = update_gnss(now, gnss_ok(&out.gnss_a, now), gnss_ok(&out.gnss_b, now));
+  good_gnss = update_gnss(now, gnss_ok(&out.gnss_a, now), gnss_ok(&out.gnss_b, now),motion_ok);
   nav.dr_age_ms = have_anchor ? now - anchor.timestamp_ms : 0U;
   nav.aiding_age_ms = have_anchor ? now-last_aiding_ms : 0U;
   nav.limit_exceeded = (uint8_t)(have_anchor && (nav.aiding_age_ms > FUSION_DR_MAX_AGE_MS ||
@@ -609,7 +820,8 @@ void fusion_pipeline_step_100hz(uint32_t now)
       pose.velocity_vector_valid = 1U;
     }
   }
-  if (!pose.velocity_vector_valid && good_gnss && anchor.velocity_vector_valid &&
+  if (!pose.velocity_vector_valid && good_gnss &&
+      (uint32_t)(now-anchor.timestamp_ms)<=FUSION_GNSS_MAX_AGE_MS && anchor.velocity_vector_valid &&
       isfinite(anchor.velocity_east_mps) && isfinite(anchor.velocity_north_mps) &&
       hypotf(anchor.velocity_east_mps, anchor.velocity_north_mps) <= FUSION_MAX_WHEEL_SPEED_MPS) {
     pose.velocity_x = anchor.velocity_east_mps;
@@ -641,7 +853,6 @@ void fusion_pipeline_step_100hz(uint32_t now)
   previous_north_speed = vn;
   previous_wheel_ok = wheel_ok;
   previous_nav_ok = motion_ok;
-  previous_gnss_ok = good_gnss;
   last_step_ms = now;
   have_step = 1U;
   Fusion_Output_Update(&pose);
@@ -668,4 +879,9 @@ void fusion_heading_diag(float *imu_deg, float *dual_deg, uint8_t *valid,
   if (error_deg) *error_deg = heading_error_deg;
   if (fused_deg) *fused_deg = compass_deg;
   if (source) *source = heading_source;
+}
+
+const fusion_gyro_calibration_t *fusion_gyro_calibration_diag(void)
+{
+  return &gyro_calibration;
 }

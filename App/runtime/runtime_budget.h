@@ -11,6 +11,10 @@ uint32_t runtime_dma_total(uint32_t turns, uint32_t remaining, uint16_t capacity
 
 #define RUNTIME_TX_SLOTS 4U
 #define RUNTIME_TX_MAX_BYTES 1280U
+/* Credit is separate from per-slot payload size. A full diagnostic must fit
+ * beside the 512-byte localization reservation, including phase headroom.
+ * This changes only finite burst credit, not storage or sustained line rate. */
+#define RUNTIME_TX_BURST_BYTES 2048U
 #define RUNTIME_TX_MAX_AGE_MS 150U
 #define RUNTIME_UART_BYTES_PER_SECOND 10368U /* 90% of 115200/10 */
 #define RUNTIME_LOCALIZATION_RESERVE_BYTES 512U

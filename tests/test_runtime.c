@@ -29,6 +29,7 @@ int main(void)
   static runtime_tx_queue_t q;
   uint8_t data[512]; memset(data, 0xa5, sizeof(data));
   runtime_tx_init(&q, 0);
+  q.credit_millibytes=1024U*1000U; /* Exact room for one diagnostic and reserved pose. */
   assert(runtime_tx_push(&q, data, 512, 0, 0));
   assert(!runtime_tx_push(&q, data, 512, 0, 0)); /* reserve a localization */
   assert(runtime_tx_push(&q, data, 512, 0, 1));
@@ -53,7 +54,7 @@ int main(void)
   for (uint32_t now=0; now<60000; ++now) {
     if (runtime_tx_push(&q, data, 512, now, 1)) { admitted+=512; runtime_tx_complete(&q,1); }
   }
-  assert(admitted <= 60UL*RUNTIME_UART_BYTES_PER_SECOND + RUNTIME_TX_MAX_BYTES);
+  assert(admitted <= 60UL*RUNTIME_UART_BYTES_PER_SECOND + RUNTIME_TX_BURST_BYTES);
   puts("runtime: deadlines, wrap, DMA boundaries, queue age, priority, overload passed");
   return 0;
 }

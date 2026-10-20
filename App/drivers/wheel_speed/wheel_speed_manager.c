@@ -5,9 +5,9 @@
 
 static WheelSpeedData data;
 static wheel_manager_state_t state;
-static uint32_t loss_count, recovery_count, slip_bad_count, slip_good_count;
+static uint32_t loss_count, recovery_count, slip_bad_count[3], slip_good_count[3];
 static float slip_gnss_speed, slip_gyro_z;
-static uint8_t slip_gnss_valid, slip_gyro_valid, slip_state;
+static uint8_t slip_gnss_valid, slip_gyro_valid, slip_state[3];
 
 static uint8_t mismatch(float delta, float a, float b, float absolute_limit, float relative_limit)
 {
@@ -24,9 +24,12 @@ void WheelSpeedManager_Init(void)
 {
   memset(&data, 0, sizeof(data));
   state = WHEEL_STATE_PHYSICAL_ACTIVE;
-  loss_count = recovery_count = slip_bad_count = slip_good_count = 0U;
+  loss_count = recovery_count = 0U;
+  memset(slip_bad_count,0,sizeof(slip_bad_count));
+  memset(slip_good_count,0,sizeof(slip_good_count));
+  memset(slip_state,0,sizeof(slip_state));
   slip_gnss_speed = slip_gyro_z = 0.0F;
-  slip_gnss_valid = slip_gyro_valid = slip_state = 0U;
+  slip_gnss_valid = slip_gyro_valid = 0U;
 }
 
 void WheelSpeedManager_SetSlipContext(float gnss_speed_mps, uint8_t gnss_valid,
@@ -36,6 +39,25 @@ void WheelSpeedManager_SetSlipContext(float gnss_speed_mps, uint8_t gnss_valid,
   slip_gyro_valid = gyro_valid && isfinite(gyro_z_rps);
   slip_gnss_speed = slip_gnss_valid ? gnss_speed_mps : 0.0F;
   slip_gyro_z = slip_gyro_valid ? gyro_z_rps : 0.0F;
+}
+
+void WheelSpeedManager_SetNavigationContext(uint32_t now, const gnss_sample_t *a,
+                                             const gnss_sample_t *b, const imu_sample_t *imu)
+{
+  const gnss_sample_t *best=NULL;
+  const gnss_sample_t *samples[2]={a,b};
+  for (unsigned k=0;k<2U;++k) {
+    const gnss_sample_t *g=samples[k];
+    if (g && g->state==SENSOR_ONLINE && (uint32_t)(now-g->timestamp_ms)<=1500U &&
+        g->ground_speed_valid && g->rtk_status && isfinite(g->ground_speed_mps) &&
+        g->ground_speed_mps>=0.0F && isfinite(g->velocity_accuracy_mps) &&
+        g->velocity_accuracy_mps>=0.0F && g->velocity_accuracy_mps<=0.3F &&
+        (!best || g->velocity_accuracy_mps<best->velocity_accuracy_mps)) best=g;
+  }
+  uint8_t gyro_ok=(uint8_t)(imu && imu->state==SENSOR_ONLINE && imu->raw_valid &&
+      (uint32_t)(now-imu->raw_timestamp_ms)<=100U);
+  WheelSpeedManager_SetSlipContext(best ? best->ground_speed_mps : 0.0F,best!=NULL,
+      imu ? imu->gyro_rps[2] : 0.0F,gyro_ok);
 }
 
 void WheelSpeedManager_Update(uint32_t now_ms, const PhysicalWheelSpeed *p,
@@ -96,19 +118,6 @@ void WheelSpeedManager_Update(uint32_t now_ms, const PhysicalWheelSpeed *p,
   }
   if (!data.physical_valid || !slip_gnss_valid)
     data.slip_reason |= WHEEL_SLIP_REASON_SENSOR_INSUFFICIENT;
-  if (data.slip_reason & (WHEEL_SLIP_REASON_PHYSICAL_GNSS | WHEEL_SLIP_REASON_PHYSICAL_CAN | WHEEL_SLIP_REASON_LEFT_RIGHT)) {
-    slip_good_count = 0U;
-    if (slip_bad_count < WHEEL_SLIP_CONFIRM_COUNT) slip_bad_count++;
-    if (slip_bad_count >= WHEEL_SLIP_CONFIRM_COUNT) slip_state = 1U;
-  } else if (!(data.slip_reason & WHEEL_SLIP_REASON_SENSOR_INSUFFICIENT)) {
-    slip_bad_count = 0U;
-    if (slip_good_count < WHEEL_SLIP_CLEAR_COUNT) slip_good_count++;
-    if (slip_good_count >= WHEEL_SLIP_CLEAR_COUNT) slip_state = 0U;
-  } else {
-    /* Missing evidence cannot prove that a previously detected slip cleared. */
-    slip_bad_count = slip_good_count = 0U;
-  }
-  data.slip_suspected = slip_state;
 
   if (data.physical_valid) {
     loss_count = 0U;
@@ -131,7 +140,9 @@ void WheelSpeedManager_Update(uint32_t now_ms, const PhysicalWheelSpeed *p,
     data.vehicle_speed_mps = data.physical_vehicle_speed_mps;
     data.valid = 1U;
     data.quality = data.single_wheel_mode ? 1U : 2U;
-  } else if (state == WHEEL_STATE_CAN_FALLBACK && data.can_valid) {
+  } else if (data.can_valid) {
+    /* Never create an artificial no-wheel interval while physical-loss
+     * hysteresis is counting and a fresh signed CAN measurement exists. */
     data.timestamp_ms = c->timestamp_ms;
     data.source = WHEEL_SOURCE_CAN;
     data.vehicle_speed_mps = data.can_vehicle_speed_mps;
@@ -139,6 +150,31 @@ void WheelSpeedManager_Update(uint32_t now_ms, const PhysicalWheelSpeed *p,
     data.quality = 1U;
   }
   data.timeout = !data.valid;
+  float can_magnitude=fabsf(data.can_vehicle_speed_mps);
+  if (data.can_valid && slip_gnss_valid &&
+      mismatch(can_magnitude-slip_gnss_speed,can_magnitude,slip_gnss_speed,
+               WHEEL_GNSS_MISMATCH_ABS_MPS,WHEEL_GNSS_MISMATCH_RATIO))
+    data.slip_reason|=WHEEL_SLIP_REASON_CAN_GNSS;
+  /* Keep diagnostic reasons for all sensors, but gate navigation using only
+   * the selected source's evidence and latch. Physical loss does not transfer
+   * its slip history to CAN, and CAN can clear using its own Doppler agreement. */
+  unsigned id=(unsigned)data.source;
+  uint8_t reasons=id==WHEEL_SOURCE_PHYSICAL ? (uint8_t)(data.slip_reason &
+      (WHEEL_SLIP_REASON_PHYSICAL_GNSS|WHEEL_SLIP_REASON_PHYSICAL_CAN|WHEEL_SLIP_REASON_LEFT_RIGHT)) :
+      id==WHEEL_SOURCE_CAN ? (uint8_t)(data.slip_reason&WHEEL_SLIP_REASON_CAN_GNSS) : 0U;
+  uint8_t evidence=(uint8_t)(data.valid && slip_gnss_valid);
+  if (reasons) {
+    slip_good_count[id]=0U;
+    if (slip_bad_count[id]<WHEEL_SLIP_CONFIRM_COUNT) slip_bad_count[id]++;
+    if (slip_bad_count[id]>=WHEEL_SLIP_CONFIRM_COUNT) slip_state[id]=1U;
+  } else if (evidence) {
+    slip_bad_count[id]=0U;
+    if (slip_good_count[id]<WHEEL_SLIP_CLEAR_COUNT) slip_good_count[id]++;
+    if (slip_good_count[id]>=WHEEL_SLIP_CLEAR_COUNT) slip_state[id]=0U;
+  } else {
+    slip_good_count[id]=slip_bad_count[id]=0U;
+  }
+  data.slip_suspected=data.valid ? slip_state[id] : 0U;
 }
 
 void WheelSpeedManager_GetLatest(WheelSpeedData *out) { if (out != NULL) *out = data; }

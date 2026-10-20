@@ -116,12 +116,16 @@ static void input_pvt(uint32_t epoch_ms, double east, double north,
 static void input_heading(float heading_deg, bool valid)
 {
   uint8_t p[64] = {0};
-  float relative = heading_deg - 180.0F;
+  /* Generate sensor baseline direction for the deployed mounting. Tests
+   * below still assert vehicle trajectories in all four compass directions. */
+  float relative = heading_deg-1.0e-5F*ZED_F9P_VEHICLE_HEADING_OFFSET_1E5DEG;
+  while(relative<0.0F)relative+=360.0F;
+  while(relative>=360.0F)relative-=360.0F;
   p[0] = 1U;
   put32(p + 4, 100000U + now_ms);
-  put32(p + 8, (uint32_t)(int32_t)lroundf(100.0F * cosf(relative * (float)PI_D / 180.0F)));
-  put32(p + 12, (uint32_t)(int32_t)lroundf(100.0F * sinf(relative * (float)PI_D / 180.0F)));
-  put32(p + 20, 100U);
+  put32(p + 8, (uint32_t)(int32_t)lroundf(300.0F * cosf(relative * (float)PI_D / 180.0F)));
+  put32(p + 12, (uint32_t)(int32_t)lroundf(300.0F * sinf(relative * (float)PI_D / 180.0F)));
+  put32(p + 20, 300U);
   put32(p + 24, (uint32_t)(int32_t)lroundf(relative * 100000.0F));
   put32(p + 52, 10000U);
   put32(p + 60, valid ? 0x137U : 0U);

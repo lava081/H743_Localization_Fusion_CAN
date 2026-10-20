@@ -54,30 +54,37 @@ static uint8_t chassis_can_wheel_gate_ok(uint32_t now, uint32_t last_speed_ms, u
   return 1U;
 }
 
-static float chassis_can_speed_from_rpm(int32_t motor_rpm, float *wheel_rpm_out)
+static float chassis_can_speed_for_circumference(int32_t motor_rpm, float circumference_m, float *wheel_rpm_out)
 {
   float wheel_rpm = (float)motor_rpm / VEHICLE_GEAR_RATIO;
-  float speed_mps = wheel_rpm * VEHICLE_WHEEL_CIRCUMFERENCE_M / 60.0f;
+  float speed_mps = wheel_rpm * circumference_m / 60.0f;
   if (wheel_rpm_out != 0) {
     *wheel_rpm_out = wheel_rpm;
   }
   return speed_mps;
 }
 
+static float chassis_can_speed_from_rpm(int32_t motor_rpm, float *wheel_rpm_out)
+{
+  return chassis_can_speed_for_circumference(motor_rpm,VEHICLE_WHEEL_CIRCUMFERENCE_M,wheel_rpm_out);
+}
+
 uint8_t chassis_can_speed_self_check(void)
 {
   float wheel_rpm = 0.0f;
-  float speed_mps = chassis_can_speed_from_rpm(5000, &wheel_rpm);
+  /* Check conversion using a fixed reference tire, independently of the
+   * selected compile-time diameter. Recalibration must not disable CAN. */
+  float speed_mps = chassis_can_speed_for_circumference(5000, 2.042035224F, &wheel_rpm);
   float speed_kmh = speed_mps * 3.6f;
   if (!isfinite(wheel_rpm) || !isfinite(speed_mps) || !isfinite(speed_kmh)) return 0U;
-  /* Expected: wheel_rpm≈340.136, speed_mps≈11.398, speed_kmh≈41.03 */
+  /* Expected: wheel_rpm≈340.136, speed_mps≈11.57616, speed_kmh≈41.67419 (0.650m tire) */
   if (fabsf(wheel_rpm - 340.136f) > 0.05f) {
     return 0U;
   }
-  if (fabsf(speed_mps - 11.398f) > 0.05f) {
+  if (fabsf(speed_mps - 11.5761634f) > 0.05f) {
     return 0U;
   }
-  if (fabsf(speed_kmh - 41.03f) > 0.15f) {
+  if (fabsf(speed_kmh - 41.6741883f) > 0.15f) {
     return 0U;
   }
   return 1U;
