@@ -13,6 +13,8 @@ static uint32_t test_tick, can_clock = 80000000U, fifo_pending, fifo_reads, fifo
 static uint8_t can_bus_off, can_started, can_start_fail;
 static uint32_t rx_id_type, rx_frame_type, rx_length = FDCAN_DLC_BYTES_8;
 static uint8_t rx_payload[8];
+static uint64_t sensor_event_us;
+static uint64_t sensor_clock(void){return sensor_event_us;}
 static FDCAN_FilterTypeDef configured_filter;
 uint32_t HAL_GetTick(void) { return test_tick; }
 uint32_t HAL_RCCEx_GetPeriphCLKFreq(uint32_t p) { (void)p; return can_clock; }
@@ -126,11 +128,18 @@ static void test_wheel_manager(void)
   WheelSpeedData out;
   PhysicalWheelSpeed p = physical(10.0F, 100U);
   wheel_sample_t c = { .timestamp_ms = 100U, .linear_mps = 10.0F, .state = SENSOR_ONLINE };
+  p.timing=(fusion_input_time_t){.source_id=30,.source_epoch=9,.source_sequence=UINT64_C(0x100000007),
+    .event=7,.event_tick_us=88000,.receive_tick_us=99000,.interval_start_tick_us=77000,.interval_end_tick_us=88000,.event_time_valid=1};
+  c.timing=(fusion_input_time_t){.source_id=31,.source_epoch=4,.source_sequence=28,
+    .event=10,.event_tick_us=98000,.receive_tick_us=98000,.event_time_valid=1};
   WheelSpeedManager_Init();
   WheelSpeedManager_SetSlipContext(10.0F, 1U, 0.0F, 1U);
   for (unsigned i = 0; i < 20; i++) WheelSpeedManager_Update(100U, &p, &c);
   WheelSpeedManager_GetLatest(&out);
   assert(out.valid && out.source == WHEEL_SOURCE_PHYSICAL && !out.slip_suspected && out.slip_reason == 0U);
+  assert(!memcmp(&out.timing,&p.timing,sizeof(p.timing)));
+  WheelSpeedManager_Update(100U,NULL,&c);WheelSpeedManager_GetLatest(&out);
+  assert(out.valid && out.source==WHEEL_SOURCE_CAN && !memcmp(&out.timing,&c.timing,sizeof(c.timing)));
   p = physical(-10.0F, 100U); c.linear_mps = -10.0F;
   for (unsigned i = 0; i < 20; i++) WheelSpeedManager_Update(100U, &p, &c);
   WheelSpeedManager_GetLatest(&out);
@@ -239,6 +248,7 @@ static void test_can(void)
   Vehicle_CAN_State copy;
   assert(Vehicle_CAN_State_ProtocolSelfCheck() && chassis_can_speed_self_check());
   assert(chassis_can_init(&handle, NULL) == 0U);
+  Vehicle_CAN_State_SetClock(sensor_clock);sensor_event_us=UINT64_C(0x100000009);
   assert(configured_filter.FilterType == FDCAN_FILTER_RANGE && configured_filter.FilterID1 == 0x150U && configured_filter.FilterID2 == 0x152U);
   speed_frame(-5000, 1U);
   test_tick = 0U; fifo_pending = 1U;
@@ -248,6 +258,10 @@ static void test_can(void)
   host_irq_mask = 1U; Vehicle_CAN_State_GetSnapshot(&copy); assert(host_irq_mask == 1U);
   host_irq_mask = 0U; Vehicle_CAN_State_GetSnapshot(&copy); assert(host_irq_mask == 0U);
   assert(copy.motor_rpm == -5000 && copy.last_speed_ms == 0U);
+  assert(copy.timing.source_id==31 && copy.timing.source_sequence==1 &&
+    copy.timing.event_tick_us==sensor_event_us && copy.timing.event_time_valid &&
+    !copy.timing.physical_event_verified && !copy.timing.uncertainty_known);
+  assert(!memcmp(&chassis_can_latest()->timing,&copy.timing,sizeof(copy.timing)));
   Vehicle_CAN_State_ProcessFrame(0x777U, rx_payload, 10U);
   Vehicle_CAN_State_GetSnapshot(&copy); assert(copy.last_can_id == 0x151U && copy.can_rx_count == 1U);
   chassis_can_poll(500U); assert(chassis_can_latest()->state == SENSOR_ONLINE);
@@ -279,14 +293,53 @@ static void test_can(void)
   HAL_FDCAN_RxFifo0Callback(&handle, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
   assert(g_vehicle_can_state.last_speed_ms == valid_time);
   rx_length = FDCAN_DLC_BYTES_8;
+  uint32_t old_epoch=g_vehicle_can_state.timing.source_epoch;
+  Vehicle_CAN_State_InvalidateTime();assert(!g_vehicle_can_state.speed_valid && !g_vehicle_can_state.timing.event_time_valid);
+  Vehicle_CAN_State_ProcessFrame(0x151,rx_payload,507);
+  assert(g_vehicle_can_state.timing.source_epoch!=old_epoch);
   can_clock = 50000000U; assert(chassis_can_init(&handle, NULL) != 0U); chassis_can_poll(507U); assert(chassis_can_latest()->state == SENSOR_ERROR);
   can_clock = 80000000U; can_start_fail = 1U; assert(chassis_can_init(&handle, NULL) != 0U && !can_started);
   can_start_fail = 0U; assert(chassis_can_init(&handle, NULL) == 0U);
   chassis_can_poll(507U); assert(chassis_can_latest()->state != SENSOR_ONLINE);
 }
 
-int main(void)
+static int diagnostic_fixtures;
+static void test_wheel_diagnostic(void)
 {
+  char line[512],tiny[8];
+  WheelSpeedManager_Init();
+  PhysicalWheelSpeed p=physical(-10.0F,UINT32_MAX-5U);
+  WheelSpeedManager_Update(UINT32_MAX-5U,&p,NULL);
+  int n=WheelSpeedManager_DebugLine(4U,line,sizeof(line));
+  assert(n>0 && n<(int)sizeof(line));
+  assert(strstr(line,"WHEEL,ts=4,seq=0,selected_ts=4294967290,selected_age=10,selected_valid=1,"));
+  if(diagnostic_fixtures)fputs(line,stdout);
+  /* A failed formatting attempt still consumes the generation sequence. */
+  assert(WheelSpeedManager_DebugLine(5U,tiny,sizeof(tiny))>=(int)sizeof(tiny));
+  n=WheelSpeedManager_DebugLine(6U,line,sizeof(line));
+  assert(n>0 && n<(int)sizeof(line) && strstr(line,",seq=2,"));
+  assert(strstr(line,",selected_age=12,selected_valid=1,"));
+  if(diagnostic_fixtures)fputs(line,stdout);
+  WheelSpeedManager_Update(7U,NULL,NULL);
+  n=WheelSpeedManager_DebugLine(8U,line,sizeof(line));
+  assert(n>0 && n<(int)sizeof(line));
+  assert(strstr(line,",seq=3,selected_ts=4294967295,selected_age=4294967295,selected_valid=0,"));
+  if(diagnostic_fixtures)fputs(line,stdout);
+  WheelSpeedManager_Init();
+  n=WheelSpeedManager_DebugLine(0U,line,sizeof(line));
+  assert(n>0 && n<(int)sizeof(line) && strstr(line,"WHEEL,ts=0,seq=0,"));
+  if(diagnostic_fixtures)fputs(line,stdout);
+  WheelSpeedData snap;float gnss;uint8_t valid;uint32_t seq;
+  WheelSpeedManager_SetSlipContext(3.125F,1,0,1);
+  WheelSpeedManager_DiagnosticSnapshot(&snap,&gnss,&valid,&seq);
+  assert(seq==1 && gnss==3.125F && valid==1 && !snap.valid);
+  WheelSpeedManager_DiagnosticSnapshot(&snap,&gnss,&valid,&seq);assert(seq==2);
+}
+
+int main(int argc,char **argv)
+{
+  (void)argv;diagnostic_fixtures=argc>1;
+  test_wheel_diagnostic();
   test_imu(); test_wheel_manager(); test_can(); test_slip_is_scoped_to_selected_wheel(); test_bad_doppler_does_not_poison_wheel();
   puts("sensor regressions: IMU validity/recovery, wheel slip/fallback, CAN parser/IRQ/fault gates passed");
   return 0;

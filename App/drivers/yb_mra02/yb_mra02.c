@@ -17,6 +17,9 @@
 
 yb_mra02_context_t imu1_context, imu2_context;
 imu_state_t imu1_state, imu2_state;
+static sensor_clock_fn_t event_clock;
+static uint32_t source_epoch_generation;
+void yb_mra02_set_clock(sensor_clock_fn_t clock){event_clock=clock;}
 
 static int16_t r16(const uint8_t *p)
 {
@@ -49,6 +52,9 @@ static void decode(yb_mra02_context_t *c, uint32_t now)
     }
     c->sample.raw_valid = true;
     c->sample.raw_timestamp_ms = now;
+    c->sample.raw_sequence++;
+    c->sample.raw_receive_tick_us=event_clock?event_clock():0;
+    c->sample.raw_receive_time_valid=event_clock!=0;
     c->stats.raw_frame_count++;
   } else if (type == QUAT && c->frame_length == LQUAT) {
     float quat[4], norm2 = 0.0F;
@@ -81,6 +87,9 @@ static void decode(yb_mra02_context_t *c, uint32_t now)
     memcpy(c->sample.euler_rad, euler, sizeof(euler));
     c->sample.euler_valid = true;
     c->sample.euler_timestamp_ms = now;
+    c->sample.euler_sequence++;
+    c->sample.euler_receive_tick_us=event_clock?event_clock():0;
+    c->sample.euler_receive_time_valid=event_clock!=0;
     c->stats.euler_frame_count++;
   } else {
     if (type == RAW || type == QUAT || type == EULER) c->stats.length_error_count++;
@@ -109,6 +118,7 @@ void yb_mra02_context_init(yb_mra02_context_t *c)
   if (c == NULL) return;
   memset(c, 0, sizeof(*c));
   c->sample.state = SENSOR_OFFLINE;
+  c->sample.source_epoch=++source_epoch_generation;
 }
 
 void yb_mra02_parse_byte(yb_mra02_context_t *c, uint8_t byte, uint32_t now)

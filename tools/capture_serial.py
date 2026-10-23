@@ -11,15 +11,23 @@ from pathlib import Path
 p=argparse.ArgumentParser()
 p.add_argument('--port',default='/dev/h743_localization')
 p.add_argument('--seconds',type=float,default=30)
+p.add_argument('--baud',type=int,default=1000000,help='UART baud (default: 1000000)')
 p.add_argument('--output',type=Path,required=True)
 a=p.parse_args()
+baud_flag=getattr(termios,f'B{a.baud}',None)
+if a.baud<=0 or baud_flag is None:
+    p.error(f'unsupported termios baud: {a.baud}')
 fd=os.open(a.port,os.O_RDONLY|os.O_NOCTTY|os.O_NONBLOCK)
 try:
     attrs=termios.tcgetattr(fd)
-    attrs[0]=0;attrs[1]=0;attrs[2]=termios.B115200|termios.CS8|termios.CREAD|termios.CLOCAL
-    attrs[3]=0;attrs[4]=termios.B115200;attrs[5]=termios.B115200
+    attrs[0]=0;attrs[1]=0;attrs[2]=baud_flag|termios.CS8|termios.CREAD|termios.CLOCAL
+    attrs[3]=0;attrs[4]=baud_flag;attrs[5]=baud_flag
     attrs[6][termios.VMIN]=0;attrs[6][termios.VTIME]=0
     termios.tcsetattr(fd,termios.TCSANOW,attrs)
+    applied=termios.tcgetattr(fd)
+    framing=termios.CSIZE|termios.PARENB|termios.CSTOPB
+    if applied[4]!=baud_flag or applied[5]!=baud_flag or applied[2]&framing!=termios.CS8:
+        raise RuntimeError(f'serial configuration readback failed: expected {a.baud} baud 8N1')
     end=time.monotonic()+a.seconds
     pending=b''
     with a.output.open('wb') as stream, a.output.with_suffix('.timing.jsonl').open('w') as timing:

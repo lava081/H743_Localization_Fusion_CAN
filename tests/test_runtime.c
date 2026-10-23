@@ -49,6 +49,32 @@ int main(void)
   for(int i=0;i<3;++i)assert(runtime_tx_push(&q,data,1,0,0));
   assert(!runtime_tx_push(&q,data,1,0,0));
   assert(runtime_tx_push(&q,data,512,0,1)); /* queue slot reserved as well */
+  runtime_tx_init(&q,0);
+  uint8_t active=1,pending=2,urgent=3;
+  assert(runtime_tx_push(&q,&active,1,0,1));
+  const runtime_tx_slot_t *inflight=runtime_tx_front(&q,0);
+  runtime_tx_mark_started(&q);
+  assert(runtime_tx_push(&q,&pending,1,0,0));
+  assert(runtime_tx_push_urgent_tagged(&q,&urgent,1,0,241));
+  assert(inflight->data[0]==active); /* DMA/IT source must not move. */
+  runtime_tx_complete(&q,1);
+  assert(runtime_tx_front(&q,0)->data[0]==urgent && runtime_tx_front(&q,0)->kind==241);
+  runtime_tx_complete(&q,1);
+  assert(runtime_tx_front(&q,0)->data[0]==pending);
+  runtime_tx_complete(&q,1);
+  assert(runtime_tx_push(&q,&pending,1,0,0));
+  assert(runtime_tx_push_urgent_tagged(&q,&urgent,1,0,241));
+  assert(runtime_tx_front(&q,0)->data[0]==urgent && runtime_tx_front(&q,0)->kind==241);
+  runtime_tx_complete(&q,1);
+  assert(runtime_tx_front(&q,0)->data[0]==pending);
+  runtime_tx_init(&q,0);
+  assert(runtime_tx_push_tagged(&q,&active,1,0,1,2));runtime_tx_mark_started(&q);
+  inflight=runtime_tx_front(&q,0);
+  assert(runtime_tx_push_tagged(&q,&pending,1,0,0,3));runtime_tx_purge_pending(&q);
+  assert(q.count==1 && inflight->data[0]==active && q.stale_drops==1);
+  assert(runtime_tx_push_tagged(&q,&urgent,1,0,0,1));runtime_tx_complete(&q,1);
+  assert(runtime_tx_front(&q,0)->kind==1);
+  runtime_tx_complete(&q,1);runtime_tx_purge_pending(&q);assert(!q.count);
   /* 60s saturated producer: admitted bytes obey 90% line rate plus one burst. */
   runtime_tx_init(&q, 0); unsigned long admitted=0;
   for (uint32_t now=0; now<60000; ++now) {

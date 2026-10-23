@@ -37,8 +37,18 @@ void runtime_tx_init(runtime_tx_queue_t *q, uint32_t now)
   q->credit_ms = now;
   q->credit_millibytes = RUNTIME_TX_BURST_BYTES * 1000U;
 }
-int runtime_tx_push(runtime_tx_queue_t *q, const void *data, size_t length,
-                    uint32_t now, int localization)
+void runtime_tx_watch_report(runtime_tx_queue_t *q,uint8_t kind,runtime_report_tracker_t *tracker)
+{ q->tracked_report_kind=kind;q->report_tracker=tracker; }
+static void report_lost(runtime_tx_queue_t *q,const runtime_tx_slot_t *slot)
+{
+  /* Admission is not delivery. A later expiry/error/purge must re-arm the
+   * latest-only retry, while its original100ms attempt spacing remains. */
+  if(q->report_tracker && slot->kind==q->tracked_report_kind)
+    q->report_tracker->accepted=0;
+}
+int runtime_tx_push(runtime_tx_queue_t *q,const void *data,size_t length,uint32_t now,int localization)
+{ return runtime_tx_push_tagged(q,data,length,now,localization,0); }
+int runtime_tx_push_tagged(runtime_tx_queue_t *q,const void *data,size_t length,uint32_t now,int localization,uint8_t kind)
 {
   if (!data || !length || length > RUNTIME_TX_MAX_BYTES) { q->invalid_drops++; return 0; }
   uint32_t elapsed = now - q->credit_ms;
@@ -53,6 +63,7 @@ int runtime_tx_push(runtime_tx_queue_t *q, const void *data, size_t length,
   runtime_tx_slot_t *slot = &q->slots[q->head];
   memcpy(slot->data, data, length);
   slot->length = (uint16_t)length;
+  slot->kind=kind;
   slot->enqueued_ms = now;
   q->head = (uint8_t)((q->head + 1U) % RUNTIME_TX_SLOTS);
   q->count++;
@@ -60,6 +71,32 @@ int runtime_tx_push(runtime_tx_queue_t *q, const void *data, size_t length,
   q->credit_millibytes -= (uint32_t)length * 1000U;
   return 1;
 }
+int runtime_tx_push_urgent(runtime_tx_queue_t *q,const void *data,size_t length,uint32_t now)
+{ return runtime_tx_push_urgent_tagged(q,data,length,now,0); }
+int runtime_tx_push_urgent_tagged(runtime_tx_queue_t *q,const void *data,size_t length,uint32_t now,uint8_t kind)
+{
+  /* Admission first. At most three fixed-size slot copies, outside IRQs.
+   * Never move the slot that HAL is currently transmitting. */
+  if (!runtime_tx_push_tagged(q,data,length,now,0,kind)) return 0;
+  unsigned from=(q->head+RUNTIME_TX_SLOTS-1U)%RUNTIME_TX_SLOTS;
+  unsigned target=(q->tail+(q->in_flight?1U:0U))%RUNTIME_TX_SLOTS;
+  runtime_tx_slot_t inserted=q->slots[from];
+  for (unsigned i=0;i<RUNTIME_TX_SLOTS-1U && from!=target;++i) {
+    unsigned previous=(from+RUNTIME_TX_SLOTS-1U)%RUNTIME_TX_SLOTS;
+    q->slots[from]=q->slots[previous];from=previous;
+  }
+  q->slots[target]=inserted;
+  return 1;
+}
+void runtime_tx_purge_pending(runtime_tx_queue_t *q)
+{
+  uint8_t keep=q->in_flight && q->count?1U:0U;
+  for(unsigned i=keep;i<q->count;i++)report_lost(q,&q->slots[(q->tail+i)%RUNTIME_TX_SLOTS]);
+  q->stale_drops+=q->count-keep;q->count=keep;
+  q->head=(q->tail+keep)%RUNTIME_TX_SLOTS;
+}
+void runtime_tx_mark_started(runtime_tx_queue_t *q)
+{ if (q && q->count) q->in_flight=1U; }
 const runtime_tx_slot_t *runtime_tx_front(runtime_tx_queue_t *q, uint32_t now)
 {
   /* At most four stale slots per call; never call while a slot is in flight. */
@@ -70,6 +107,7 @@ const runtime_tx_slot_t *runtime_tx_front(runtime_tx_queue_t *q, uint32_t now)
       if (age > q->max_start_age_ms) q->max_start_age_ms = age;
       return s;
     }
+    report_lost(q,s);
     q->tail = (uint8_t)((q->tail + 1U) % RUNTIME_TX_SLOTS);
     q->count--;
     q->stale_drops++;
@@ -79,7 +117,33 @@ const runtime_tx_slot_t *runtime_tx_front(runtime_tx_queue_t *q, uint32_t now)
 void runtime_tx_complete(runtime_tx_queue_t *q, int success)
 {
   if (!q->count) return;
+  if(!success)report_lost(q,&q->slots[q->tail]);
+  q->in_flight=0U;
   q->tail = (uint8_t)((q->tail + 1U) % RUNTIME_TX_SLOTS);
   q->count--;
   if (success) q->completed++; else q->errors++;
+}
+int runtime_report_due(const runtime_report_tracker_t *t,uint32_t now,uint64_t sequence)
+{
+  if(t->attempted && (uint32_t)(now-t->last_attempt_ms)<100U)return 0;
+  return !t->accepted || t->accepted_sequence!=sequence ||
+    (uint32_t)(now-t->last_attempt_ms)>=1000U;
+}
+void runtime_report_attempt(runtime_report_tracker_t *t,uint32_t now,uint64_t sequence,int accepted)
+{
+  t->last_attempt_ms=now;t->attempted=1;
+  if(accepted){t->accepted=1;t->accepted_sequence=sequence;}
+}
+
+uint32_t runtime_rx_batch(uint32_t produced,uint32_t *consumed,uint32_t now,
+  uint32_t *previous,uint8_t *seen,uint16_t capacity,uint16_t budget,
+  uint32_t *overruns,uint32_t *budget_hits)
+{
+  uint32_t count=produced-*consumed;
+  if(count>=capacity || (*seen && (uint32_t)(now-*previous)>=2U)) {
+    *consumed=produced;count=0;(*overruns)++;
+  }
+  *seen=1;*previous=now;
+  if(count>budget){count=budget;(*budget_hits)++;}
+  return count;
 }

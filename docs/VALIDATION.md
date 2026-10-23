@@ -87,3 +87,36 @@ DAP UID：`07000001323476a7000331333937354ea5a5a5a597969908`，显式 target `st
 正式版ins-79ec472758d2：修复冷启动小iTOW到真实周内时间的永久拒收，过期后需三个有效已解析PVT且与本地单调计时推进一致；重复/乱序不续期，新域RELPOS独立恢复。恢复行为、边界与500/1500ms软件门控见PROTOCOL.md和INS-17。新增固定48字节RAM，无阻塞/动态分配/新增循环或IRQ处理，不改主机CAN/调度和23字段接口。
 
 普通回归12/12、ASan/UBSan12/12、真实室外UBX恢复回放和868帧主机契约通过，旧驱动在新恢复断言处失败。通过后在线强制擦写并完整读回100912字节，SHA256 ac5001e27e264a37f3d7fe72b5658adabae50480dd43c2becc8b594bcb3cc137。65秒静态1303帧定位的1302个设备间隔均50ms，航向持续有效；dual_valid1263帧，当前主要Float。SWD确认B路实际触发过1次自动重同步并已恢复，随后计数稳定；启动日志PVT年龄上升后设备tick6955ms恢复新鲜。不知道本次跳变的逐帧原始iTOW，不把它当整机断电冷启动试验。未验收Fixed精度、物理朝向或长期负载最坏时延。未重启车辆服务或新增业务串口读取者。证据：/home/nvidia/yinxicar_zla_validation_ws/project_workspace/h743_epoch_fix_20261016_102101；主项目docs/H743_GNSS_TIME_RECOVERY_20261016.md。
+
+## 2026-10-23 PA15 PPS、1M串口及20Hz诊断（源码/离线验证）
+
+用户确认GPS模块PPS输出接PA15，并授权USART1主机输出最高1M及诊断优化。
+PA15 AF1/TIM2_CH1使用1MHz/32bit自由计数硬件捕获，低优先TIM2 IRQ仅更新固定标量；
+TIME_DIAG为21字段明文protocol1、1Hz、最大410B，区分ISR tick与CCR1边沿时标，
+报告周期/新鲜度/overcapture；source=gps_pps、utc_valid=0，不声称GPS秒号或Jetson精确授时。
+USART1改1000000/8N1，发送准入由同一常量派生90000B/s，GNSS/IMU及其接收预算115200不改。
+四槽/1280B、2048B突发信用、512B定位预留、150ms过期及200ms在途超时保持。
+
+HEADING_FUSION与WHEEL均20Hz：HEAD共用该次LOCALIZATION的FusionPose ts并附seq；
+WHEEL错峰至50ms周期内15ms，附快照ts、生成seq与selected_ts/selected_age/selected_valid。
+选中源时标只表示既有物理轮速状态快照/CAN接收状态；不称原始脉冲采样时刻。
+序号按生成尝试递增，格式化或队列失败可见缺口；启动/对应模块初始化归0、uint32模回绕。
+LOC23字段/20Hz、融合/轮速选择100Hz、航向/定位质量及安装参数保持。NAV1Hz的独立
+质量报告延迟仍存在。详细字段与中断/时序边界见PROTOCOL.md。
+
+正式构建`ins-pps-1m-20hz-20261023`使用sd9轮径profile；`make test`20/20、
+`make test-sanitize`20/20（102.21秒）、生产C到既有主机23字段契约868帧通过；
+正式ELF无g_fusion_debug。新增回归覆盖PPS首事件/过期/恢复/双计时回绕/重init/
+抖动/overcapture/IRQ延迟、文本容量及字段、HEAD缺失值/同源ts、WHEEL快照时标/
+选中源失效/格式化失败仍消耗seq等。跨主机解析由对应主机任务保存真实生产formatter fixture。
+
+60秒生产队列+UART排空模型：定位1199、HEAD1199、WHEEL1200、各1Hz帧60全部准入/
+完成，代表长度与各formatter容量上界两种负载的full/rate/stale均0。最大起发年龄
+保守负载6ms；LOC/HEAD/WHEEL完成间隔最大50ms、NAV1000ms。容量持续上界33893B/s。
+模型不含格式化和真实IRQ/USB耗时；loop_us_max含诊断和抢占，fusion_us_max只含融合。
+这些证据不能替代目标板联合相机/雷达/磁盘负载、100Hz跳周期及20Hz最大间隔验收。
+
+证据：`/home/nvidia/yinxicar_zla_validation_ws/project_workspace/h743_pa15_pps_20261023/`，
+最终镜像`release-v3/`，BIN SHA256
+`fa0a82847f9ac8e58d69659adce4a736697fe2cb40853af0bcd23e5cf8abcdd0`。
+本固件任务未烧录、复位或停止/重启任何实车服务；线上生效与实车时序仍待统一部署核验。

@@ -2,6 +2,10 @@
 
 GPS 解码、轮速选择、航向融合、ENU 预测、失锁 DR、异常恢复和质量判断均在 H743 内完成。主机接收 20Hz 业务帧及低频诊断，不重复进行融合积分。
 
+当前未部署候选使用标准 Google Protobuf v3 payload（统一 COBS/CRC32C/session envelope），替代全部 USART1 文本与启动日志；
+20Hz 三类业务、1Hz 诊断和1M线速保持。规范与边界见 [协议](docs/PROTOCOL.md)。
+PA15 PPS 已有同源秒号关联、历史补偿和资格撤销实现，但接收器内部UART可由MON-COMMS自动见证，而独立整秒seed/最坏交付界尚无现场证据，默认不授予TAI/UTC资格；源码与离线通过不等同绝对时间同步验收。
+
 维护本工程先阅读 [AGENT.md](AGENT.md)。本工程独立于 ROS 主项目 Git，修改和
 发布必须保留自己的源码快照、构建 ID、测试记录与可回滚固件。
 
@@ -41,7 +45,7 @@ RTCM。主机状态必须区分改正传输、接收器 Float/Fixed 和 MCU 是�
 需测量，长度落在范围内本身也不能证明航向正确。
 
 - [需求与验收基线](docs/INS_REQUIREMENTS.md)
-- [文本协议与调试接口](docs/PROTOCOL.md)
+- [当前协议与历史调试接口](docs/PROTOCOL.md)
 - [双天线当前诊断](docs/DUAL_ANTENNA_DIAGNOSIS.md)
 - [修复与验证记录](docs/VALIDATION.md)
 - [2026-10-18自适应导航：运动中校正、历史异常及验证](docs/ADAPTIVE_NAVIGATION_20261018.md)
@@ -111,17 +115,9 @@ python3 tests/test_host_contract.py --replay build/validation/host/test_navigati
 `WHEEL_PROFILE=/home/nvidia/yinxicar_zla_validation_ws/src/yinxicar-tree-support/deployment/hosts/sd9/profile.json`；
 它只在构建时从已保存的轮胎半径生成外直径常量，修改配置后须重编译/烧录。
 
-## Git 仓库交付镜像
-
-仓库沿用 `build_gnss_static_stability/firmware/` 保存 BIN、HEX、ELF，当前为
-`ins-52e696874904`。源码清单、构建配置及 SHA256 见
-[发布记录](docs/releases/ins-52e696874904/production-source-manifest.json)和同目录
-`release-summary.json`、`SHA256SUMS`。本次提交前已逐项确认活动工程源码与生产清单
-一致，离线正常及 ASan/UBSan 回归各 19/19 通过；此次仅保存版本，不重新烧录。
-
-仓库按既有规则排除 `Drivers/STM32H7xx_HAL_Driver/`，重新交叉构建前须补齐
-兼容 STM32CubeH7 的 HAL `Inc/` 与 `Src/`。普通构建中间产物和 Python 缓存
-不纳入 Git；历史部署及实车/时序未验证范围见对应 docs。
-
-Git 按文本规范化换行；生产源码清单保留构建时原始字节哈希（厂商文件含 CRLF），
-因此校对文本应同时考虑换行。BIN、HEX、ELF 禁止换行转换，交付 SHA256 保持原值。
+USART1主机输出已按2026-10-23用户授权改为1,000,000 baud、8N1（GNSS/IMU仍115200），
+发送准入按线速90%派生为90000B/s，主机接收端须配套。
+HEADING_FUSION与WHEEL均20Hz并附ts/seq；WHEEL的selected_*明确已有选中源状态时标。
+PA15 GPS PPS物理捕获及21字段明文TIME_DIAG protocol1诊断见[协议](docs/PROTOCOL.md)。
+该输入只提供MCU单调计时关联、脉冲新鲜度/周期/overcapture诊断，utc_valid保持0；
+PPS存在不代表相机、雷达、MCU、Jetson已经共享UTC。源码及离线构建不表示烧录生效。

@@ -1,0 +1,2 @@
+nanopb 0.4.9.1, https://github.com/nanopb/nanopb/tree/0.4.9.1
+Runtime unmodified. Generator options descriptor loader adapted for installed protobuf 3.12 (same official serialized FileDescriptorProto). No runtime protobuf Python dependency on MCU.

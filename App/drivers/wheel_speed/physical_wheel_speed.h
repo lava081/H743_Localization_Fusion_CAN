@@ -3,6 +3,7 @@
 
 #include "stm32h7xx_hal.h"
 #include <stdint.h>
+#include "fusion_timing.h"
 
 #define PHYSICAL_WHEEL_ADC_DMA_SAMPLES 2048U
 #define PHYSICAL_WHEEL_ADC_HALF_SAMPLES (PHYSICAL_WHEEL_ADC_DMA_SAMPLES / 2U)
@@ -13,6 +14,7 @@
 
 typedef struct {
   uint32_t timestamp_ms;
+  fusion_input_time_t timing;
   float wheel_fl_mps;
   float wheel_fr_mps;
   uint8_t wheel_valid_fl;
@@ -31,7 +33,10 @@ typedef struct {
 
 #ifdef WHEEL_SPEED_HOST_TEST
 void PhysicalWheelSpeed_HostReset(void);
+void PhysicalWheelSpeed_HostTimeline(uint64_t origin,uint64_t sample_count);
 #endif
+void PhysicalWheelSpeed_SetClock(uint64_t (*clock)(void));
+void PhysicalWheelSpeed_InvalidateTimeline(void);
 HAL_StatusTypeDef PhysicalWheelSpeed_Init(void);
 void PhysicalWheelSpeed_ProcessDMA(const uint16_t *samples, uint32_t count);
 void PhysicalWheelSpeed_Update(uint32_t now_ms);

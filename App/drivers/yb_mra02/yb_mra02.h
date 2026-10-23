@@ -36,6 +36,7 @@ extern imu_state_t imu1_state;
 extern imu_state_t imu2_state;
 
 void yb_mra02_init(void);
+void yb_mra02_set_clock(sensor_clock_fn_t clock);
 void yb_mra02_rx_byte(uint8_t byte, uint32_t now_ms);
 void yb_mra02_poll(uint32_t now_ms);
 const imu_sample_t *yb_mra02_latest(void);

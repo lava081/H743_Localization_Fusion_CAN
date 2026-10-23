@@ -1,6 +1,7 @@
 #ifndef FUSION_PIPELINE_H
 #define FUSION_PIPELINE_H
 #include "fusion_types.h"
+#include "fusion_timing.h"
 #include "fusion_gyro_calibration.h"
 #include "wheel_speed_manager.h"
 
@@ -31,6 +32,10 @@ typedef struct {
 } fusion_nav_diag_t;
 
 void fusion_pipeline_init(void);
+void fusion_pipeline_set_time_interfaces(fusion_evaluation_clock_fn_t,fusion_gnss_measurement_fn_t);
+/* Preserve navigation estimates but retire all provenance in an old counter
+ * domain; a timer discontinuity must not reuse old consumed-input ticks. */
+void fusion_pipeline_invalidate_timing(void);
 void fusion_pipeline_set_wheel_speed(const WheelSpeedData *wheel_speed);
 void fusion_pipeline_step_100hz(uint32_t now_ms);
 void fusion_pipeline_set_faults(uint32_t faults);

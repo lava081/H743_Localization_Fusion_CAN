@@ -1,3 +1,5 @@
+/* USART1 canonical contract: main repository protocol/h743/v3/h743.proto.
+ * Generated typed payload/codec: App/protocol/wire_schema_generated.h, wire_pb_codec.c. */
 #include "navigation_protocol.h"
 #include <stdio.h>
 #include <stddef.h>

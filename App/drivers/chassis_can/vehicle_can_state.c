@@ -33,8 +33,12 @@ static uint8_t float_near(float a, float b, float eps)
   return (fabsf(a - b) <= eps) ? 1U : 0U;
 }
 
+static sensor_clock_fn_t event_clock;
+static uint32_t input_epoch;
+void Vehicle_CAN_State_SetClock(sensor_clock_fn_t clock){event_clock=clock;}
 void Vehicle_CAN_State_Init(void)
 {
+  input_epoch++;
   memset((void *)&g_vehicle_can_state, 0, sizeof(g_vehicle_can_state));
 }
 
@@ -44,6 +48,13 @@ void Vehicle_CAN_State_InvalidateSpeed(void)
   __disable_irq();
   g_vehicle_can_state.speed_valid = 0U;
   if (key == 0U) __enable_irq();
+}
+void Vehicle_CAN_State_InvalidateTime(void)
+{
+  uint32_t key=__get_PRIMASK();__disable_irq();
+  input_epoch++;g_vehicle_can_state.speed_valid=0;
+  g_vehicle_can_state.timing=(fusion_input_time_t){0};
+  if(!key)__enable_irq();
 }
 
 void Vehicle_CAN_State_ProcessFrame(uint32_t can_id, const uint8_t data[8], uint32_t now_ms)
@@ -82,6 +93,10 @@ void Vehicle_CAN_State_ProcessFrame(uint32_t can_id, const uint8_t data[8], uint
         g_vehicle_can_state.sts2_counter = (uint8_t)((data[6] >> 4) & 0x0FU);
         g_vehicle_can_state.sts2_checksum_ok = 1U;
         g_vehicle_can_state.last_speed_ms = now_ms;
+        uint64_t sequence=g_vehicle_can_state.timing.source_sequence+1U;
+        uint64_t event_us=event_clock?event_clock():0;
+        g_vehicle_can_state.timing=(fusion_input_time_t){.source_id=31,.source_epoch=input_epoch,
+          .source_sequence=sequence,.event=10,.event_tick_us=event_us,.receive_tick_us=event_us,.event_time_valid=event_clock!=0};
         g_vehicle_can_state.speed_frame_seen = 1U;
       }
       break;

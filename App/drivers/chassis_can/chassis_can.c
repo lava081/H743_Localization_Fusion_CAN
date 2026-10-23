@@ -249,6 +249,7 @@ void chassis_can_poll(uint32_t now)
   wheels.linear_mps = 0.0F;
   wheels.angular_rps = 0.0F;
   wheels.timestamp_ms = last_speed_ms;
+  wheels.timing=snapshot.timing;
 
 #if VEHICLE_CAN_SPEED_CONVERT_ENABLE
   {

@@ -1,6 +1,7 @@
 #ifndef FUSION_OUTPUT_H
 #define FUSION_OUTPUT_H
 #include <stdint.h>
+#include "fusion_timing.h"
 
 typedef enum {
   FUSION_MODE_NO_SENSORS = 0,
@@ -21,6 +22,7 @@ enum {
   FUSION_ESTIMATE_GNSS_ACCURACY=16U
 };
 typedef struct {
+  fusion_timing_snapshot_t timing;
   uint8_t estimate_flags; /* values observed/estimated at least once; validity is independent */
   double latitude;
   double longitude;

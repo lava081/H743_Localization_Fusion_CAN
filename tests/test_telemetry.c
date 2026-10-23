@@ -1,44 +1,83 @@
 #include "localization_text.h"
 #include "navigation_text.h"
 #include "runtime_budget.h"
+#include "pps_time.h"
+#include "heading_text.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
-/* Model only the physical UART drain (115200/10 bytes/s); enqueue, credit,
+/* Model only the physical UART drain (production USART1 rate/10 bytes/s); enqueue, credit,
  * capacity, expiry and priority are the real production implementation. */
-static void check_scheduled_uart(const char *navigation,size_t nav_length)
+typedef struct {
+  unsigned accepted[10], completed[10], max_enqueue_gap[10], max_complete_gap[10];
+  uint32_t max_start_age, full, rate, stale;
+} uart_evidence_t;
+static uart_evidence_t check_scheduled_uart(const char *navigation,size_t nav_length,int with_time,int bounds)
 {
   static runtime_tx_queue_t queue;
-  char payload[512]={0};uint32_t until=0;unsigned loc=0,nav=0,nav_done=0;
-  int busy=0;
+  static const char *const names[10]={"LOCALIZATION","HEADING","WHEEL","F9P","RTK",
+      "DUAL","RUNTIME","TIME","ALIVE","NAV"};
+  const unsigned phases[10]={0U,0U,15U,225U,325U,425U,625U,725U,825U,925U};
+  const unsigned periods[10]={50U,50U,50U,1000U,1000U,1000U,1000U,1000U,1000U,1000U};
+  unsigned lengths[10]={375U,200U,400U,230U,180U,280U,350U,0U,12U,(unsigned)nav_length};
+  uart_evidence_t result={0};
+  unsigned last_enqueue[10]={0},last_complete[10]={0};
+  uint32_t until=0;int busy=0;
+  char time_line[PPS_TIME_TEXT_CAPACITY],payload[RUNTIME_TX_MAX_BYTES]={0};
+  pps_time_snapshot_t time_snapshot={0};
+  time_snapshot.state=(pps_time_state_t){UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,
+    UINT32_MAX,UINT32_MAX,UINT32_MAX,UINT32_MAX,1U,1U,1U,1U};
+  time_snapshot.ts=time_snapshot.timer_now_us=time_snapshot.age_ms=UINT32_MAX;
+  time_snapshot.period_valid=1U;
+  int time_length=pps_time_format(time_line,sizeof(time_line),&time_snapshot);
+  assert(time_length==410);lengths[7]=(unsigned)time_length;
+  if(bounds) {
+    lengths[0]=lengths[1]=lengths[2]=lengths[3]=lengths[6]=511U;
+    lengths[4]=lengths[5]=383U;lengths[9]=1023U;
+  }
   runtime_tx_init(&queue,0);
   for(uint32_t now=0;now<60150U;++now) {
     if(busy && now>=until) {
-      const runtime_tx_slot_t *slot=&queue.slots[queue.tail];
-      if(slot->data[0]=='N')nav_done++;
+      unsigned id=queue.slots[queue.tail].data[0];assert(id<10U);
+      if(result.completed[id] && now-last_complete[id]>result.max_complete_gap[id])
+        result.max_complete_gap[id]=now-last_complete[id];
+      last_complete[id]=now;result.completed[id]++;
       runtime_tx_complete(&queue,1);busy=0;
     }
-    if(now<60000U) {
-      if(now && now%50U==0U) {assert(runtime_tx_push(&queue,payload,375U,now,1));loc++;}
-      if(now && now%500U==0U) (void)runtime_tx_push(&queue,payload,160U,now,0);
-      if(now%500U==125U) (void)runtime_tx_push(&queue,payload,300U,now,0);
-      if(now%1000U==225U) (void)runtime_tx_push(&queue,payload,230U,now,0);
-      if(now%1000U==325U) (void)runtime_tx_push(&queue,payload,180U,now,0);
-      if(now%1000U==425U) (void)runtime_tx_push(&queue,payload,280U,now,0);
-      if(now%1000U==625U) (void)runtime_tx_push(&queue,payload,350U,now,0);
-      if(now%1000U==825U) (void)runtime_tx_push(&queue,payload,12U,now,0);
-      if(now%1000U==925U) {assert(runtime_tx_push(&queue,navigation,nav_length,now,0));nav++;}
+    if(now<60000U) for(unsigned id=0U;id<10U;++id) {
+      if((id==7U && !with_time) || (id<2U && !now) || (now%periods[id]!=phases[id] && !(id==1U && now==50U)))continue;
+      if(id==7U)memcpy(payload,time_line,(size_t)time_length);
+      if(id==9U)memcpy(payload,navigation,nav_length);
+      payload[0]=(char)id; /* Test-only frame identity, unchanged physical size. */
+      int accepted=runtime_tx_push(&queue,payload,lengths[id],now,id==0U);
+      if(id==0U)assert(accepted);
+      if(accepted) {
+        if(result.accepted[id] && now-last_enqueue[id]>result.max_enqueue_gap[id])
+          result.max_enqueue_gap[id]=now-last_enqueue[id];
+        last_enqueue[id]=now;result.accepted[id]++;
+      }
     }
     if(!busy) {
       const runtime_tx_slot_t *slot=runtime_tx_front(&queue,now);
-      if(slot) {busy=1;until=now+((uint32_t)slot->length*1000U+11519U)/11520U;}
+      if(slot) {busy=1;until=now+((uint32_t)slot->length*1000U+RUNTIME_UART_WIRE_BYTES_PER_SECOND-1U)/RUNTIME_UART_WIRE_BYTES_PER_SECOND;}
     }
   }
-  assert(loc==1199U && nav==60U && nav_done==60U);
-  assert(queue.stale_drops==0U && queue.max_start_age_ms<150U);
-  printf("scheduled UART: 1199 poses, 60 complete NAV, max queue age=%lu ms, diagnostic full=%lu rate=%lu\n",
-      (unsigned long)queue.max_start_age_ms,(unsigned long)queue.full_drops,(unsigned long)queue.rate_drops);
+  result.max_start_age=queue.max_start_age_ms;result.full=queue.full_drops;
+  result.rate=queue.rate_drops;result.stale=queue.stale_drops;
+  assert(RUNTIME_UART_BAUD==1000000U && RUNTIME_UART_BYTES_PER_SECOND==90000U);
+  assert(result.accepted[0]==1199U && result.accepted[1]==1199U && result.accepted[2]==1200U);
+  for(unsigned id=3U;id<10U;++id)if(id!=7U || with_time)assert(result.accepted[id]==60U);
+  for(unsigned id=0U;id<10U;++id)assert(result.accepted[id]==result.completed[id]);
+  assert(!queue.full_drops && !queue.rate_drops);
+  assert(!result.stale && result.max_start_age<150U);
+  printf("UART with_time=%d bounds=%d full=%lu rate=%lu stale=%lu max_start_age=%lu\n",with_time,bounds,
+      (unsigned long)result.full,(unsigned long)result.rate,(unsigned long)result.stale,
+      (unsigned long)result.max_start_age);
+  for(unsigned id=0U;id<10U;++id) printf("%s phase=%u period=%u bytes=%u accepted=%u completed=%u max_enqueue_gap=%u max_complete_gap=%u\n",
+      names[id],phases[id],periods[id],lengths[id],result.accepted[id],result.completed[id],
+      result.max_enqueue_gap[id],result.max_complete_gap[id]);
+  return result;
 }
 int main(int argc,char **argv)
 {
@@ -66,7 +105,21 @@ int main(int argc,char **argv)
   assert(count>0 && count<(int)sizeof(diagnostic));
   assert(strstr(diagnostic,",imu_yaw_bias=-180.000,manual_yaw_err=5.000\r\n"));
   if(argc>1)fputs(diagnostic,stdout);
-  if(argc==1)check_scheduled_uart(diagnostic,(size_t)count);
+  if(argc==1) {
+    uart_evidence_t baseline=check_scheduled_uart(diagnostic,(size_t)count,0,0);
+    uart_evidence_t candidate=check_scheduled_uart(diagnostic,(size_t)count,1,0);
+    (void)check_scheduled_uart(diagnostic,(size_t)count,1,1);
+    for(unsigned id=0U;id<10U;++id) {
+      if(id==7U)continue;
+      assert(candidate.accepted[id]>=baseline.accepted[id]);
+      assert(candidate.completed[id]>=baseline.completed[id]);
+      assert(candidate.max_enqueue_gap[id]<=baseline.max_enqueue_gap[id]);
+      assert(candidate.max_complete_gap[id]<=baseline.max_complete_gap[id]);
+    }
+    assert(candidate.accepted[7]==60U && candidate.completed[7]==60U);
+    assert(candidate.max_enqueue_gap[7]==1000U && candidate.max_complete_gap[7]<=1000U);
+    assert(candidate.max_start_age<=baseline.max_start_age && candidate.rate<=baseline.rate);
+  }
   static runtime_tx_queue_t queue;
   runtime_tx_init(&queue,0);
   assert(runtime_tx_push(&queue,diagnostic,(size_t)count,0,0));
@@ -104,6 +157,18 @@ int main(int argc,char **argv)
   localization_fmt_fixed(small,sizeof(small),INFINITY,3);assert(small[0]==0);
   localization_fmt_fixed(small,sizeof(small),1e50,3);assert(small[0]==0);
   localization_fmt_fixed(small,sizeof(small),-1.2345,3);assert(!strcmp(small,"-1.235"));
+  char heading[HEADING_TEXT_CAPACITY];
+  n=heading_text_format(heading,sizeof(heading),p.timestamp_ms,UINT32_MAX,
+      359.999F,180.0F,1U,2U,UINT32_MAX,-179.999F,90.0F,"IMU_MANUAL_COARSE");
+  assert(n>0 && n<(int)sizeof(heading));
+  assert(strstr(heading,"HEADING_FUSION,ts=4294967295,seq=4294967295,"));
+  assert(strstr(heading,"source=IMU_MANUAL_COARSE\r\n"));
+  if(argc>1)fputs(heading,stdout);
+  assert(!heading_text_format(tiny,sizeof(tiny),0U,0U,NAN,NAN,0U,0U,0U,NAN,NAN,NULL));
+  assert(tiny[0]==0);
+  n=heading_text_format(heading,sizeof(heading),0U,0U,NAN,NAN,0U,0U,UINT32_MAX,NAN,NAN,NULL);
+  assert(n>0 && strstr(heading,",imu=,dual=,dual_valid=0,"));
+  assert(strstr(heading,",error=,fused=,source=NONE\r\n"));
   if(argc==1)puts("telemetry: complete contract, DR validity, missing values, safe formatting passed");
   return 0;
 }

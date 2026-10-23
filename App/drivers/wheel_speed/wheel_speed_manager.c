@@ -4,6 +4,7 @@
 #include <string.h>
 
 static WheelSpeedData data;
+static uint32_t diagnostic_seq;
 static wheel_manager_state_t state;
 static uint32_t loss_count, recovery_count, slip_bad_count[3], slip_good_count[3];
 static float slip_gnss_speed, slip_gyro_z;
@@ -23,6 +24,7 @@ static uint32_t age_sum(uint32_t a, uint32_t b)
 void WheelSpeedManager_Init(void)
 {
   memset(&data, 0, sizeof(data));
+  diagnostic_seq=0U;
   state = WHEEL_STATE_PHYSICAL_ACTIVE;
   loss_count = recovery_count = 0U;
   memset(slip_bad_count,0,sizeof(slip_bad_count));
@@ -136,6 +138,7 @@ void WheelSpeedManager_Update(uint32_t now_ms, const PhysicalWheelSpeed *p,
 
   if (state == WHEEL_STATE_PHYSICAL_ACTIVE && data.physical_valid) {
     data.timestamp_ms = p->timestamp_ms;
+    data.timing=p->timing;
     data.source = WHEEL_SOURCE_PHYSICAL;
     data.vehicle_speed_mps = data.physical_vehicle_speed_mps;
     data.valid = 1U;
@@ -144,6 +147,7 @@ void WheelSpeedManager_Update(uint32_t now_ms, const PhysicalWheelSpeed *p,
     /* Never create an artificial no-wheel interval while physical-loss
      * hysteresis is counting and a fresh signed CAN measurement exists. */
     data.timestamp_ms = c->timestamp_ms;
+    data.timing=c->timing;
     data.source = WHEEL_SOURCE_CAN;
     data.vehicle_speed_mps = data.can_vehicle_speed_mps;
     data.valid = 1U;
@@ -183,4 +187,11 @@ const char *WheelSpeedManager_SourceName(wheel_source_t source)
 {
   return source == WHEEL_SOURCE_PHYSICAL ? "PHYSICAL" : source == WHEEL_SOURCE_CAN ? "CAN" : "NONE";
 }
-int WheelSpeedManager_DebugLine(uint32_t now_ms,char*buf,unsigned buflen){(void)now_ms;if(buf==NULL||buflen==0U)return 0;return snprintf(buf,buflen,"WHEEL,FL=%.3f,FR=%.3f,FL_VALID=%u,FR_VALID=%u,PHYSICAL=%.3f,CAN=%.3f,CAN_VALID=%u,GNSS_SPEED=%.3f,GNSS_SPEED_VALID=%u,OUT=%.3f,SRC=%s,SINGLE=%u,LR_DELTA=%.3f,LR_RATIO=%.3f,LR_MISMATCH=%u,PC_DELTA=%.3f,PC_MISMATCH=%u,SLIP_SUSPECTED=%u,SLIP_REASON=%u\r\n",(double)data.physical_fl_mps,(double)data.physical_fr_mps,(unsigned)data.physical_fl_valid,(unsigned)data.physical_fr_valid,(double)data.physical_vehicle_speed_mps,(double)data.can_vehicle_speed_mps,(unsigned)data.can_valid,(double)slip_gnss_speed,(unsigned)slip_gnss_valid,(double)data.vehicle_speed_mps,WheelSpeedManager_SourceName(data.source),(unsigned)data.single_wheel_mode,(double)data.lr_delta_mps,(double)data.lr_delta_ratio,(unsigned)data.wheel_speed_mismatch,(double)data.physical_can_delta_mps,(unsigned)data.physical_can_mismatch,(unsigned)data.slip_suspected,(unsigned)data.slip_reason);}
+void WheelSpeedManager_DiagnosticSnapshot(WheelSpeedData *out,float *gnss_speed,uint8_t *gnss_valid,uint32_t *sequence)
+{
+  if(out)*out=data;
+  if(gnss_speed)*gnss_speed=slip_gnss_speed;
+  if(gnss_valid)*gnss_valid=slip_gnss_valid;
+  if(sequence)*sequence=diagnostic_seq++;
+}
+int WheelSpeedManager_DebugLine(uint32_t now_ms,char*buf,unsigned buflen){uint32_t seq=diagnostic_seq++;if(buf==NULL||buflen==0U)return 0;uint32_t selected_ts=data.valid?data.timestamp_ms:UINT32_MAX;uint32_t selected_age=data.valid?now_ms-data.timestamp_ms:UINT32_MAX;return snprintf(buf,buflen,"WHEEL,ts=%lu,seq=%lu,selected_ts=%lu,selected_age=%lu,selected_valid=%u,FL=%.3f,FR=%.3f,FL_VALID=%u,FR_VALID=%u,PHYSICAL=%.3f,CAN=%.3f,CAN_VALID=%u,GNSS_SPEED=%.3f,GNSS_SPEED_VALID=%u,OUT=%.3f,SRC=%s,SINGLE=%u,LR_DELTA=%.3f,LR_RATIO=%.3f,LR_MISMATCH=%u,PC_DELTA=%.3f,PC_MISMATCH=%u,SLIP_SUSPECTED=%u,SLIP_REASON=%u\r\n",(unsigned long)now_ms,(unsigned long)seq,(unsigned long)selected_ts,(unsigned long)selected_age,(unsigned)data.valid,(double)data.physical_fl_mps,(double)data.physical_fr_mps,(unsigned)data.physical_fl_valid,(unsigned)data.physical_fr_valid,(double)data.physical_vehicle_speed_mps,(double)data.can_vehicle_speed_mps,(unsigned)data.can_valid,(double)slip_gnss_speed,(unsigned)slip_gnss_valid,(double)data.vehicle_speed_mps,WheelSpeedManager_SourceName(data.source),(unsigned)data.single_wheel_mode,(double)data.lr_delta_mps,(double)data.lr_delta_ratio,(unsigned)data.wheel_speed_mismatch,(double)data.physical_can_delta_mps,(unsigned)data.physical_can_mismatch,(unsigned)data.slip_suspected,(unsigned)data.slip_reason);}

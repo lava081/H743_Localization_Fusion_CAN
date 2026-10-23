@@ -30,6 +30,11 @@ static gnss_sample_t sample[2];
 static zed_f9p_stats_t stats[2];
 static uint32_t pps_last;
 static bool pps_seen;
+static sensor_clock_fn_t event_clock;
+static zed_f9p_ubx_observer_t ubx_observer;
+static uint32_t source_epoch[2];
+void zed_f9p_set_clock(sensor_clock_fn_t clock){event_clock=clock;}
+void zed_f9p_set_observer(zed_f9p_ubx_observer_t observer){ubx_observer=observer;}
 
 static bool valid_id(f9p_id_t id) { return id == F9P_A || id == F9P_B; }
 static uint32_t u32(const uint8_t *p)
@@ -210,6 +215,8 @@ static void parse_pvt(f9p_id_t id, const uint8_t *p, uint32_t now)
   t->carr_soln = (flags >> 6) & 3U;
   t->pvt_valid = fix_ok && fix_epoch_allowed(r, itow);
   s->timestamp_ms = now;
+  s->source_epoch=source_epoch[id];s->itow_ms=itow;s->source_sequence++;
+  s->receive_tick_us=event_clock?event_clock():0;s->receive_time_valid=event_clock!=0;
   s->longitude_deg = (double)lon * 1e-7;
   s->latitude_deg = (double)lat * 1e-7;
   /* Existing LOCALIZATION alt contract is mean-sea-level height (hMSL). */
@@ -306,6 +313,7 @@ static void parse_relpos(f9p_id_t id, const uint8_t *p, uint32_t now)
   t->last_valid_d_mm = down;
   t->last_valid_carr = carr;
   t->last_valid_tick_ms = now;
+  t->last_valid_itow_ms=itow;
   t->has_valid_relpos = true;
   t->relpos_last_valid_count++;
 }
@@ -314,6 +322,7 @@ static void parse_frame(f9p_id_t id, uint32_t now)
   parser_t *x = &parser[id];
   zed_f9p_stats_t *t = &stats[id];
   const uint8_t *p = x->p;
+  if(ubx_observer)ubx_observer(id,x->cls,x->id,p,x->len,event_clock?event_clock():0,event_clock!=0,source_epoch[id]);
   t->valid_ubx_frames++;
   t->last_valid_frame_ms = now;
   t->online = true;
@@ -366,6 +375,7 @@ static void parse_frame(f9p_id_t id, uint32_t now)
 
 void zed_f9p_init(void)
 {
+  source_epoch[0]=source_epoch[1]=1;event_clock=0;ubx_observer=0;
   memset(parser, 0, sizeof(parser));
   memset(receiver, 0, sizeof(receiver));
   memset(sample, 0, sizeof(sample));
@@ -376,6 +386,9 @@ void zed_f9p_init(void)
 void zed_f9p_reset_stream(f9p_id_t id)
 {
   if (!valid_id(id)) return;
+  source_epoch[id]++;sample[id].source_epoch=source_epoch[id];sample[id].source_sequence=0;
+  sample[id].receive_time_valid=0;
+  if(ubx_observer)ubx_observer(id,0xff,0xff,0,0,event_clock?event_clock():0,event_clock!=0,source_epoch[id]);
   parser[id].st = 0U;
   parser[id].len = parser[id].pos = 0U;
   receiver[id].byte_seen = false;

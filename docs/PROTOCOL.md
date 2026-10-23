@@ -1,8 +1,86 @@
 # MCU 输出与调试接口
 
+## 当前候选：Google Protobuf v3（2026-10-23，源码与离线构建）
+
+唯一公共协议源是主仓库 `protocol/h743/v3/h743.proto`。从本独立工程到主仓库的
+当前可访问路径为 `/home/nvidia/yinxicar_zla_validation_ws/src/yinxicar-tree-support/protocol/h743/v3/h743.proto`。
+该文件定义标准 proto2 required 字段、枚举和四类 InputTime；不再以 schema.json 或 C struct 为权威。
+生成的 `App/protocol/{wire_schema_generated.h,wire_pb_codec.h,c,h743.pb.h,c}` 和
+原版 nanopb0.4.9.1 runtime 随源码交付，正式构建不依赖外部工作区或在线生成。
+相关 producer 在 `Core/Src/main.c`、`App/runtime/telemetry_v3.c`，外层编解码在
+`App/protocol/wire_v3.c`，串口单一接收者与会话在 main.c/wire_session.c。
+USART1 只使用 v3 Google Protobuf payload，不识别历史文本或固定布局 payload，不做 fallback。
+GNSS USART2/3 保持接收器 UBX 二进制，IMU USART6 保持厂商二进制，不改设备协议或115200线速。
+
+普通帧头30B，依次是 version u8=3、kind u8、完整 boot/session nonce[16]、
+per-kind generation-attempt sequence u32、extended TIM2 report-created clock_us u64。
+probe 头22B，共享前四项，request/reply 的 seq 都是 request ID，省略 clock_us。
+帧长由 COBS 分隔符决定，未携带重复 length；头和 Google Protobuf payload 后追加
+CRC32C(4B LE)，整体COBS并以零分隔。raw容量768B、wire容量774B，所有字段逐项编码。
+原始浮点精度保留，NaN表示无数值；明确valid位、required presence、允许范围分别校验。
+未知/重复字段、缺required、非规范varint、无穷值、非法枚举、错误bytes长度等失败拒绝。
+
+融合及轮速选择100Hz，LOC/HEAD/WHEEL各20Hz。TIMED_STATE kind13也是20Hz，
+取相同 immutable FusionPose，并引用该次LOC/HEAD的真实生成尝试seq，在LOC后7ms发。
+WHEEL为独立15ms相位；其余现有诊断/HELLO1Hz。CLOCK_REF kind12平稳1Hz，
+映射改变时latest-only重试，尝试间隔至少100ms；失败不确认mapseq，不排队历史映射。
+所有序列在编码/准入前消耗，队满也可被对端识别为缺失。POSE kind11未启用。
+
+HELLO含UID、build、线速和时钟来源。完整128bit随机nonce来自最多10ms、带轮询次数上限的
+硬件RNG；失败boot_valid=0，不使用UID/tick伪造随机值，也不停止融合。counter epoch改变时
+nonce旋转、待发帧清除，保留已经物理在途的一帧；旧完成不能满足新会话门控。
+新HELLO随后CLOCK_REF都必须HAL物理发送完成，才接纳probe。重复nonce/旧seq不续期。
+
+PROBE_REQ kind240为唯一主机输入，无命令、无payload，host nonce在头中，固定28B wire。
+PROBE_REPLY kind241头携MCU nonce和原request ID；标准PB required字段为 echo_nonce[16]、
+fixed64 m2_tick_us、uint32 m3_delta_us(0..200000)。m2是完整合法请求主循环解析完成时刻；
+m3在队首读取TIM2，reply以m3-m2表示，解码加法须检查溢出。reply最大59B，回合最大87B。
+初次准入预留delta最大值的59B信用，队首重算真实delta、PB、CRC、COBS后才HAL TX IT。
+这不是物理首bit的时间戳：编码、HAL、中断、USB、调度和链路不对称误差仍在预算内；
+不因短帧或半RTT声称已验证亚毫秒同步。回复内部attempt计数保留，不把request ID当普通流seq。
+
+USART1 RX为256B循环DMA，单主循环最多64B；超过27个非分隔符字节的request丢弃至零。
+2ms及以上poll缺口、覆写、错误都撤销未完成请求；同host nonce请求号必须前进，准入至少450ms。
+仅异步RX abort/restart，恢复尝试100ms，不阻断TX，不在ISR解析或编码。
+TX维持4×1280B、2048B信用、90000B/s准入和512B/1槽LOC预留；150ms队列过期、200ms在途超时。
+probe只插在实际inflight之后，不抢占、不扩大队列。full/stale/rate/error各有累计计数。
+错相/正常负载的仿真无drop不代表所有相位无drop；ClockRef/probe碰撞、CPU停顿可丢帧，
+资格不能因失败重试或重复帧延长。真正软件/IRQ/链路WCET与在线负载仍待目标硬件验收。
+
+## GNSS PPS、融合事件和资格
+
+同源前接收机A（MCU USART2 PA02/PA03）PPS接PA15，TIM2 1MHz扩展64位自由运行。
+HAL tick只管既有控制/接收过期，绝不被GNSS/UTC调整；两域初始原点不同，不互代。
+CLOCK_REF与TIMED_STATE分别表达时钟映射和确切融合评估事件/已消费输入身份。
+IMU只有packet-validation时间；ADC为采样区间估算；CAN为合法报文接收；均不冒充已验证原始采样。
+ADC样本计数64位并跨uint32回绕；区间末端不超过真实DMA接收；时间域断裂立即撤旧引用。
+已知GNSS测量历元用64条/最大500ms运动历史补偿，越界、未来和未观测缺口拒绝，
+不把已知旧事件重新解释为当前接收；重复观测不刷新已消费引用。
+
+GNSS配置使用原sole UBX reader与USART2非阻塞TX IT，192B持久buffer、一次在途、ACK+精确RAM读回。
+默认先发送8B MON-COMMS poll，在同A/同source epoch/500ms内严格校验version0、完整8+nPorts×40长度
+和outputPort：2=receiver UART1、3=UART2，再执行对应端口VALGET→必要RAM VALSET→ACK→全表读回。
+MON只见证端口，后继exact-keyset CFG读回才证TX路径；不以MCU USART2推receiver UART2。
+不支持/非法/超时不猜端口、不循环重试；stream epoch改变撤port与D，稳定2s且旧TX完成后
+才在新epoch重新发现一次。192B TX buffer始终保持到真实完成，时限到达不能直接复用。
+不改导航频率/baud，不写Flash；GNSS TIMEGPS/TIMELS/TIMTP同源完整性独立校验。
+ACK/读回和三次相位一致都不能排除整秒串口积压。integer资格还需独立审计的最坏生成到解析延迟D；
+每次label必须证明 received_tick-D > 最近PPS+20us，并关联下一个边沿。无D证据默认不授予TAI/UTC有效。
+当前缺少独立合格整秒seed/最坏交付D证据，因此配置READY不等于time ready；有label时保持
+ACQUIRING/INTEGER_AMBIGUOUS、TAI/UTC/integer false，不能宣称PA15脉冲已完成绝对授时。
+从未见PPS时保持UNSYNCED，不把未获取信号误报成已丢失的授时锁定。
+失锁在MCU立即撤tai/utc、推进reference/mapping epoch；下一个新评估状态携新epoch/无效位，
+不等1Hz诊断才失效。主机未收到新信息前只能依已有valid_until到期，不声称远端故障零延迟传播。
+时钟/输入的总误差界仍未知时，采集可保留原数据，融合资格须明确未知/不可用。
+
+离线与发布工件在主工作区 `project_workspace/time_alignment_20261023/firmware-timecore/resume/`。
+29项生产C正常回归、ASan/UBSan、Google PB跨语言golden、真实四槽碰撞、ARM map/stack/hash
+分别保留；最终以该目录HANDOFF与manifest为准。尚未现场烧录或修改GNSS/PPS/车辆服务。
+业务数值/坐标的下述说明继续适用；其中旧文本拼接/兼容说明仅为历史记录，不是v3接收路径。
+
 ## 业务接口
 
-USART1 保持 115200、8N1，LOCALIZATION 保持原有完整 23 字段和 20 Hz 标称周期。heading 为北零顺时针度数，speed 为带符号纵向 m/s；x/y 为启动时首次合格 GNSS 原点的 ENU 米坐标。内部 yaw 使用相同北零顺时针定义的弧度，速度向量为 ENU 东/北。
+USART1 使用 1000000 baud、8N1（2026-10-23用户授权，只调整主机输出端；GNSS/IMU仍115200），LOCALIZATION 保持原有完整 23 字段和 20 Hz 标称周期。heading 为北零顺时针度数，speed 为带符号纵向 m/s；x/y 为启动时首次合格 GNSS 原点的 ENU 米坐标。内部 yaw 使用相同北零顺时针定义的弧度，速度向量为 ENU 东/北。
 
 `valid=position_valid`。数值存在性与有效标志分开：首次取得一个量后，LOCALIZATION 在 DR 或失联时继续输出推算值或最后值；从未有来源的量才留空。经纬度可为 DR 推算、低质量原始 GNSS 或最后值，标准 GNSS FIX 仍必须检查 absolute_position_valid。alt 继续为 NAV-PVT hMSL（MSL 米），DR 保持最后高度。accuracy 是最后 GNSS hAcc：只有 absolute_position_valid=1 时才属于当前接受的 GNSS 观测，DR/保持时由 accuracy_current=0 明确标为非当前精度；它不代表 DR 或融合协方差。
 
@@ -24,7 +102,7 @@ MCU 的调度、接收时间戳、过期和恢复等待均以本地 `HAL_GetTick
 
 默认 DR 软件有效性预算为最后 GNSS 辅助后 30 秒或推算 300 米，超限继续输出推算数值并撤销 position_valid；输入缺口不跨缺失时段积分，后续有数据时可继续低质量估计，但不自动恢复连续可信标志。这些是配置策略，未经实测精度标定。普通恢复需要同源三个不同新样本；连续性断裂后的远距离恢复需要五个一致样本并增加 reanchors，原 ENU 原点保持。
 
-WHEEL、HEADING_FUSION 改为 2 Hz；F9P_DIAG、RTK_DIAG、DUAL_GNSS、NAV_DIAG、RUNTIME_DIAG 各 1 Hz，并错开发送。低优先级诊断受带宽门控，可丢弃；LOCALIZATION 保留字节信用和队列槽。输出均是真实 CRLF；兼容接收器仍可接收历史字面 `\\r\\n`。
+WHEEL、HEADING_FUSION 为 20 Hz（2026-10-23用户授权）；F9P_DIAG、RTK_DIAG、DUAL_GNSS、NAV_DIAG、RUNTIME_DIAG 各 1 Hz，并错开发送。低优先级诊断受带宽门控，可丢弃；LOCALIZATION 保留字节信用和队列槽。输出均是真实 CRLF；兼容接收器仍可接收历史字面 `\\r\\n`。
 
 静止约束由新鲜轮速与 IMU 共同确认：低速/低角速度持续 2 秒后保持独立位置参考，GNSS 噪声不直接重锚。设 noise_gate=3×hypot(参考 hAcc, 当前 hAcc)，持续三次新观测超过 max(0.5m, noise_gate)，或单次超过 max(3m, 2×noise_gate) 时标记降级；2026-10-18版以最近接纳GNSS与期间轮速位移检查运动一致性，静止保持使用独立参考，不能把无限期累积DR当真值来否决漂移纠正。移动超过 0.08m/s 或角速度 0.08rad/s 持续 100ms 后退出；传感器失效立即退出静止判断。恢复观测仍按新历元确认。阈值是软件行为策略，不是已标定精度。空间参考可保持很久，dr_age 变大；正常持续 GNSS 辅助时 aiding_age 仍保持新鲜，避免误触发 DR 超期。
 
@@ -34,7 +112,7 @@ WHEEL、HEADING_FUSION 改为 2 Hz；F9P_DIAG、RTK_DIAG、DUAL_GNSS、NAV_DIAG�
 
 `RUNTIME_DIAG`：protocol=2、build、debug_build、累计 tx_ok/full/stale/rate/invalid/error、tx_age_max(ms)、fusion/wheel/loc/report 跳周期、rx_budget、rx_overrun、loop_us_max、fusion_us_max。DWT 最大耗时包含中断抢占；SWD 连接可能重置 CYCCNT，和 SysTick 不一致的样本丢弃并累计 dwt_invalid；仅为运行样本统计，不是最坏时延证明。运行期 UART 为 IT 异步发送，启动标记仍可使用有超时的阻塞发送。
 
-发送队列四槽，每槽最大 1280B，待发送超过 150ms 丢弃；发送超 200ms 中止。总字节准入限为 10368B/s（理论链路 90%），突发信用容量 2048B（独立于单帧1280B上限），诊断至少预留 512B 信用和一个槽给定位。软件优先权不代表硬件串口即时上线时间。
+发送队列四槽，每槽最大 1280B，待发送超过 150ms 丢弃；发送超 200ms 中止。总字节准入限为 90000B/s（1000000/8N1理论链路100000B/s的90%，由RUNTIME_UART_BAUD单常量派生），突发信用容量 2048B（独立于单帧1280B上限），诊断至少预留 512B 信用和一个槽给定位。软件优先权不代表硬件串口即时上线时间。
 
 ## 仅调试版的故障注入
 
@@ -79,3 +157,76 @@ imu_yaw_bias保持数值兼容，语义为融合compass与安装符号转换后�
 原始gyro传播和所有质量门控保持。manual_yaw_err=5.0继续作为旧人工参考量兼容输出，
 不含本次拟合偏差、参考重复性或陀螺漂移，不是本次修正的误差上界；heading_reliable
 仍为false，直到现有可信新双天线或允许的绝对参考条件实际满足。23/48字段不变。
+
+## 2026-10-23 PA15 GPS PPS捕获诊断（TIME_DIAG protocol=1）
+
+现场用户确认GPS模块PPS输出接PA15。PA15使用AF1/TIM2_CH1上升沿输入捕获；
+TIM2由当前APB1定时器时钟整分频至1MHz，自由运行32位CNT，不调整SysTick、
+GNSS配置或任一时钟。初始化失败时timer_ready=0并继续既有导航输出。
+source=gps_pps只表示现场声明的物理来源，不证明GPS锁定、UTC秒号或授时质量。
+utc_valid固定0；本版本没有PPS与GNSS秒号映射，也没有MCU至Jetson精确授时。
+
+TIME_DIAG每秒一次，固定21个key，逗号分隔、CRLF结束，最大宽度回归410B，
+格式缓冲512B，沿用低优先队列/90000B/s门控、512B定位预留及150ms过期。
+本帧本身可因队满/带宽丢弃，不能据未到帧推断PPS物理消失。
+USART1按用户授权使用1000000baud/8N1，GNSS与IMU仍115200；主机须配套同步更新。
+
+|字段|含义/单位|
+|---|---|
+|protocol|固定1|
+|ts|快照时HAL_GetTick，uint32毫秒，约49.7天回绕|
+|pps_count|本次模块初始化后已服务捕获次数，uint32模计数；overcapture时不能称完整物理边沿数|
+|pps_tick_ms|最新捕获ISR读取HAL tick，毫秒；这是ISR时刻，不是硬件边沿锁存值|
+|pps_capture_us|最新TIM2 CCR1锁存CNT，uint32微秒，约71.58分钟回绕；不是Unix/UTC|
+|timer_now_us|同一快照的TIM2 CNT微秒，可与pps_capture_us作uint32模差|
+|timer_hz|固定1000000；timer_ready=1时有效|
+|pps_irq_delay_us|ISR读取CNT减CCR1的模差，微秒；不包含读取后开销，不是最坏延迟证明|
+|pps_age_ms|快照HAL tick减pps_tick_ms；未见事件为UINT32_MAX，不含IRQ延迟，需同时检查硬件CNT年龄|
+|period_ms/period_us|相邻已服务捕获的HAL tick差/CCR1差；首事件为0|
+|period_valid|当前新鲜、timer_ready、相邻ms在900..1100且us在900000..1100000、无本次overcapture、前后IRQ延迟均不超过1500us|
+|pps_seen|初始化后是否曾见捕获，与count回绕及新鲜度分开|
+|pps_fresh|最新ISR年龄及硬件CNT年龄均不超过1500ms且timer_ready；超时锁存为0直到新捕获，计时回绕不能复活旧事件|
+|overcapture|观察到CC1OF的服务次数，不能计数全部丢失边沿|
+|period_reject|首次之后未通过周期判定的次数|
+|timer_ready|捕获初始化/启动成功，不表示线缆信号存在|
+|init_count|模块RAM初始化次数；MCU重启重新从1开始，不是全局唯一boot ID|
+|capture_mode/source/utc_valid|固定tim2_ch1/gps_pps/0|
+
+启动/模块重初始化清除旧事件和周期。首个事件可以fresh但period_valid=0，
+后续一个正常间隔才建立period_valid。消失后首个事件恢复fresh，跨缺口周期拒绝；
+下一正常间隔可恢复周期有效。H743_ALIVE、ts/count倒退及连接重建应撤销主机旧关联；
+模计时正常回绕不等于重启，init_count不能独自辨识断电。没有采样的无限长时域
+无法唯一辨识回绕与多次重启，主机不得在断线后沿用旧映射。
+
+中断固定读取状态/CCR1/CNT/HAL tick并更新标量，无循环、格式化、I/O、堆、Flash写；
+新TIM2 IRQ优先级6，原有IRQ优先级不改。主循环仅在固定标量快照期间屏蔽中断，
+恢复后格式化，1Hz调度迟到跳周期、不追赶。IRQ与屏蔽窗口的真实WCET、超负载输入
+及目标板电气捕获仍需实测。旧zed_f9p_pps_capture是无硬件调用的历史统计API；
+新接线以TIME_DIAG为准。
+
+## 2026-10-23 航向与轮速20Hz诊断快照
+
+LOCALIZATION仍23字段/20Hz，融合及轮速选择算法仍100Hz。HEADING_FUSION每次
+LOCALIZATION生成尝试产生一次，即20Hz；二者共用同一FusionPose，HEAD的ts严格等于
+该次LOC的p.timestamp_ms。HEAD新增ts/seq，其他旧字段/方向/有效性含义保持。
+WHEEL为20Hz，主循环50ms周期内15ms相位，和LOC/HEAD的0ms相位错开。
+HEAD与WHEEL的seq均为uint32，初始0、按生成尝试递增（格式化失败或队列丢弃也消耗），
+自然模回绕；MCU重启归0。WHEEL模块重新Init也归0；不能靠单字段判断全局唯一开机。
+
+WHEEL新增五字段：ts为报告时HAL snapshot tick，seq为生成序号；selected_valid表示
+既有轮速选择状态有效；有效时selected_ts=data.timestamp_ms，selected_age=(ts-selected_ts)
+作uint32模差。selected_ts可能是物理轮速状态快照或CAN接收状态时标，不能冒称原始
+轮脉冲/硬件采样时刻。无有效选中源时selected_ts/selected_age为UINT32_MAX且selected_valid=0；
+若selected_valid=1，恰为UINT32_MAX的真实时标仍是合法回绕值。所有旧轮速/打滑门控保持。
+两帧均不因升频创造新GNSS观测，原dual_age、有效位与GNSS真实更新频率保持。
+
+沿用4×1280B队列、2048B突发信用、512B定位信用/槽位预留、150ms队列过期和200ms
+在途超时，不扩大缓存、不改IRQ/主机调度。HOST必须逐原始诊断帧录制ts/seq，不能把
+25Hz重复发布缓存当成MCU真实20Hz新事件。NAV_DIAG仍独立1Hz，其质量变化报告延迟
+是另一个改进项，不能把HEAD/WHEEL升频视为已经解决。
+
+HEADING/WHEEL格式化在主循环中运行，单次工作量有界；DWT loop_us_max覆盖诊断及
+ISR抢占，fusion_us_max只覆盖融合调用，当前无每种formatter的独立WCET证据。1M历史
+20秒链路测试不是本版本在线验收；联合相机/雷达/磁盘负载下需复核100Hz跳周期、
+20Hz最大间隔、诊断seq、IRQ负载及实际串口收帧。格式化与HAL单次不可被软件预算
+检查中断，不得用平均字节率或离线串口模型代替目标板时序验收。

@@ -6,7 +6,9 @@
 uint32_t host_irq_mask;
 volatile uint32_t g_boot_fault_code, g_boot_hal_status, g_boot_dma_error;
 static uint32_t tick;
+static uint64_t clock_us;
 uint32_t HAL_GetTick(void) { return tick; }
+static uint64_t event_clock(void){return clock_us;}
 
 static void period(uint32_t left_width, uint32_t right_width)
 {
@@ -64,6 +66,33 @@ static void test_one_revolution_distance(void)
 
 int main(void)
 {
+  /* Production ADC intervals retain 64-bit sample indices across 32-bit wrap.
+   * A decaying estimate ends at the last acquired sample, never the next one. */
+  reset();PhysicalWheelSpeed_SetClock(event_clock);
+  uint64_t origin=UINT64_C(9000000),seed=UINT32_MAX-199U;
+  PhysicalWheelSpeed_HostTimeline(origin,seed);
+  for(unsigned i=0;i<5;++i){clock_us=origin+(seed+(i+1U)*100U)*10U;period(10,20);}
+  PhysicalWheelSpeed timed=read_latest();
+  assert(timed.physical_valid && timed.timing.event_time_valid);
+  assert(timed.timing.source_sequence==seed+500U && timed.timing.source_sequence>UINT32_MAX);
+  assert(timed.timing.interval_start_tick_us<timed.timing.interval_end_tick_us);
+  assert(timed.timing.interval_end_tick_us<=clock_us);
+  for(unsigned i=0;i<2;++i){clock_us+=1000;period(0,0);}
+  timed=read_latest();
+  assert(timed.timing.interval_end_tick_us==clock_us);
+  assert(timed.timing.receive_tick_us==clock_us && !timed.timing.physical_event_verified);
+  tick+=PHYSICAL_WHEEL_DMA_TIMEOUT_MS+1U;
+  for(unsigned i=0;i<3;++i){clock_us+=1000;period(10,20);}
+  PhysicalWheelSpeed recovered=read_latest();
+  assert(recovered.physical_valid && !recovered.timing.event_time_valid);
+  assert(recovered.timing.source_epoch!=timed.timing.source_epoch);
+  reset();PhysicalWheelSpeed_HostTimeline(UINT64_C(100000000),0);
+  clock_us=1000;
+  for(unsigned i=0;i<5;++i)period(10,20);
+  timed=read_latest();
+  assert(timed.physical_valid && !timed.timing.event_time_valid);
+  assert(!timed.timing.interval_start_tick_us && !timed.timing.interval_end_tick_us);
+  PhysicalWheelSpeed_SetClock(NULL);
   test_one_revolution_distance();
   reset();
   assert(!read_latest().physical_valid);

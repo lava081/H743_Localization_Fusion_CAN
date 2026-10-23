@@ -15,6 +15,36 @@
 #define DEG_TO_RAD (PI_F / 180.0F)
 static fusion_frame_t out;
 static FusionPose_t pose;
+static fusion_history_t timing_history;
+static fusion_evaluation_clock_fn_t evaluation_clock;
+static fusion_gnss_measurement_fn_t gnss_measurement_clock;
+static double timing_motion_east,timing_motion_north,timing_gyro_deg;
+static uint64_t pose_sequence;
+static uint32_t origin_epoch;
+static fusion_input_time_t last_gnss_input;
+void fusion_pipeline_set_time_interfaces(fusion_evaluation_clock_fn_t eval,fusion_gnss_measurement_fn_t gnss)
+{evaluation_clock=eval;gnss_measurement_clock=gnss;}
+void fusion_pipeline_invalidate_timing(void)
+{
+  fusion_history_init(&timing_history);
+  memset(&last_gnss_input,0,sizeof(last_gnss_input));
+  memset(&pose.timing,0,sizeof(pose.timing));
+}
+static fusion_input_time_t receive_input(uint16_t source,uint32_t epoch,uint64_t sequence,uint64_t tick,uint8_t valid)
+{return (fusion_input_time_t){.source_id=source,.source_epoch=epoch,.source_sequence=sequence,
+  .event_tick_us=tick,.receive_tick_us=tick,.event=10,.event_time_valid=valid};}
+static int delayed_delta(unsigned source,uint32_t tow,uint64_t *tick,double *east,double *north,double *gyro)
+{
+  if(!gnss_measurement_clock || !pose.timing.evaluation_time_valid)return 0;
+  int known=gnss_measurement_clock(source,tow,pose.timing.evaluation_tick_us,tick);
+  if(!known)return 0;
+  if(known<0)return -1;
+  if(*tick>pose.timing.evaluation_tick_us)return -1;
+  if(*tick==pose.timing.evaluation_tick_us){*east=*north=*gyro=0;return 1;}
+  if(!fusion_history_delta(&timing_history,*tick,east,north,gyro))return -1;
+  return 1;
+}
+
 static WheelSpeedData wheel;
 static fusion_nav_diag_t nav;
 static uint32_t last_step_ms, last_aiding_ms, last_correction_ms, previous_imu_ms;
@@ -223,6 +253,13 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
   uint8_t imu_continuous = (uint8_t)(imu_ok && previous_imu_ok && time_ok);
   float imu_deg = imu_ok ? wrap_deg(out.imu.euler_rad[2] * RAD_TO_DEG) : 0.0F;
   float target = wrap_deg((float)dual->last_valid_vehicle_heading_1e5deg * 1.0e-5F);
+  float raw_target=target;
+  if(dual_ok && aligned && imu_continuous) {
+    uint64_t tick;double de,dn,dg;
+    int timed=delayed_delta(1,dual->last_valid_itow_ms,&tick,&de,&dn,&dg);
+    if(timed<0)dual_ok=new_dual=0;
+    else if(timed>0)target=wrap_deg(target+(float)dg);
+  }
 
   /* Train from raw gyro increments and distinct receiver epochs, never from
    * the already corrected compass or wheel-derived displacement. Processing
@@ -237,7 +274,7 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
           dual->last_valid_baseline_mm<=ZED_F9P_VEHICLE_BASELINE_MAX_MM));
 
   heading_imu_deg = imu_deg;
-  heading_dual_deg = target;
+  heading_dual_deg = raw_target;
   heading_dual_valid = dual_ok;
   nav.dual_heading_accuracy_deg=dual->relpos_last_valid_count ?
       (float)dual->rel_acc_heading_1e5deg*1e-5F : NAN;
@@ -506,8 +543,33 @@ static uint8_t confirm_reference_upgrade(const gnss_sample_t *g, uint8_t source,
 
 static uint8_t update_gnss(uint32_t now, uint8_t raw_a_ok, uint8_t raw_b_ok, uint8_t motion_ok)
 {
-  const gnss_sample_t *samples[2]={&out.gnss_a,&out.gnss_b};
+  gnss_sample_t transported[2]={out.gnss_a,out.gnss_b};
+  uint64_t measurement_ticks[2]={0,0};uint8_t measurement_valid[2]={0,0};
   uint8_t raw_ok[2]={raw_a_ok,raw_b_ok};
+  /* A missing history interval stays missing during initialization/recovery.
+   * Do not fall back to arrival-time coordinates when a known device epoch
+   * is too old or crosses an unobserved-motion gap. Fresh bounded history can
+   * resume independently of the navigation-continuity recovery latch. */
+  {
+    for(unsigned i=0;i<2;++i)if(raw_ok[i]) {
+      double de=0,dn=0,dg=0;
+      int timed=delayed_delta(i,transported[i].itow_ms,&measurement_ticks[i],&de,&dn,&dg);
+      if(timed>0 && transported[i].receive_time_valid &&
+          measurement_ticks[i]>transported[i].receive_tick_us)timed=-1;
+      if(timed<0) {raw_ok[i]=0;nav.rejected_gnss++;continue;}
+      if(timed>0) {
+        double latitude=nav.origin_valid?nav.origin_latitude_deg:transported[i].latitude_deg;
+        double longitude=nav.origin_valid?nav.origin_longitude_deg:transported[i].longitude_deg;
+        double e,n;Fusion_Dr_Wgs84ToEnu(latitude,longitude,
+          transported[i].latitude_deg,transported[i].longitude_deg,&e,&n);
+        Fusion_Dr_EnuToWgs84(latitude,longitude,e+de,n+dn,
+          &transported[i].latitude_deg,&transported[i].longitude_deg);
+        measurement_valid[i]=1;
+      }
+    }
+  }
+  raw_a_ok=raw_ok[0];raw_b_ok=raw_ok[1];
+  const gnss_sample_t *samples[2]={&transported[0],&transported[1]};
   uint8_t selected=(uint8_t)(have_anchor && raw_ok[accepted_id] ? accepted_id : raw_a_ok ? 0U : 1U);
   /* Confirmed quality wins over arrival order. Equal quality stays on the
    * accepted/recovery receiver; a weaker secondary cannot inspect its epoch
@@ -628,6 +690,12 @@ static uint8_t update_gnss(uint32_t now, uint8_t raw_a_ok, uint8_t raw_b_ok, uin
        * aiding age is independent, and obeys the same quality-rate policy. */
       anchor.horizontal_accuracy_m=g->horizontal_accuracy_m;anchor.rtk_status=g->rtk_status;
     }
+    last_gnss_input=receive_input(selected?11:10,g->source_epoch,g->source_sequence,
+      g->receive_tick_us,g->receive_time_valid);
+    if(measurement_valid[selected]) {
+      last_gnss_input.event=9;last_gnss_input.event_tick_us=measurement_ticks[selected];
+      last_gnss_input.event_time_valid=1;
+    }
     last_aiding_ms=g->timestamp_ms;last_correction_ms=now;nav.position_corrections++;
     memset(aid_pending,0,sizeof(aid_pending));
     accepted_id=selected;have_anchor=1U;
@@ -661,6 +729,9 @@ static uint8_t update_gnss(uint32_t now, uint8_t raw_a_ok, uint8_t raw_b_ok, uin
 
 void fusion_pipeline_init(void)
 {
+  fusion_history_init(&timing_history);evaluation_clock=0;gnss_measurement_clock=0;
+  timing_motion_east=timing_motion_north=timing_gyro_deg=0;pose_sequence=0;origin_epoch++;
+  memset(&last_gnss_input,0,sizeof(last_gnss_input));
   memset(&out, 0, sizeof(out));
   memset(&pose, 0, sizeof(pose));
   memset(&wheel, 0, sizeof(wheel));
@@ -700,6 +771,9 @@ void fusion_pipeline_init(void)
 
 void fusion_pipeline_step_100hz(uint32_t now)
 {
+  pose.timing=(fusion_timing_snapshot_t){0};
+  if(evaluation_clock)evaluation_clock(&pose.timing);
+  pose.timing.pose_sequence=++pose_sequence;
   uint32_t elapsed_ms = now - last_step_ms;
   uint32_t debug_mask;
   uint8_t time_ok = (uint8_t)(have_step && elapsed_ms <= FUSION_INTEGRATION_MAX_GAP_MS);
@@ -731,9 +805,11 @@ void fusion_pipeline_step_100hz(uint32_t now)
     fusion_gyro_calibration_init(&gyro_calibration);
   raw_gyro_motion_deg=wrap_deg(raw_gyro_motion_deg+
       ((imu_ok && previous_imu_ok && time_ok) ? yaw_rate*dt : 0.0F));
+  float raw_timing_step=(imu_ok && previous_imu_ok && time_ok)?yaw_rate*dt:0.0F;
   yaw_rate=fusion_gyro_calibration_rate(&gyro_calibration,yaw_rate);
   gyro_step_deg=(imu_ok && previous_imu_ok && time_ok) ? yaw_rate*dt : 0.0F;
   gyro_motion_deg=wrap_deg(gyro_motion_deg+gyro_step_deg);
+  timing_gyro_deg+=raw_timing_step;
   if (imu_ok && previous_imu_ok && out.imu.euler_timestamp_ms!=previous_imu_ms) {
     uint32_t sample_dt=out.imu.euler_timestamp_ms-previous_imu_ms;
     float delta=shortest_deg(out.imu.euler_rad[2]*RAD_TO_DEG-previous_imu_deg);
@@ -772,6 +848,9 @@ void fusion_pipeline_step_100hz(uint32_t now)
     pose.pitch = out.imu.euler_rad[1];
   }
   update_motion_state(now, imu_ok, wheel_nav_ok);
+  if(pose.timing.evaluation_time_valid)fusion_history_push(&timing_history,
+    pose.timing.evaluation_tick_us,timing_motion_east,timing_motion_north,timing_gyro_deg,
+    origin_epoch,(uint8_t)(time_ok && previous_nav_ok && wheel_nav_ok && imu_ok));
   update_heading(now, imu_ok, time_ok, debug_mask);
   motion_ok = (uint8_t)(wheel_nav_ok && imu_ok && aligned && pose.heading_valid);
   if (motion_ok && !nav.static_yaw_hold) Fusion_Dr_Project(wheel.vehicle_speed_mps, pose.yaw, &ve, &vn);
@@ -779,6 +858,8 @@ void fusion_pipeline_step_100hz(uint32_t now)
     if (time_ok && previous_nav_ok && motion_ok) {
       Fusion_Dr_Integrate(&pose.local_east_m, &pose.local_north_m,
           0.5F * (previous_east_speed + ve), 0.5F * (previous_north_speed + vn), dt);
+      timing_motion_east+=0.5*(previous_east_speed+ve)*dt;
+      timing_motion_north+=0.5*(previous_north_speed+vn)*dt;
       pose.estimate_flags |= FUSION_ESTIMATE_LOCAL;
       nav.dr_distance_m += 0.5F * (fabsf(previous_speed) + fabsf(wheel.vehicle_speed_mps)) * dt;
       if (integrity_reference_valid)
@@ -793,6 +874,9 @@ void fusion_pipeline_step_100hz(uint32_t now)
     pose.wheel_distance_m = Fusion_WheelDistance_Step(pose.wheel_distance_m,
         0.5F * (fabsf(previous_speed) + fabsf(wheel.vehicle_speed_mps)), dt);
   }
+  if(pose.timing.evaluation_time_valid)fusion_history_push(&timing_history,
+    pose.timing.evaluation_tick_us,timing_motion_east,timing_motion_north,timing_gyro_deg,
+    origin_epoch,(uint8_t)(time_ok && previous_nav_ok && motion_ok));
   good_gnss = update_gnss(now, gnss_ok(&out.gnss_a, now), gnss_ok(&out.gnss_b, now),motion_ok);
   nav.dr_age_ms = have_anchor ? now - anchor.timestamp_ms : 0U;
   nav.aiding_age_ms = have_anchor ? now-last_aiding_ms : 0U;
@@ -855,6 +939,20 @@ void fusion_pipeline_step_100hz(uint32_t now)
   previous_nav_ok = motion_ok;
   last_step_ms = now;
   have_step = 1U;
+  pose.timing.origin_epoch=origin_epoch;pose.timing.origin_valid=nav.origin_valid;
+  pose.timing.origin_lat=nav.origin_latitude_deg;pose.timing.origin_lon=nav.origin_longitude_deg;
+  pose.timing.continuous=nav.continuous;pose.timing.heading_reliable=nav.heading_reference_valid;
+  if(imu_ok) {
+    pose.timing.imu_raw=receive_input(20,out.imu.source_epoch,out.imu.raw_sequence,
+      out.imu.raw_receive_tick_us,out.imu.raw_receive_time_valid);
+    pose.timing.imu_euler=receive_input(21,out.imu.source_epoch,out.imu.euler_sequence,
+      out.imu.euler_receive_tick_us,out.imu.euler_receive_time_valid);
+  }
+  if(wheel_ok)pose.timing.wheel=wheel.timing;
+  pose.timing.gnss_aid=last_gnss_input;
+  /* Current IMU wire lacks a sample clock/latency bound. Counter/TAI lock
+   * cannot promote validated-packet timing into qualified sensor sampling. */
+  pose.timing.input_time_qualified=0;pose.timing.input_uncertainty_known=0;
   Fusion_Output_Update(&pose);
 }
 

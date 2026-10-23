@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as directory:
         # A different valid build-time tire must not fail the fixed CAN
         # conversion reference self-check or disable CAN initialization.
         source.write_text('#include "chassis_can.h"\nint main(void){return !chassis_can_speed_self_check();}\n')
-        includes = ['tests/stubs', 'Core/Inc', 'App/config', 'App/protocol', 'App/drivers/chassis_can']
+        includes = ['tests/stubs', 'Core/Inc', 'App/config', 'App/protocol', 'App/fusion', 'App/drivers/chassis_can']
         subprocess.run(['cc', '-include', str(header), '-ffunction-sections', '-fdata-sections'] +
                        ['-I'+str(root/n) for n in includes] + [str(source), str(root/'App/drivers/chassis_can/chassis_can.c'),
                         '-Wl,--gc-sections', '-lm', '-o', str(executable)], check=True)

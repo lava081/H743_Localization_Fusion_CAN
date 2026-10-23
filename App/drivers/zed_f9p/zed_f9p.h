@@ -43,10 +43,15 @@ typedef struct {
   uint8_t rtk_state, fix_type, num_sv, gnss_fix_ok, diff_soln, carr_soln;
   uint8_t rel_carr_soln, last_valid_carr;
   /* SWD diagnostic; no change to the 23-field business/wire contract. */
-  uint32_t epoch_resyncs;
+  uint32_t epoch_resyncs,last_valid_itow_ms;
 } zed_f9p_stats_t;
 
+typedef void (*zed_f9p_ubx_observer_t)(f9p_id_t,uint8_t,uint8_t,const uint8_t *,uint16_t,uint64_t,uint8_t,uint32_t);
 void zed_f9p_init(void);
+void zed_f9p_set_clock(sensor_clock_fn_t clock);
+/* Called after a complete checksum-valid UBX frame. 0xff/0xff with length0
+ * explicitly signals a source stream discontinuity. No UART ownership change. */
+void zed_f9p_set_observer(zed_f9p_ubx_observer_t observer);
 void zed_f9p_poll(uint32_t now_ms);
 void zed_f9p_rx_byte(f9p_id_t id, uint8_t byte, uint32_t now_ms);
 /* UART discontinuities invalidate current data; historical diagnostics remain. */
