@@ -4,7 +4,7 @@
 
 GPS 解码、轮速选择、航向融合、ENU 预测、失锁 DR、异常恢复和质量判断均在 H743 内完成。主机接收 20Hz 业务帧及低频诊断，不重复进行融合积分。
 
-当前未部署候选使用标准 Google Protobuf v3 payload（统一 COBS/CRC32C/session envelope），替代全部 USART1 文本与启动日志；
+2026-10-24已写入并完成全片读回的固件使用标准 Google Protobuf v3 payload（统一 COBS/CRC32C/session envelope），替代全部 USART1 文本与启动日志；
 20Hz 三类业务、1Hz 诊断和1M线速保持。规范与边界见 [协议](docs/PROTOCOL.md)。
 PA15 PPS使用同源GNSS/TP5证据、实际probe发送账本和一次coarse UTC seed消除整秒歧义，之后连续硬PPS计秒；
 无合格seed或证据失效时明确撤销TAI/UTC资格。总物理误差界仍未知，源码/离线通过不等同在线同步验收。
@@ -106,8 +106,9 @@ python3 tests/test_host_contract.py --replay build/validation/host/test_navigati
 当前 H743 的 `0x08000000..0x081fffff` 共 2 MiB 用户 Flash 只存放一个从
 `0x08000000` 启动的完整应用，没有独立 bootloader、EEPROM 仿真、参数或标定分区。
 轮径和初始安装参数编译在 BIN 内，运行校准保存在 RAM。2026-10-24已审计镜像中，旧镜像最后一个非
-`FF` 字节为偏移 110035，新 BIN 为 170760 字节，其后及整个 bank2 均为 `FF`；
-后续以所选 BIN 的实际长度和全片核验结果为准。
+`FF` 字节为偏移 110035；早期候选 BIN 为 170760 字节，实际此次发布的 BIN 为
+171392 字节。此次完整 2 MiB 读回已逐字核对为所选 BIN 加剩余空间 `FF`；
+后续发布仍以各自所选 BIN 的实际长度和全片核验结果为准。
 按用户确认，后续默认采用**整片擦除 → 写入指定 BIN → 全片核验 BIN + FF**，
 不再保留无用途的旧尾部数据；若以后增加持久化分区，须先调整该约定。
 
@@ -132,15 +133,15 @@ python3 tests/test_host_contract.py --replay build/validation/host/test_navigati
 明确标记状态未知并交现场处置，不宣称已受控。信号中止只在完整 SWD 传输
 边界处理，进入擦写后延后至镜像或回滚已验证，避免打断有待收应答的 CMSIS-DAP 命令。
 
-本机简化入口（离线候选，尚未做实板整片擦除验收；不要为更换流程重烧已正确的镜像）：
+本机简化入口（2026-10-24已完成一次实板整片发布和完整读回；不要为更换流程重烧已正确的镜像）：
 
 ```sh
-python3 /home/nvidia/Intelligent-Autonomous-Vehicle/tools/h743/h743_flash_application.py \
+python3 /home/nvidia/Intelligent-Autonomous-Vehicle/H743_Localization_Fusion_CAN_Final/tools/h743/h743_flash_application.py \
   --contract /home/nvidia/Intelligent-Autonomous-Vehicle/.runtime/contracts/reviewed-whole-flash-contract.json \
   --contract-sha256 <合同SHA256> --output /home/nvidia/Intelligent-Autonomous-Vehicle/.runtime/evidence/new-publication --execute
 ```
 
-省略 `--execute` 仅校验离线合同，不接触设备。合同模板为统一仓库 `tools/h743/whole-application-contract.TEMPLATE.json`；须绑定选定 BIN、配套主机 ABI、实际身份、
+省略 `--execute` 仅校验离线合同，不接触设备。合同模板为本工程 `tools/h743/whole-application-contract.TEMPLATE.json`；须绑定选定 BIN、配套主机 ABI、实际身份、
 EraseChip 审核及当前现场门控，模板本身不能直接烧录。入口复用同目录固定 SHA 的
 `h743_flash_publisher_sector.py` 中已审身份/只读/复位 backend，**不调用其扇区擦除或补丁路径**。
 
@@ -151,7 +152,20 @@ bit18 并读回，防 IWDG 在长读回期间复位；确认应用重新 `RUNNIN
 PR=4、RLR=2000、SR=0，不能把暂停冻结当作停用运行看门狗。
 本机旧 `EraseSector` 算法还存在 `BLS` 包含终点而多擦下一扇区的问题，真实 Thumb/MMIO
 仿真已证实；上述整片入口不调用该函数，也无需扇区补丁。此前一次长读回失败已通过
-新读回证明完整旧备份恢复；这些问题与当前整片入口尚未实板验收须分别记录。
+新读回证明完整旧备份恢复；这些历史问题与此次整片发布结果分别记录。
+
+2026-10-24此次发布记录见本机忽略产物
+[result.json](../.runtime/evidence/firmware-deployment/20261024-rng-attempt2/publication/result.json)，
+SHA256 `96707cdf417b59a4d94d6d5578b8e458f3f2152e15002a3056b19a427bf51c76`。
+记录显示一次 EraseChip API 调用完成两 bank 擦除、指定 BIN 写入及复位后完整 2 MiB
+逐字核验；API 调用计数不等于独立硬件捕获。BIN SHA256 为
+`e59a21520e03f1dc33d7e382086ec9b62d70a91cbc0f1ea3061ce147e748a90e`，
+完整 Flash SHA256 为
+`617ba276f76e66a4e4a545e734e9bd8ffc52c148b8483a356953e9b84a50b143`。
+运行看门狗读回为 PR=4、RLR=2000、SR=0，调试看门狗冻结值恢复为0。
+此发布记录的 `flash_verified=true`、`pair_complete=false`、`runtime_build_verified=false`；
+预期构建为 `ins-pb-v3-rng-20261024`。运行构建与原生主机配对、PPS/其他传感器资格
+及代表性负载验收仍在进行，不能由本次镜像核验推定通过。
 
 在线 GNSS 数据、配置与差分全部经 H743 中继，退役 Jetson 直连 GNSS USB 路径。
 同一 H743 串口只允许原生接收器一个读取者；被动诊断优先使用 ROS/原生统计，不另开

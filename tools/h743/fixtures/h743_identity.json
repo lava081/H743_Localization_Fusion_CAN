@@ -1,0 +1,18 @@
+{
+  "probe_uid": "offline-fixture-probe",
+  "mcu_uid": "111111111111111111111111",
+  "device_id": "0x20036450",
+  "flash_size_kib": 2048,
+  "rdp": "0xaa",
+  "swap_bank": false,
+  "registers": {
+    "0x52002018": "0x1",
+    "0x5200201c": "0xbc6aaf0",
+    "0x52002028": "0xff",
+    "0x52002030": "0xff",
+    "0x52002038": "0xff",
+    "0x52002128": "0xff",
+    "0x52002130": "0xff",
+    "0x52002138": "0xff"
+  }
+}

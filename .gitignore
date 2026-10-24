@@ -254,3 +254,7 @@ __pycache__/
 /log/
 /log-*/
 /log_*/
+
+# Local H743 deployment reviews and upstream compiled algorithm fixtures.
+/tools/h743/audits/*.json
+/tools/h743/fixtures/h743_flash_algorithm.json
