@@ -26,6 +26,17 @@
 #endif
 
 typedef enum { F9P_A = 0, F9P_B = 1 } f9p_id_t;
+/* Public diagnostic bit assignments match h743.proto dual_gnss_reject_bits.
+ * They explain admission; no bit or raw receiver flag authorizes fusion. */
+enum {
+ ZED_RELPOS_REJECT_VERSION=1U<<0, ZED_RELPOS_REJECT_HP=1U<<1,
+ ZED_RELPOS_REJECT_BASELINE=1U<<2, ZED_RELPOS_REJECT_ACCURACY=1U<<3,
+ ZED_RELPOS_REJECT_FLAGS=1U<<4, ZED_RELPOS_REJECT_REFERENCE=1U<<5,
+ ZED_RELPOS_REJECT_CARRIER=1U<<6, ZED_RELPOS_REJECT_FIX_EPOCH=1U<<7,
+ ZED_RELPOS_REJECT_TIMING=1U<<8, ZED_RELPOS_REJECT_ORDER=1U<<9,
+ ZED_RELPOS_REJECT_STREAM=1U<<10, ZED_RELPOS_REJECT_FUSION_ACCURACY=1U<<11,
+ ZED_RELPOS_REJECT_STALE=1U<<12
+};
 typedef struct {
   uint32_t rx_bytes, valid_ubx_frames, nav_pvt_frames, nav_status_frames;
   uint32_t nav_sat_frames, nav_relposned_frames, relpos_last_valid_count;
@@ -44,6 +55,13 @@ typedef struct {
   uint8_t rel_carr_soln, last_valid_carr;
   /* SWD diagnostic; no change to the 23-field business/wire contract. */
   uint32_t epoch_resyncs,last_valid_itow_ms;
+  /* Latest checksum-valid64-byte RELPOS, including software-rejected epochs.
+   * Raw negative/invalid length is represented as0 plus an explicit reason.
+   * Historical last_valid_* values and existing admission rules stay separate. */
+  uint32_t raw_relpos_count,raw_relpos_flags,raw_relpos_baseline_mm;
+  int32_t raw_relpos_heading_1e5deg;
+  uint32_t raw_relpos_accuracy_1e5deg,raw_relpos_itow_ms,raw_relpos_received_ms;
+  uint32_t raw_relpos_reject_reason;
 } zed_f9p_stats_t;
 
 typedef void (*zed_f9p_ubx_observer_t)(f9p_id_t,uint8_t,uint8_t,const uint8_t *,uint16_t,uint64_t,uint8_t,uint32_t);

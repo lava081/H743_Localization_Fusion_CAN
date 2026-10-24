@@ -8,8 +8,8 @@
 typedef struct { uint16_t size; uint8_t bytes[64]; } wire_blob64_t;
 typedef struct { uint16_t size; uint8_t bytes[128]; } wire_blob128_t;
 #include "wire_pb_codec.h"
-#define WIRE_SCHEMA_SHA256 "a3f3a53cd7da417be8307085bff2e75ec9086c27673d884bde731c2c86df2d44"
-#define WIRE_PROTO_SHA256 "67e70e5507f43278252f226af867b3828c93befaecc5b6893de3c9b2b11917f1"
+#define WIRE_SCHEMA_SHA256 "ebb98f5206cd69e2b9a65d5a213ad5c5bb330e3dfd4e82d5f139e4a97293fd80"
+#define WIRE_PROTO_SHA256 "215fcb42c0aa2728a084c76bfe6f17c0daffe5560ca28a584562181c9876c651"
 _Static_assert(sizeof(float)==4 && sizeof(double)==8, "IEEE float width");
 static inline int wire_schema_ascii_valid(const uint8_t *p,size_t n) {
  size_t i=0;
@@ -97,6 +97,12 @@ static inline double wire_schema_get_f64(const uint8_t *p) { uint64_t u=wire_v3_
 #define WIRE_ENUM_GNSS_ROLE_UNKNOWN 0U
 #define WIRE_ENUM_GNSS_ROLE_MOVING_BASE 1U
 #define WIRE_ENUM_GNSS_ROLE_ROVER 2U
+#define WIRE_ENUM_GNSS_AUDIT_STATUS_UNKNOWN 0U
+#define WIRE_ENUM_GNSS_AUDIT_STATUS_WAITING 1U
+#define WIRE_ENUM_GNSS_AUDIT_STATUS_READBACK 2U
+#define WIRE_ENUM_GNSS_AUDIT_STATUS_TIMEOUT 3U
+#define WIRE_ENUM_GNSS_AUDIT_STATUS_MALFORMED 4U
+#define WIRE_ENUM_GNSS_AUDIT_STATUS_TX_ERROR 5U
 #define WIRE_KIND_HELLO 1U
 #define WIRE_PAYLOAD_HELLO_BYTES 105U
 #define WIRE_CANONICAL_HELLO_BYTES 91U
@@ -897,8 +903,8 @@ static inline int wire_schema_decode_rtk_diag(const uint8_t *in,size_t n,wire_pa
  return wire_canonical_decode_rtk_diag(canonical,result,p);
 }
 #define WIRE_KIND_DUAL_GNSS 9U
-#define WIRE_PAYLOAD_DUAL_GNSS_BYTES 50U
-#define WIRE_CANONICAL_DUAL_GNSS_BYTES 30U
+#define WIRE_PAYLOAD_DUAL_GNSS_BYTES 103U
+#define WIRE_CANONICAL_DUAL_GNSS_BYTES 62U
 typedef struct {
  uint32_t count;
  uint32_t valid_count;
@@ -912,6 +918,14 @@ typedef struct {
  uint8_t last_valid_carr;
  uint32_t age_ms;
  uint8_t fresh;
+ uint32_t raw_count;
+ uint32_t raw_flags;
+ uint32_t raw_baseline_mm;
+ int32_t raw_rel_heading_1e5deg;
+ uint32_t raw_acc_heading_1e5deg;
+ uint32_t raw_itow_ms;
+ uint32_t raw_age_ms;
+ uint32_t reject_reason;
 } wire_payload_dual_gnss_t;
 static inline int wire_schema_valid_dual_gnss(const wire_payload_dual_gnss_t *p) {
  if(!p)return 0;
@@ -922,7 +936,7 @@ static inline int wire_schema_valid_dual_gnss(const wire_payload_dual_gnss_t *p)
  return 1;
 }
 static inline size_t wire_canonical_encode_dual_gnss(uint8_t *out,size_t cap,const wire_payload_dual_gnss_t *p) {
- if(!out || cap<30U || !wire_schema_valid_dual_gnss(p))return 0;
+ if(!out || cap<62U || !wire_schema_valid_dual_gnss(p))return 0;
  wire_v3_write_u32(out+0,(uint32_t)p->count);
  wire_v3_write_u32(out+4,(uint32_t)p->valid_count);
  out[8]=p->current_rel_valid;
@@ -935,10 +949,18 @@ static inline size_t wire_canonical_encode_dual_gnss(uint8_t *out,size_t cap,con
  out[24]=p->last_valid_carr;
  wire_v3_write_u32(out+25,(uint32_t)p->age_ms);
  out[29]=p->fresh;
- return 30U;
+ wire_v3_write_u32(out+30,(uint32_t)p->raw_count);
+ wire_v3_write_u32(out+34,(uint32_t)p->raw_flags);
+ wire_v3_write_u32(out+38,(uint32_t)p->raw_baseline_mm);
+ wire_v3_write_u32(out+42,(uint32_t)p->raw_rel_heading_1e5deg);
+ wire_v3_write_u32(out+46,(uint32_t)p->raw_acc_heading_1e5deg);
+ wire_v3_write_u32(out+50,(uint32_t)p->raw_itow_ms);
+ wire_v3_write_u32(out+54,(uint32_t)p->raw_age_ms);
+ wire_v3_write_u32(out+58,(uint32_t)p->reject_reason);
+ return 62U;
 }
 static inline int wire_canonical_decode_dual_gnss(const uint8_t *in,size_t n,wire_payload_dual_gnss_t *p) {
- if(!p || n!=30U || !in)return 0;
+ if(!p || n!=62U || !in)return 0;
  p->count=wire_v3_read_u32(in+0);
  p->valid_count=wire_v3_read_u32(in+4);
  p->current_rel_valid=in[8];
@@ -951,17 +973,25 @@ static inline int wire_canonical_decode_dual_gnss(const uint8_t *in,size_t n,wir
  p->last_valid_carr=in[24];
  p->age_ms=wire_v3_read_u32(in+25);
  p->fresh=in[29];
+ p->raw_count=wire_v3_read_u32(in+30);
+ p->raw_flags=wire_v3_read_u32(in+34);
+ p->raw_baseline_mm=wire_v3_read_u32(in+38);
+ { uint32_t u=wire_v3_read_u32(in+42); memcpy(&p->raw_rel_heading_1e5deg,&u,4); }
+ p->raw_acc_heading_1e5deg=wire_v3_read_u32(in+46);
+ p->raw_itow_ms=wire_v3_read_u32(in+50);
+ p->raw_age_ms=wire_v3_read_u32(in+54);
+ p->reject_reason=wire_v3_read_u32(in+58);
  return wire_schema_valid_dual_gnss(p);
 }
 static inline size_t wire_schema_encode_dual_gnss(uint8_t *out,size_t cap,const wire_payload_dual_gnss_t *p) {
- uint8_t canonical[30]; size_t result=0;
+ uint8_t canonical[62]; size_t result=0;
  if(!wire_schema_valid_dual_gnss(p))return 0;
  (void)wire_canonical_encode_dual_gnss(canonical,sizeof(canonical),p);
- if(!wire_pb_encode(9,canonical,30,out,cap,&result))return 0;
+ if(!wire_pb_encode(9,canonical,62,out,cap,&result))return 0;
  return result;
 }
 static inline int wire_schema_decode_dual_gnss(const uint8_t *in,size_t n,wire_payload_dual_gnss_t *p) {
- uint8_t canonical[30]; size_t result=0;
+ uint8_t canonical[62]; size_t result=0;
  if(!wire_pb_decode(9,in,n,canonical,sizeof(canonical),&result))return 0;
  return wire_canonical_decode_dual_gnss(canonical,result,p);
 }
@@ -1514,6 +1544,75 @@ static inline int wire_schema_decode_timed_state(const uint8_t *in,size_t n,wire
  if(!wire_pb_decode(13,in,n,canonical,sizeof(canonical),&result))return 0;
  return wire_canonical_decode_timed_state(canonical,result,p);
 }
+#define WIRE_KIND_GNSS_CONFIG_AUDIT 14U
+#define WIRE_PAYLOAD_GNSS_CONFIG_AUDIT_BYTES 56U
+#define WIRE_CANONICAL_GNSS_CONFIG_AUDIT_BYTES 37U
+typedef struct {
+ uint16_t source_id;
+ uint32_t source_epoch;
+ uint8_t group;
+ uint8_t status;
+ uint32_t age_ms;
+ uint8_t valid_mask;
+ uint32_t value0;
+ uint32_t value1;
+ uint32_t value2;
+ uint32_t value3;
+ uint32_t value4;
+ uint32_t value5;
+} wire_payload_gnss_config_audit_t;
+static inline int wire_schema_valid_gnss_config_audit(const wire_payload_gnss_config_audit_t *p) {
+ if(!p)return 0;
+ if(p->source_id!=10U && p->source_id!=11U)return 0;
+ if(p->group>5U)return 0;
+ if(p->status!=0U && p->status!=1U && p->status!=2U && p->status!=3U && p->status!=4U && p->status!=5U)return 0;
+ if(p->valid_mask>63U)return 0;
+ return 1;
+}
+static inline size_t wire_canonical_encode_gnss_config_audit(uint8_t *out,size_t cap,const wire_payload_gnss_config_audit_t *p) {
+ if(!out || cap<37U || !wire_schema_valid_gnss_config_audit(p))return 0;
+ wire_v3_write_u16(out+0,(uint16_t)p->source_id);
+ wire_v3_write_u32(out+2,(uint32_t)p->source_epoch);
+ out[6]=p->group;
+ out[7]=p->status;
+ wire_v3_write_u32(out+8,(uint32_t)p->age_ms);
+ out[12]=p->valid_mask;
+ wire_v3_write_u32(out+13,(uint32_t)p->value0);
+ wire_v3_write_u32(out+17,(uint32_t)p->value1);
+ wire_v3_write_u32(out+21,(uint32_t)p->value2);
+ wire_v3_write_u32(out+25,(uint32_t)p->value3);
+ wire_v3_write_u32(out+29,(uint32_t)p->value4);
+ wire_v3_write_u32(out+33,(uint32_t)p->value5);
+ return 37U;
+}
+static inline int wire_canonical_decode_gnss_config_audit(const uint8_t *in,size_t n,wire_payload_gnss_config_audit_t *p) {
+ if(!p || n!=37U || !in)return 0;
+ p->source_id=wire_v3_read_u16(in+0);
+ p->source_epoch=wire_v3_read_u32(in+2);
+ p->group=in[6];
+ p->status=in[7];
+ p->age_ms=wire_v3_read_u32(in+8);
+ p->valid_mask=in[12];
+ p->value0=wire_v3_read_u32(in+13);
+ p->value1=wire_v3_read_u32(in+17);
+ p->value2=wire_v3_read_u32(in+21);
+ p->value3=wire_v3_read_u32(in+25);
+ p->value4=wire_v3_read_u32(in+29);
+ p->value5=wire_v3_read_u32(in+33);
+ return wire_schema_valid_gnss_config_audit(p);
+}
+static inline size_t wire_schema_encode_gnss_config_audit(uint8_t *out,size_t cap,const wire_payload_gnss_config_audit_t *p) {
+ uint8_t canonical[37]; size_t result=0;
+ if(!wire_schema_valid_gnss_config_audit(p))return 0;
+ (void)wire_canonical_encode_gnss_config_audit(canonical,sizeof(canonical),p);
+ if(!wire_pb_encode(14,canonical,37,out,cap,&result))return 0;
+ return result;
+}
+static inline int wire_schema_decode_gnss_config_audit(const uint8_t *in,size_t n,wire_payload_gnss_config_audit_t *p) {
+ uint8_t canonical[37]; size_t result=0;
+ if(!wire_pb_decode(14,in,n,canonical,sizeof(canonical),&result))return 0;
+ return wire_canonical_decode_gnss_config_audit(canonical,result,p);
+}
 #define WIRE_KIND_PROBE_REQ 240U
 #define WIRE_PAYLOAD_PROBE_REQ_BYTES 0U
 #define WIRE_CANONICAL_PROBE_REQ_BYTES 0U
@@ -1952,6 +2051,7 @@ static inline uint16_t wire_schema_payload_size(uint8_t kind) { switch(kind) {
  case WIRE_KIND_POSE: return WIRE_PAYLOAD_POSE_BYTES;
  case WIRE_KIND_CLOCK_REF: return WIRE_PAYLOAD_CLOCK_REF_BYTES;
  case WIRE_KIND_TIMED_STATE: return WIRE_PAYLOAD_TIMED_STATE_BYTES;
+ case WIRE_KIND_GNSS_CONFIG_AUDIT: return WIRE_PAYLOAD_GNSS_CONFIG_AUDIT_BYTES;
  case WIRE_KIND_PROBE_REQ: return WIRE_PAYLOAD_PROBE_REQ_BYTES;
  case WIRE_KIND_PROBE_REPLY: return WIRE_PAYLOAD_PROBE_REPLY_BYTES;
  case WIRE_KIND_COARSE_UTC_SEED: return WIRE_PAYLOAD_COARSE_UTC_SEED_BYTES;

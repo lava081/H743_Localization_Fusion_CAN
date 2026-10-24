@@ -29,7 +29,7 @@ int main(void)
   static runtime_tx_queue_t q;
   uint8_t data[512]; memset(data, 0xa5, sizeof(data));
   runtime_tx_init(&q, 0);
-  q.credit_millibytes=1024U*1000U; /* Exact room for one diagnostic and reserved pose. */
+  q.credit_millibytes=(512U+RUNTIME_LOCALIZATION_RESERVE_BYTES)*1000U; /* Exact room for one diagnostic and reserved pose. */
   assert(runtime_tx_push(&q, data, 512, 0, 0));
   assert(!runtime_tx_push(&q, data, 512, 0, 0)); /* reserve a localization */
   assert(runtime_tx_push(&q, data, 512, 0, 1));

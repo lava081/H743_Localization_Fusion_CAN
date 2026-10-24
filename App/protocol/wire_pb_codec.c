@@ -120,10 +120,11 @@ static const int64_t allowed_5[]={0,1,2,3};
 static const int64_t allowed_6[]={1000000};
 static const int64_t allowed_7[]={-1,0,1,2};
 static const int64_t allowed_8[]={0,1,2,3,4};
-static const int64_t allowed_9[]={0,64};
-static const int64_t allowed_10[]={0,1,2,3,4,5,6};
-static const int64_t allowed_11[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13};
-static const int64_t allowed_12[]={10,11};
+static const int64_t allowed_9[]={10,11};
+static const int64_t allowed_10[]={0,1,2,3,4,5};
+static const int64_t allowed_11[]={0,64};
+static const int64_t allowed_12[]={0,1,2,3,4,5,6};
+static const int64_t allowed_13[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13};
 static const wire_pb_spec spec_InputTime;
 static const wire_pb_field fields_InputTime[]={
 {NULL,NULL,0,0,0,16,0,0},
@@ -340,8 +341,16 @@ static const wire_pb_field fields_DUAL_GNSS[]={
 {NULL,NULL,0,0,0,8,0,0},
 {NULL,NULL,0,0,0,32,0,0},
 {NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,1,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
 };
-static const wire_pb_spec spec_DUAL_GNSS={fields_DUAL_GNSS,12,0};
+static const wire_pb_spec spec_DUAL_GNSS={fields_DUAL_GNSS,20,0};
 static const wire_pb_field fields_TIME_DIAG[]={
 {NULL,NULL,0,0,0,32,0,0},
 {NULL,NULL,0,0,0,32,0,0},
@@ -427,6 +436,21 @@ static const wire_pb_field fields_TIMED_STATE[]={
 {&spec_InputTime,NULL,0,0,7,0,0,0},
 };
 static const wire_pb_spec spec_TIMED_STATE={fields_TIMED_STATE,25,0};
+static const wire_pb_field fields_GNSS_CONFIG_AUDIT[]={
+{NULL,allowed_9,0,0,0,16,2,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,5,0,0,8,0,1},
+{NULL,allowed_10,0,0,0,8,6,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,63,0,0,8,0,1},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+};
+static const wire_pb_spec spec_GNSS_CONFIG_AUDIT={fields_GNSS_CONFIG_AUDIT,12,0};
 static const wire_pb_spec spec_PROBE_REQ={NULL,0,0};
 static const wire_pb_field fields_PROBE_REPLY[]={
 {NULL,NULL,0,0,5,16,0,0},
@@ -459,15 +483,15 @@ static const wire_pb_field fields_GNSS_RELAY_ACK[]={
 {NULL,NULL,0,0,5,16,0,0},
 {NULL,NULL,0,0,0,32,0,0},
 {NULL,NULL,1029,0,0,16,0,1},
-{NULL,allowed_9,0,0,0,8,2,0},
-{NULL,allowed_10,0,0,0,8,7,0},
-{NULL,allowed_11,0,0,0,8,14,0},
+{NULL,allowed_11,0,0,0,8,2,0},
+{NULL,allowed_12,0,0,0,8,7,0},
+{NULL,allowed_13,0,0,0,8,14,0},
 };
 static const wire_pb_spec spec_GNSS_RELAY_ACK={fields_GNSS_RELAY_ACK,6,0};
 static const wire_pb_field fields_GNSS_GGA[]={
 {NULL,NULL,0,0,5,16,0,0},
 {NULL,NULL,0,0,0,32,0,0},
-{NULL,allowed_12,0,0,0,16,2,0},
+{NULL,allowed_9,0,0,0,16,2,0},
 {NULL,NULL,0,0,5,5,0,0},
 {NULL,NULL,0,0,0,32,0,0},
 {NULL,NULL,0,0,0,32,0,0},
@@ -479,7 +503,7 @@ static const wire_pb_field fields_GNSS_GGA[]={
 };
 static const wire_pb_spec spec_GNSS_GGA={fields_GNSS_GGA,11,4};
 static const wire_pb_field fields_GNSS_RELAY_STATUS[]={
-{NULL,allowed_12,0,0,0,16,2,0},
+{NULL,allowed_9,0,0,0,16,2,0},
 {NULL,NULL,0,0,0,32,0,0},
 {NULL,NULL,0,0,0,32,0,0},
 {NULL,NULL,0,0,5,5,0,0},
@@ -490,7 +514,7 @@ static const wire_pb_field fields_GNSS_RELAY_STATUS[]={
 {NULL,NULL,0,0,0,32,0,0},
 {NULL,NULL,0,0,0,32,0,0},
 {NULL,allowed_3,0,0,0,8,3,0},
-{NULL,allowed_11,0,0,0,8,14,0},
+{NULL,allowed_13,0,0,0,8,14,0},
 {NULL,NULL,0,0,0,32,0,0},
 {NULL,NULL,0,0,0,32,0,0},
 };
@@ -510,10 +534,11 @@ int wire_pb_admit(uint8_t kind,const uint8_t *in,size_t n) {
  case 6:return n<=177U && wire_pb_scan(&spec_RUNTIME_DIAG,in,n,0);
  case 7:return n<=89U && wire_pb_scan(&spec_F9P_DIAG,in,n,0);
  case 8:return n<=48U && wire_pb_scan(&spec_RTK_DIAG,in,n,0);
- case 9:return n<=50U && wire_pb_scan(&spec_DUAL_GNSS,in,n,0);
+ case 9:return n<=103U && wire_pb_scan(&spec_DUAL_GNSS,in,n,0);
  case 10:return n<=101U && wire_pb_scan(&spec_TIME_DIAG,in,n,0);
  case 12:return n<=195U && wire_pb_scan(&spec_CLOCK_REF,in,n,0);
  case 13:return n<=478U && wire_pb_scan(&spec_TIMED_STATE,in,n,0);
+ case 14:return n<=56U && wire_pb_scan(&spec_GNSS_CONFIG_AUDIT,in,n,0);
  case 240:return n<=0U && wire_pb_scan(&spec_PROBE_REQ,in,n,0);
  case 241:return n<=31U && wire_pb_scan(&spec_PROBE_REPLY,in,n,0);
  case 242:return n<=33U && wire_pb_scan(&spec_COARSE_UTC_SEED,in,n,0);
@@ -1026,7 +1051,7 @@ static int decode_RTK_DIAG(const uint8_t *in,size_t n,uint8_t *out,size_t cap,si
  *written=26;return 1;
 }
 static int encode_DUAL_GNSS(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
- if(n!=30U || (!in && n) || (!out && cap))return 0;
+ if(n!=62U || (!in && n) || (!out && cap))return 0;
  h743_v3_DUAL_GNSS p=h743_v3_DUAL_GNSS_init_zero;
  (void)in;
  p.count=wire_pb_le(in+0,4);
@@ -1045,12 +1070,20 @@ static int encode_DUAL_GNSS(const uint8_t *in,size_t n,uint8_t *out,size_t cap,s
  p.age_ms=wire_pb_le(in+25,4);
  if(wire_pb_le(in+29,1)>1)return 0;
  p.fresh=wire_pb_le(in+29,1);
+ p.raw_count=wire_pb_le(in+30,4);
+ p.raw_flags=wire_pb_le(in+34,4);
+ p.raw_baseline_mm=wire_pb_le(in+38,4);
+ p.raw_rel_heading_1e5deg=wire_pb_signed(wire_pb_le(in+42,4),32);
+ p.raw_acc_heading_1e5deg=wire_pb_le(in+46,4);
+ p.raw_itow_ms=wire_pb_le(in+50,4);
+ p.raw_age_ms=wire_pb_le(in+54,4);
+ p.reject_reason=wire_pb_le(in+58,4);
  pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
  if(!pb_encode(&stream,h743_v3_DUAL_GNSS_fields,&p) || !wire_pb_admit(9,out,stream.bytes_written))return 0;
  *written=stream.bytes_written;return 1;
 }
 static int decode_DUAL_GNSS(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
- if(cap<30U || (!out && cap))return 0;
+ if(cap<62U || (!out && cap))return 0;
  h743_v3_DUAL_GNSS p=h743_v3_DUAL_GNSS_init_zero;
  pb_istream_t stream=pb_istream_from_buffer(in,n);
  if(!pb_decode(&stream,h743_v3_DUAL_GNSS_fields,&p))return 0;
@@ -1067,7 +1100,15 @@ static int decode_DUAL_GNSS(const uint8_t *in,size_t n,uint8_t *out,size_t cap,s
  wire_pb_put(out+24,(uint64_t)p.last_valid_carr,1);
  wire_pb_put(out+25,(uint64_t)p.age_ms,4);
  wire_pb_put(out+29,(uint64_t)p.fresh,1);
- *written=30;return 1;
+ wire_pb_put(out+30,(uint64_t)p.raw_count,4);
+ wire_pb_put(out+34,(uint64_t)p.raw_flags,4);
+ wire_pb_put(out+38,(uint64_t)p.raw_baseline_mm,4);
+ wire_pb_put(out+42,(uint64_t)p.raw_rel_heading_1e5deg,4);
+ wire_pb_put(out+46,(uint64_t)p.raw_acc_heading_1e5deg,4);
+ wire_pb_put(out+50,(uint64_t)p.raw_itow_ms,4);
+ wire_pb_put(out+54,(uint64_t)p.raw_age_ms,4);
+ wire_pb_put(out+58,(uint64_t)p.reject_reason,4);
+ *written=62;return 1;
 }
 static int encode_TIME_DIAG(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
  if(n!=60U || (!in && n) || (!out && cap))return 0;
@@ -1387,6 +1428,46 @@ static int decode_TIMED_STATE(const uint8_t *in,size_t n,uint8_t *out,size_t cap
  wire_pb_put(out+312,(uint64_t)p.gnss_aid.uncertainty_ns,8);
  *written=320;return 1;
 }
+static int encode_GNSS_CONFIG_AUDIT(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=37U || (!in && n) || (!out && cap))return 0;
+ h743_v3_GNSS_CONFIG_AUDIT p=h743_v3_GNSS_CONFIG_AUDIT_init_zero;
+ (void)in;
+ p.source_id=wire_pb_le(in+0,2);
+ p.source_epoch=wire_pb_le(in+2,4);
+ p.group=wire_pb_le(in+6,1);
+ p.status=(h743_v3_Wire_gnss_audit_status)wire_pb_le(in+7,1);
+ p.age_ms=wire_pb_le(in+8,4);
+ p.valid_mask=wire_pb_le(in+12,1);
+ p.value0=wire_pb_le(in+13,4);
+ p.value1=wire_pb_le(in+17,4);
+ p.value2=wire_pb_le(in+21,4);
+ p.value3=wire_pb_le(in+25,4);
+ p.value4=wire_pb_le(in+29,4);
+ p.value5=wire_pb_le(in+33,4);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_GNSS_CONFIG_AUDIT_fields,&p) || !wire_pb_admit(14,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_GNSS_CONFIG_AUDIT(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<37U || (!out && cap))return 0;
+ h743_v3_GNSS_CONFIG_AUDIT p=h743_v3_GNSS_CONFIG_AUDIT_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_GNSS_CONFIG_AUDIT_fields,&p))return 0;
+ (void)out;
+ wire_pb_put(out+0,(uint64_t)p.source_id,2);
+ wire_pb_put(out+2,(uint64_t)p.source_epoch,4);
+ wire_pb_put(out+6,(uint64_t)p.group,1);
+ wire_pb_put(out+7,(uint64_t)p.status,1);
+ wire_pb_put(out+8,(uint64_t)p.age_ms,4);
+ wire_pb_put(out+12,(uint64_t)p.valid_mask,1);
+ wire_pb_put(out+13,(uint64_t)p.value0,4);
+ wire_pb_put(out+17,(uint64_t)p.value1,4);
+ wire_pb_put(out+21,(uint64_t)p.value2,4);
+ wire_pb_put(out+25,(uint64_t)p.value3,4);
+ wire_pb_put(out+29,(uint64_t)p.value4,4);
+ wire_pb_put(out+33,(uint64_t)p.value5,4);
+ *written=37;return 1;
+}
 static int encode_PROBE_REQ(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
  if(n!=0U || (!in && n) || (!out && cap))return 0;
  h743_v3_PROBE_REQ p=h743_v3_PROBE_REQ_init_zero;
@@ -1648,6 +1729,7 @@ int wire_pb_encode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t c
  case 10:return encode_TIME_DIAG(in,n,out,cap,written);
  case 12:return encode_CLOCK_REF(in,n,out,cap,written);
  case 13:return encode_TIMED_STATE(in,n,out,cap,written);
+ case 14:return encode_GNSS_CONFIG_AUDIT(in,n,out,cap,written);
  case 240:return encode_PROBE_REQ(in,n,out,cap,written);
  case 241:return encode_PROBE_REPLY(in,n,out,cap,written);
  case 242:return encode_COARSE_UTC_SEED(in,n,out,cap,written);
@@ -1676,6 +1758,7 @@ int wire_pb_decode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t c
  case 10:return decode_TIME_DIAG(in,n,out,cap,written);
  case 12:return decode_CLOCK_REF(in,n,out,cap,written);
  case 13:return decode_TIMED_STATE(in,n,out,cap,written);
+ case 14:return decode_GNSS_CONFIG_AUDIT(in,n,out,cap,written);
  case 240:return decode_PROBE_REQ(in,n,out,cap,written);
  case 241:return decode_PROBE_REPLY(in,n,out,cap,written);
  case 242:return decode_COARSE_UTC_SEED(in,n,out,cap,written);

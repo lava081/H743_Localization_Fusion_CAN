@@ -31,10 +31,12 @@ int gnss_relay_wire_consume(gnss_relay_wire_t *w,const wire_v3_frame_t *f,uint64
       memcmp(f->header.boot_id,s->boot_id,16))return 1;
   if(kind==WIRE_KIND_GNSS_RELAY_OPEN) {
     wire_payload_gnss_relay_open_t p;
-    if(f->header.attempt_sequence || !wire_schema_decode_gnss_relay_open(f->payload,f->payload_length,&p))return 1;
-    int reason=gnss_relay_open(r,p.relay_nonce,p.expected_uid,p.target_epoch,now);
+    if(!wire_schema_decode_gnss_relay_open(f->payload,f->payload_length,&p))return 1;
+    uint32_t id=f->header.attempt_sequence;
+    int reason=id?gnss_relay_keepalive(r,p.relay_nonce,p.expected_uid,p.target_epoch,id,now):
+      gnss_relay_open(r,p.relay_nonce,p.expected_uid,p.target_epoch,now);
     gnss_relay_status_t status=gnss_relay_status(r,now);
-    ack(w,p.relay_nonce,p.target_epoch,0,reason==GNSS_RELAY_OK?0:5,(uint8_t)reason,
+    ack(w,p.relay_nonce,p.target_epoch,id,reason==GNSS_RELAY_OK?0:5,(uint8_t)reason,
       0,reason==GNSS_RELAY_OK?status.credit_bytes:0);
   } else if(kind==WIRE_KIND_GNSS_RTCM_FRAGMENT) {
     wire_payload_gnss_rtcm_fragment_t p;
@@ -49,15 +51,22 @@ int gnss_relay_wire_consume(gnss_relay_wire_t *w,const wire_v3_frame_t *f,uint64
   } else {
     wire_payload_gnss_relay_close_t p;
     if(f->header.attempt_sequence || !wire_schema_decode_gnss_relay_close(f->payload,f->payload_length,&p))return 1;
-    if(!r->open || memcmp(p.relay_nonce,r->host_nonce,16))return 1;
-    uint32_t epoch=r->status.target_epoch;gnss_relay_close(r);
+    if(!nonzero(r->host_nonce,16))return 1;
+    if(memcmp(p.relay_nonce,r->host_nonce,16)) {
+      if(nonzero(r->retired_nonce,16) && !memcmp(p.relay_nonce,r->retired_nonce,16))
+        ack(w,p.relay_nonce,r->retired_target_epoch,0,6,GNSS_RELAY_OK,0,0);
+      return 1;
+    }
+    /* The last retired nonce may retry CLOSE after a lost ACK or idle expiry.
+     * Reply in its ORIGINAL route epoch; never bump again or affect a new nonce. */
+    uint32_t epoch=r->session_target_epoch;gnss_relay_close(r);
     ack(w,p.relay_nonce,epoch,0,6,GNSS_RELAY_OK,0,0);
   }
   return 1;
 }
-static __attribute__((noinline)) void report_status(gnss_relay_wire_t *w,uint64_t now)
+static __attribute__((noinline)) int report_status(gnss_relay_wire_t *w,uint64_t now)
 {
-  gnss_correction_relay_t *r=w->relay;unsigned source=w->status_source;w->status_source^=1U;
+  gnss_correction_relay_t *r=w->relay;unsigned source=w->status_source;
   gnss_relay_status_t status=gnss_relay_status(r,now);
   const gnss_relay_receiver_t *v=&r->receiver[source];
   uint8_t fresh=v->proof_valid && now>=v->verified_us && now-v->verified_us<=GNSS_RELAY_PROOF_TTL_US;
@@ -79,15 +88,18 @@ static __attribute__((noinline)) void report_status(gnss_relay_wire_t *w,uint64_
   else if(fresh && !memcmp(v->uid,r->expected_rover_uid,5))p.role=2;
   uint8_t bytes[WIRE_PAYLOAD_GNSS_RELAY_STATUS_BYTES];
   size_t n=wire_schema_encode_gnss_relay_status(bytes,sizeof(bytes),&p);
-  if(n && w->send)(void)w->send(WIRE_KIND_GNSS_RELAY_STATUS,bytes,n,0,0,w->user);
+  if(n && w->send && w->send(WIRE_KIND_GNSS_RELAY_STATUS,bytes,n,0,0,w->user)) {
+    w->status_source^=1U;return 1;
+  }
+  return 0;
 }
-static __attribute__((noinline)) void report_gga(gnss_relay_wire_t *w,uint64_t now)
+static __attribute__((noinline)) int report_gga(gnss_relay_wire_t *w,uint64_t now)
 {
-  gnss_correction_relay_t *r=w->relay;if(!r->open)return;
+  gnss_correction_relay_t *r=w->relay;if(!r->open){w->last_gga_valid=0;return 1;}
   gnss_relay_status_t s=gnss_relay_status(r,now);
   wire_payload_gnss_gga_t p={.target_epoch=s.target_epoch,.target_source_id=(uint16_t)(10U+s.target_source),
     .source_epoch=s.source_epoch,.configuration_sequence=s.configuration_sequence};
-  if(s.target_source>1U)return;
+  if(s.target_source>1U)return 1;
   memcpy(p.relay_nonce,r->host_nonce,16);memcpy(p.target_uid,s.uid,5);
   char sentence[GNSS_RELAY_GGA_BYTES];uint32_t tow=0;uint64_t received=0;
   int n=gnss_relay_gga(r,now,sentence,sizeof(sentence),&tow,&received);
@@ -96,10 +108,32 @@ static __attribute__((noinline)) void report_gga(gnss_relay_wire_t *w,uint64_t n
     p.pvt_receive_age_ms=(uint16_t)((now-received)/1000U);
     p.gga.size=(uint16_t)n;memcpy(p.gga.bytes,sentence,(size_t)n);
   }
-  w->last_gga_valid=p.pvt_valid;
   uint8_t bytes[WIRE_PAYLOAD_GNSS_GGA_BYTES];
   size_t length=wire_schema_encode_gnss_gga(bytes,sizeof(bytes),&p);
-  if(length && w->send)(void)w->send(WIRE_KIND_GNSS_GGA,bytes,length,0,0,w->user);
+  if(length && w->send && w->send(WIRE_KIND_GNSS_GGA,bytes,length,0,0,w->user)) {
+    w->last_gga_valid=p.pvt_valid;w->gga_revocation_pending=0;return 1;
+  }
+  return 0;
+}
+static void add_saturating(uint32_t *counter,uint32_t n)
+{ *counter=UINT32_MAX-*counter<n?UINT32_MAX:*counter+n; }
+/* Keep the current period due until admission succeeds, coalescing older
+ * periods explicitly. Retry spacing bounds encode/admission work under load. */
+static void periodic(gnss_relay_wire_t *w,uint64_t now,uint32_t ms,uint8_t gga)
+{
+  uint32_t *next=gga?&w->next_gga_ms:&w->next_status_ms;
+  uint32_t *last=gga?&w->last_gga_attempt_ms:&w->last_status_attempt_ms;
+  uint8_t *attempted=gga?&w->gga_attempted:&w->status_attempted;
+  if(*attempted && (uint32_t)(ms-*last)<5U)return;
+  uint32_t candidate=*next,skipped=0,period=gga?1000U:500U;
+  if(!runtime_due(ms,&candidate,period,&skipped))return;
+  add_saturating(gga?&w->gga_skipped:&w->status_skipped,skipped);
+  *attempted=1;*last=ms;
+  if(gga?report_gga(w,now):report_status(w,now))*next=candidate;
+  else {
+    *next=candidate-period;
+    add_saturating(gga?&w->gga_deferred:&w->status_deferred,1);
+  }
 }
 void gnss_relay_wire_service(gnss_relay_wire_t *w,uint64_t now,uint32_t ms)
 {
@@ -123,10 +157,13 @@ void gnss_relay_wire_service(gnss_relay_wire_t *w,uint64_t now,uint32_t ms)
   }
   if(w->last_gga_valid && w->relay->open && s.target_source<2U) {
     const gnss_relay_receiver_t *v=&w->relay->receiver[s.target_source];
-    if(!s.target_ready || !v->pvt_valid || now<v->pvt_received_us || now-v->pvt_received_us>1500000U)
-      report_gga(w,now); /* known invalid PVT revokes immediately, no stale latest */
+    if(!s.target_ready || !v->pvt_valid || now<v->pvt_received_us || now-v->pvt_received_us>1500000U) {
+      /* Keep revocation due across failed normal admission. */
+      if(!w->gga_revocation_pending) {
+        w->gga_revocation_pending=1;w->gga_attempted=0;
+        if((int32_t)(ms-w->next_gga_ms)<0)w->next_gga_ms=ms;
+      }
+    }
   }
-  uint32_t skipped=0;
-  if(runtime_due(ms,&w->next_status_ms,500U,&skipped))report_status(w,now);
-  if(runtime_due(ms,&w->next_gga_ms,1000U,&skipped))report_gga(w,now);
+  periodic(w,now,ms,0);periodic(w,now,ms,1);
 }

@@ -90,11 +90,11 @@ host_test(test_time_queue test_time_queue.c ${APP}/runtime/runtime_budget.c ${AP
 
 host_test(test_probe_v3 test_probe_v3.c ${APP}/runtime/wire_session.c ${APP}/protocol/wire_v3.c)
 
-host_test(test_gnss_correction_relay test_gnss_correction_relay.c ${APP}/runtime/gnss_correction_relay.c ${APP}/runtime/gnss_time_config.c)
+host_test(test_gnss_correction_relay test_gnss_correction_relay.c ${APP}/runtime/gnss_correction_relay.c ${APP}/runtime/gnss_readonly_audit.c ${APP}/runtime/gnss_time_config.c)
 
-host_test(test_gnss_tx_guard test_gnss_tx_guard.c ${APP}/runtime/gnss_tx_guard.c ${APP}/runtime/gnss_correction_relay.c ${APP}/runtime/gnss_time_config.c)
+host_test(test_gnss_tx_guard test_gnss_tx_guard.c ${APP}/runtime/gnss_tx_guard.c ${APP}/runtime/gnss_correction_relay.c ${APP}/runtime/gnss_readonly_audit.c ${APP}/runtime/gnss_time_config.c)
 
-host_test(test_host_relay_wire test_host_relay_wire.c ${APP}/runtime/gnss_relay_wire.c ${APP}/runtime/gnss_correction_relay.c ${APP}/runtime/wire_session.c ${APP}/runtime/runtime_budget.c ${APP}/protocol/wire_v3.c)
+host_test(test_host_relay_wire test_host_relay_wire.c ${APP}/runtime/gnss_relay_wire.c ${APP}/runtime/gnss_correction_relay.c ${APP}/runtime/gnss_readonly_audit.c ${APP}/runtime/wire_session.c ${APP}/runtime/runtime_budget.c ${APP}/protocol/wire_v3.c)
 
 # Compile the actual startup RNG state machine; only its MMIO/tick port is mocked.
 host_test(test_boot_nonce test_boot_nonce.c ../Core/Src/boot_nonce.c)
@@ -118,3 +118,26 @@ host_test(test_gnss_epoch_confirmation test_gnss_epoch_confirmation.c
   ${APP}/fusion/fusion_pipeline.c ${APP}/fusion/fusion_timing.c ${APP}/fusion/fusion_gyro_calibration.c
   ${APP}/fusion/fusion_aiding.c ${APP}/fusion/fusion_dr.c ${APP}/fusion/fusion_output.c
   ${APP}/runtime/fusion_debug.c)
+
+host_test(test_tx_generation test_tx_generation.c ${APP}/runtime/runtime_budget.c
+  ${APP}/runtime/runtime_tx_generation.c ${APP}/protocol/wire_v3.c)
+
+host_test(test_gnss_readonly_audit test_gnss_readonly_audit.c ${APP}/runtime/gnss_readonly_audit.c)
+host_test(test_tx_schedule test_tx_schedule.c ${APP}/runtime/runtime_budget.c
+  ${APP}/runtime/runtime_tx_generation.c ${APP}/protocol/wire_v3.c)
+
+set(DMA_RX_GENERATED ${CMAKE_CURRENT_BINARY_DIR}/dma_rx_generated)
+add_custom_command(OUTPUT ${DMA_RX_GENERATED}/production_dma_rx_observation.inc
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/extract_dma_rx_observation.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/../Core/Src/main.c ${DMA_RX_GENERATED}/production_dma_rx_observation.inc
+  DEPENDS extract_dma_rx_observation.py ../Core/Src/main.c)
+host_test(test_dma_rx_boundary test_dma_rx_boundary.c ${APP}/runtime/runtime_budget.c
+  ${DMA_RX_GENERATED}/production_dma_rx_observation.inc)
+target_include_directories(test_dma_rx_boundary PRIVATE ${DMA_RX_GENERATED})
+
+# Exercise actual host relay framing/admission with the deployed1KiB ring as
+# well as the legacy256B geometry retained by the original regression target.
+host_test(test_host_relay_wire_1k test_host_relay_wire.c ${APP}/runtime/gnss_relay_wire.c
+  ${APP}/runtime/gnss_correction_relay.c ${APP}/runtime/gnss_readonly_audit.c ${APP}/runtime/wire_session.c
+  ${APP}/runtime/runtime_budget.c ${APP}/protocol/wire_v3.c)
+target_compile_definitions(test_host_relay_wire_1k PRIVATE HOST_RX_TEST_CAPACITY=RUNTIME_UART_RX_DMA_BYTES)

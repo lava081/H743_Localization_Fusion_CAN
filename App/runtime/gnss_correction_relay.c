@@ -38,6 +38,10 @@ void gnss_relay_close(gnss_correction_relay_t *r)
 {
   if(!r)return;
   uint8_t was_open=r->open;
+  if(was_open) {
+    memcpy(r->retired_nonce,r->host_nonce,16);
+    r->retired_target_epoch=r->session_target_epoch;
+  }
   r->open=0;r->status.credit_bytes=0;
   if(was_open)(void)bump_epoch(r);
   if(r->status.state!=GNSS_RELAY_SENDING)clear_slot(r);
@@ -95,7 +99,8 @@ uint8_t gnss_relay_config_can_service(const gnss_correction_relay_t *r)
 {
   if(!r)return 0;
   if(r->tx_owner!=GNSS_RELAY_TX_NONE && r->tx_owner!=GNSS_RELAY_TX_CONFIG)return 0;
-  return !r->receiver[0].awaiting && !r->receiver[1].awaiting;
+  return !r->receiver[0].awaiting && !r->receiver[1].awaiting &&
+    !r->receiver[0].audit_awaiting && !r->receiver[1].audit_awaiting;
 }
 int gnss_relay_send_config(gnss_correction_relay_t *r,const uint8_t *p,size_t n)
 {
@@ -220,6 +225,12 @@ static void pvt(gnss_relay_receiver_t *s,const uint8_t *p,uint16_t n,uint64_t no
   if(out<=0 || out>=(int)sizeof(s->gga)){s->pvt_valid=0;return;}
   s->gga_length=(uint8_t)out;s->pvt_itow=tow;s->pvt_received_us=now;s->pvt_seen=s->pvt_valid=1;
 }
+static void audit_finish(gnss_relay_receiver_t *s,uint64_t now)
+{
+  s->audit_awaiting=0;
+  s->audit_group=(uint8_t)((s->audit_group+1U)%GNSS_AUDIT_GROUPS);
+  s->audit_next_us=after(now,s->audit_group?UINT64_C(500000):UINT64_C(5000000));
+}
 void gnss_relay_observe(gnss_correction_relay_t *r,uint8_t source,uint8_t cls,uint8_t id,
   const uint8_t *p,uint16_t n,uint64_t now,uint8_t time_valid,uint32_t epoch)
 {
@@ -234,6 +245,18 @@ void gnss_relay_observe(gnss_correction_relay_t *r,uint8_t source,uint8_t cls,ui
   }
   if(!time_valid || (!p && n))return;
   if(cls==1 && id==7){pvt(s,p,n,now);return;}
+  if(s->audit_awaiting && cls==6 && id==0x8b) {
+    if(fresh(now,s->audit_query_us,GNSS_RELAY_RESPONSE_US) &&
+        gnss_audit_response(s->audit_group,p,n,s->audit_values[s->audit_group])) {
+      s->audit_status[s->audit_group]=GNSS_AUDIT_READBACK;
+      s->audit_valid|=(uint8_t)(1U<<s->audit_group);
+      s->audit_received_us[s->audit_group]=now;
+    } else {
+      s->audit_status[s->audit_group]=GNSS_AUDIT_MALFORMED;
+      count(&s->audit_rejected);
+    }
+    audit_finish(s,now);return;
+  }
   if(!s->awaiting)return;
   int expected=(s->stage==QUERY_UNIQUE && cls==0x27 && id==3) ||
     (s->stage==QUERY_MON && cls==0x0a && id==0x36) ||
@@ -254,9 +277,17 @@ void gnss_relay_observe(gnss_correction_relay_t *r,uint8_t source,uint8_t cls,ui
     if(s->proof_valid && s->receiver_uart!=uart)s->proof_valid=0;
     s->receiver_uart=uart;memcpy(s->raw_mon,p,n);s->raw_mon_length=n;
   } else {
-    if(n>sizeof(s->raw_cfg) || !cfg_read(s,p,n)){discovery_fail(r,s,now);return;}
+    if(n>sizeof(s->raw_cfg) || !cfg_read(s,p,n)) {
+      /* A late optional audit VALGET has no UBX transaction ID. An exact
+       * diagnostic keyset must not revoke/renew the independent ready proof. */
+      uint32_t ignored[GNSS_AUDIT_KEYS];
+      for(uint8_t group=0;group<GNSS_AUDIT_GROUPS;group++)
+        if(gnss_audit_response(group,p,n,ignored))return;
+      discovery_fail(r,s,now);return;
+    }
     memcpy(s->raw_cfg,p,n);s->raw_cfg_length=n;
     if(s->proof_sequence==UINT32_MAX){discovery_fail(r,s,now);return;}
+    if(!s->proof_valid)s->audit_next_us=after(now,UINT64_C(500000));
     s->proof_valid=1;s->verified_us=now;s->proof_sequence++;s->stage=QUERY_UNIQUE;
     s->next_query_us=after(now,GNSS_RELAY_RECHECK_US);s->awaiting=0;target_refresh(r,now);return;
   }
@@ -297,18 +328,32 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
         if(!r->stalled)count(&r->status.tx_failed);
         gnss_relay_close(r);r->status.reason=GNSS_RELAY_TX_ERROR;clear_slot(r);
       }
-    } else if(owner==GNSS_RELAY_TX_DISCOVERY && (result!=1 || r->stalled))
-      discovery_fail(r,&r->receiver[source],now);
-    r->stalled=0;
+    } else if(owner==GNSS_RELAY_TX_DISCOVERY && (result!=1 || r->stalled)) {
+      if(r->tx_audit) {
+        gnss_relay_receiver_t *v=&r->receiver[source];
+        if(v->audit_awaiting && v->audit_query_us==r->tx_started_us) {
+          v->audit_status[v->audit_group]=GNSS_AUDIT_TX_ERROR;
+          count(&v->audit_rejected);audit_finish(v,now);
+        }
+      } else discovery_fail(r,&r->receiver[source],now);
+    }
+    r->tx_audit=0;r->stalled=0;
   }
   uint64_t tx_limit=r->tx_owner==GNSS_RELAY_TX_RTCM?GNSS_RELAY_TX_US:GNSS_RELAY_CONTROL_TX_US;
   if((r->tx_owner==GNSS_RELAY_TX_RTCM || r->tx_owner==GNSS_RELAY_TX_DISCOVERY) &&
       !r->stalled && !fresh(now,r->tx_started_us,tx_limit)) {
-    r->stalled=1;count(&r->status.tx_failed);gnss_relay_close(r);r->status.reason=GNSS_RELAY_TX_STALLED;
-    if(r->tx_owner==GNSS_RELAY_TX_DISCOVERY)r->receiver[r->tx_source].proof_valid=0;
+    r->stalled=1;count(&r->status.tx_failed);
+    if(!r->tx_audit) {
+      gnss_relay_close(r);r->status.reason=GNSS_RELAY_TX_STALLED;
+      if(r->tx_owner==GNSS_RELAY_TX_DISCOVERY)r->receiver[r->tx_source].proof_valid=0;
+    }
   }
   for(unsigned i=0;i<2;i++) {
     gnss_relay_receiver_t *s=&r->receiver[i];
+    if(s->audit_awaiting && !fresh(now,s->audit_query_us,GNSS_RELAY_RESPONSE_US)) {
+      s->audit_status[s->audit_group]=GNSS_AUDIT_TIMEOUT;
+      count(&s->audit_timeouts);audit_finish(s,now);
+    }
     if(s->awaiting && !fresh(now,s->query_us,GNSS_RELAY_RESPONSE_US)) {
       /* Missing a read-only poll reply is not contradictory identity/config
        * evidence. Keep only the ORIGINAL proof and timestamp, never renew it.
@@ -327,7 +372,8 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
   /* At most one query or one RTCM frame may start per invocation. */
   /* A completed read-only poll may await its RX response while an independent
    * RTCM frame uses TX. Keep one UBX query and one physical TX at a time. */
-  for(unsigned n=0;n<2 && !r->receiver[0].awaiting && !r->receiver[1].awaiting;n++) {
+  for(unsigned n=0;n<2 && !r->receiver[0].awaiting && !r->receiver[1].awaiting &&
+      !r->receiver[0].audit_awaiting && !r->receiver[1].audit_awaiting;n++) {
     unsigned i=(r->discovery_source+n)%2;gnss_relay_receiver_t *s=&r->receiver[i];
     if(!s->seen || now<s->next_query_us)continue;
     uint16_t len=query(r,s);r->tx_owner=GNSS_RELAY_TX_DISCOVERY;r->tx_source=(uint8_t)i;
@@ -336,6 +382,36 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
       r->tx_owner=GNSS_RELAY_TX_NONE;discovery_fail(r,s,now);
     } else count(&r->status.discovery_queries);
     r->discovery_source=(uint8_t)((i+1U)%2);return;
+  }
+  /* One bounded optional audit, only when no correction is queued. Awaiting
+   * its RX never holds TX, and diagnostic failure never changes proof/lease. */
+  for(unsigned n=0;n<2 && r->status.state!=GNSS_RELAY_QUEUED &&
+      !r->receiver[0].awaiting && !r->receiver[1].awaiting &&
+      !r->receiver[0].audit_awaiting && !r->receiver[1].audit_awaiting;n++) {
+    unsigned i=(r->audit_source+n)%2;gnss_relay_receiver_t *s=&r->receiver[i];
+    if(!s->proof_valid || now<s->audit_next_us)continue;
+    /* Receiver UART2's link group is exactly the existing ready CFG keyset.
+     * Reuse its ORIGINAL readback timestamp; an extra indistinguishable UBX
+     * query could later be misattributed as ready proof after audit timeout. */
+    if(!s->audit_group && s->receiver_uart==2U &&
+        gnss_audit_response(0,s->raw_cfg,s->raw_cfg_length,s->audit_values[0])) {
+      s->audit_valid|=1U;s->audit_status[0]=GNSS_AUDIT_READBACK;
+      s->audit_received_us[0]=s->verified_us;audit_finish(s,now);
+      r->audit_source=(uint8_t)((i+1U)%2);return;
+    }
+    size_t len=gnss_audit_query(s->audit_group,r->control,sizeof(r->control));
+    if(!len)continue;
+    s->audit_valid&=(uint8_t)~(1U<<s->audit_group);
+    s->audit_status[s->audit_group]=GNSS_AUDIT_WAITING;
+    s->audit_query_us=now;s->audit_awaiting=1;
+    r->tx_owner=GNSS_RELAY_TX_DISCOVERY;r->tx_source=(uint8_t)i;
+    r->tx_audit=1;r->tx_result=0;r->tx_started_us=now;
+    if(!r->send || !r->send((uint8_t)i,r->control,len,r->user)) {
+      r->tx_owner=GNSS_RELAY_TX_NONE;r->tx_audit=0;
+      s->audit_status[s->audit_group]=GNSS_AUDIT_TX_ERROR;
+      count(&s->audit_rejected);audit_finish(s,now);
+    }
+    r->audit_source=(uint8_t)((i+1U)%2);return;
   }
   if(r->status.state==GNSS_RELAY_QUEUED && r->status.target_ready && r->open) {
     uint64_t wire_us=((uint64_t)r->total*10000000U+115199U)/115200U;
@@ -367,8 +443,25 @@ int gnss_relay_open(gnss_correction_relay_t *r,const uint8_t nonce[16],
    * consumed frame watermark. New IPC/stream/MCU context needs a new nonce. */
   if(nonzero(r->host_nonce,16) && same(nonce,r->host_nonce,16))return GNSS_RELAY_SESSION;
   gnss_relay_close(r);memcpy(r->host_nonce,nonce,16);
-  r->have_frame_id=0;r->open=1;r->session_progress_us=now;
+  r->have_frame_id=0;r->last_heartbeat_id=0;r->session_target_epoch=expected_epoch;
+  r->open=1;r->session_progress_us=now;
   r->status.reason=GNSS_RELAY_OK;return GNSS_RELAY_OK;
+}
+int gnss_relay_keepalive(gnss_correction_relay_t *r,const uint8_t nonce[16],
+  const uint8_t expected[5],uint32_t epoch,uint32_t id,uint64_t now)
+{
+  if(!r || !nonce || !expected || !id)return GNSS_RELAY_SESSION;
+  if(now<r->session_progress_us)return GNSS_RELAY_CLOCK;
+  session_expire(r,now);target_refresh(r,now);
+  if(!r->open || !same(nonce,r->host_nonce,16))return GNSS_RELAY_SESSION;
+  if(epoch!=r->status.target_epoch)return GNSS_RELAY_EPOCH;
+  if(!same(expected,r->expected_moving_uid,5))return GNSS_RELAY_IDENTITY;
+  if(!r->status.target_ready)return GNSS_RELAY_NOT_READY;
+  if(id<r->last_heartbeat_id)return GNSS_RELAY_ORDER;
+  if(id>r->last_heartbeat_id) {
+    r->last_heartbeat_id=id;r->session_progress_us=now;
+  }
+  return GNSS_RELAY_OK;
 }
 int gnss_relay_fragment(gnss_correction_relay_t *r,const uint8_t nonce[16],
   uint32_t epoch,uint32_t id,uint16_t offset,uint16_t total,const uint8_t *p,uint8_t n,

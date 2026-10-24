@@ -262,6 +262,25 @@ static void parse_relpos(f9p_id_t id, const uint8_t *p, uint32_t now)
   zed_f9p_stats_t *t = &stats[id];
   receiver_t *r = &receiver[id];
   uint32_t itow = u32(p + 4), flags = u32(p + 60);
+  uint8_t carr = (uint8_t)((flags >> 3) & 3U);
+  int32_t north=0,east=0,down=0,length=0;
+  bool hp_n=relative_mm(p+8,p[32],&north),hp_e=relative_mm(p+12,p[33],&east);
+  bool hp_d=relative_mm(p+16,p[34],&down),hp_l=relative_mm(p+20,p[35],&length);
+  uint32_t reason=0U;
+  if(p[0]!=1U)reason|=ZED_RELPOS_REJECT_VERSION;
+  if(!(hp_n && hp_e && hp_d && hp_l))reason|=ZED_RELPOS_REJECT_HP;
+  if(length<(int32_t)ZED_F9P_VEHICLE_BASELINE_MIN_MM ||
+      length>(int32_t)ZED_F9P_VEHICLE_BASELINE_MAX_MM)reason|=ZED_RELPOS_REJECT_BASELINE;
+  if(u32(p+52)>18000000U)reason|=ZED_RELPOS_REJECT_ACCURACY;
+  if((flags&0x127U)!=0x127U)reason|=ZED_RELPOS_REJECT_FLAGS;
+  if(flags&0xc0U)reason|=ZED_RELPOS_REJECT_REFERENCE;
+  if(carr!=1U && carr!=2U)reason|=ZED_RELPOS_REJECT_CARRIER;
+  if(!fix_epoch_allowed(r,itow))reason|=ZED_RELPOS_REJECT_FIX_EPOCH;
+  t->raw_relpos_count++;t->raw_relpos_flags=flags;
+  t->raw_relpos_baseline_mm=length>0?(uint32_t)length:0U;
+  t->raw_relpos_heading_1e5deg=i32(p+24);t->raw_relpos_accuracy_1e5deg=u32(p+52);
+  t->raw_relpos_itow_ms=itow;t->raw_relpos_received_ms=now;
+  t->raw_relpos_reject_reason=reason;
   /* Seed from the new PVT domain, then advance on RELPOS's own local clock.
    * Loss of the PVT message stream must not expire fresh relative heading. */
   if (r->epoch_resynced && r->pvt_seen && itow < GNSS_WEEK_MS &&
@@ -270,25 +289,18 @@ static void parse_relpos(f9p_id_t id, const uint8_t *p, uint32_t now)
         (uint64_t)epoch_delta(itow, r->rel_itow) >
             (uint64_t)(uint32_t)(now - t->last_relposned_ms) + EPOCH_TIMING_MARGIN_MS))) {
     t->out_of_order_epochs++;
+    t->raw_relpos_reject_reason|=ZED_RELPOS_REJECT_TIMING;
     return;
   }
-  uint8_t carr = (uint8_t)((flags >> 3) & 3U);
-  int32_t north = 0, east = 0, down = 0, length = 0;
-  bool fields_ok = p[0] == 1U && relative_mm(p + 8, p[32], &north) &&
-                   relative_mm(p + 12, p[33], &east) &&
-                   relative_mm(p + 16, p[34], &down) &&
-                   relative_mm(p + 20, p[35], &length) &&
-                   length >= (int32_t)ZED_F9P_VEHICLE_BASELINE_MIN_MM &&
-                   length <= (int32_t)ZED_F9P_VEHICLE_BASELINE_MAX_MM &&
-                   u32(p + 52) <= 18000000U;
-  /* isMoving describes moving-base mode, including a stationary vehicle. */
-  bool valid = fields_ok && ((flags & 0x127U) == 0x127U) &&
-               ((flags & 0xc0U) == 0U) && (carr == 1U || carr == 2U) &&
-               fix_epoch_allowed(r, itow);
+  /* Identical receiver, installation and payload gates; raw evidence above
+   * is published even when one of these software gates rejects the epoch. */
+  bool valid=reason==0U;
   t->nav_relposned_frames++;
   if (!valid && itow < GNSS_WEEK_MS &&
       (!r->rel_seen || epoch_order(itow, r->rel_itow) >= 0)) invalidate_heading(id);
-  if (!accept_epoch(itow, &r->rel_seen, &r->rel_itow, t)) return;
+  if (!accept_epoch(itow, &r->rel_seen, &r->rel_itow, t)) {
+    t->raw_relpos_reject_reason|=ZED_RELPOS_REJECT_ORDER;return;
+  }
   t->last_relposned_ms = now;
   t->rel_n_mm = north;
   t->rel_e_mm = east;
@@ -395,6 +407,7 @@ void zed_f9p_reset_stream(f9p_id_t id)
   receiver[id].frame_seen = false;
   receiver[id].resync_samples = 0U;
   stats[id].online = false;
+  stats[id].raw_relpos_reject_reason|=ZED_RELPOS_REJECT_STREAM;
   invalidate_pvt(id);
   invalidate_heading(id);
 }

@@ -11,6 +11,9 @@ typedef struct {
   wire_payload_gnss_relay_ack_t pending_ack;
   uint8_t frame_boot[16];
   uint32_t pending_id,next_status_ms,next_gga_ms,last_ack_attempt_ms;
+  uint32_t last_status_attempt_ms,last_gga_attempt_ms;
+  uint32_t status_skipped,gga_skipped,status_deferred,gga_deferred;
+  uint8_t status_attempted,gga_attempted,gga_revocation_pending;
   uint32_t observed_completed,observed_failed,observed_frame_id;
   uint8_t ack_pending,ack_attempted,status_source,observed_state,last_gga_valid;
 } gnss_relay_wire_t;

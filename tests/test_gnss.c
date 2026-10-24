@@ -468,8 +468,39 @@ static void test_vehicle_mounting_half_turn(void)
   }
 }
 
+static void test_raw_rejected_epoch_diagnostics(void)
+{
+  uint8_t p[64];zed_f9p_init();rel_payload(p,1000U);
+  emit(F9P_B,1,0x3c,p,64,100U,false);
+  const zed_f9p_stats_t *s=zed_f9p_stats(F9P_B);
+  assert(s->raw_relpos_count==1 && s->raw_relpos_reject_reason==0);
+  uint32_t held=s->last_valid_baseline_mm;
+  /* Field case: checksum-valid FLOAT/moving/heading flags and 2.3m length.
+   * Current receiver flags survive installation rejection; good history holds. */
+  put32(p+4,2000U);put32(p+20,230U);p[35]=0;
+  put32(p+16,(uint32_t)-222);p[34]=0;put32(p+60,0x12fU);put32(p+52,419000U);
+  emit(F9P_B,1,0x3c,p,64,1100U,false);
+  assert(s->raw_relpos_count==2 && s->raw_relpos_flags==0x12fU);
+  assert(s->raw_relpos_baseline_mm==2300 && s->raw_relpos_accuracy_1e5deg==419000);
+  assert(s->raw_relpos_received_ms==1100 && s->raw_relpos_itow_ms==2000);
+  assert(s->raw_relpos_reject_reason==ZED_RELPOS_REJECT_BASELINE);
+  assert(!s->heading_valid && s->last_valid_baseline_mm==held && s->relpos_last_valid_count==1);
+  emit(F9P_B,1,0x3c,p,64,1200U,true);
+  assert(s->raw_relpos_count==2 && s->raw_relpos_received_ms==1100);
+  emit(F9P_B,1,0x3c,p,64,1200U,false);
+  assert(s->raw_relpos_reject_reason==(ZED_RELPOS_REJECT_BASELINE|ZED_RELPOS_REJECT_ORDER));
+  put32(p+4,3000);p[32]=100;put32(p+60,0x1ef);
+  emit(F9P_B,1,0x3c,p,64,2100,false);
+  assert(s->raw_relpos_reject_reason&ZED_RELPOS_REJECT_HP);
+  assert(s->raw_relpos_reject_reason&ZED_RELPOS_REJECT_REFERENCE);
+  zed_f9p_reset_stream(F9P_B);
+  assert(s->raw_relpos_reject_reason&ZED_RELPOS_REJECT_STREAM);
+  assert(s->last_valid_baseline_mm==held);
+}
+
 int main(void)
 {
+  test_raw_rejected_epoch_diagnostics();
   test_vehicle_mounting_half_turn();
   test_vehicle_baseline_guard();
   test_epoch_reacquisition();

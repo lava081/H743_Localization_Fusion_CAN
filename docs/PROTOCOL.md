@@ -15,7 +15,7 @@ GNSS USART2/3 保持接收器 UBX 二进制，IMU USART6 保持厂商二进制�
 普通帧头30B，依次是 version u8=3、kind u8、完整 boot/session nonce[16]、
 per-kind generation-attempt sequence u32、extended TIM2 report-created clock_us u64。
 事务 kind240..246、248 头22B，共享前四项并省略 clock_us；普通 kind247 STATUS 仍30B。
-probe request/reply 的 seq 都是 request ID，relay OPEN/CLOSE为0、RTCM frameID从1起。
+probe request/reply 的 seq 都是 request ID，relay初始OPEN/CLOSE为0、OPEN heartbeat使用非零单调ID、RTCM frameID从1起。
 帧长由 COBS 分隔符决定，未携带重复 length；头和 Google Protobuf payload 后追加
 CRC32C(4B LE)，整体COBS并以零分隔。raw容量768B、wire容量774B，所有字段逐项编码。
 原始浮点精度保留，NaN表示无数值；明确valid位、required presence、允许范围分别校验。
@@ -132,7 +132,7 @@ ACK UART_COMPLETE仅真实TC，不等同接收器已接受改正、Fixed或融�
 counter/boot变化不得把旧TC重贴新boot。ACK走普通队列，probe是唯一urgent，队满保持一条latest ACK有界重试。
 
 OPEN必须匹配当前target_epoch；关闭/故障退休推进epoch，旧OPEN不能重开；same OPEN/fragment重复幂等不延帧TTL。
-会话3s无有效前进片段或同会话TC进展则关闭，重复/错包不续租，避免主机崩溃后永久BUSY；新客户端读取新STATUS，
+会话3s无有效前进片段、同会话TC或新序号heartbeat则关闭。host在空闲时每1s发送同nonce/UID/targetepoch的OPEN heartbeat（非零单调ID），严格更新的ID才续租；重复只ACK不续租，旧ID/退休nonce拒绝，ID不回绕。它证明host活性，不证明RTCM接收或采用，不改变帧1sTTL/6s身份proof。重复/错包不续租，避免主机崩溃后永久BUSY；新客户端读取新STATUS，
 用全新relaynonce重开。在途关闭不提前释放buffer，后续TC只属于原会话。STATUS累计TX诊断属于整个relay路径，
 两源行不能相加或代替exact frame TC ACK；configuration_sequence正常审计刷新不重开会话。
 
@@ -293,3 +293,12 @@ ISR抢占，fusion_us_max只覆盖融合调用，当前无每种formatter的独�
 20秒链路测试不是本版本在线验收；联合相机/雷达/磁盘负载下需复核100Hz跳周期、
 20Hz最大间隔、诊断seq、IRQ负载及实际串口收帧。格式化与HAL单次不可被软件预算
 检查中断，不得用平均字节率或离线串口模型代替目标板时序验收。
+
+CLOSE对最近退休nonce幂等，ACK保留原session targetepoch；重试不再次推进epoch，也不影响新nonce。host遇SESSION拒绝直接等新epoch，不向已退休会话再CLOSE。heartbeat正常1Hz最多59B请求+60B ACK=119B/s；沿既有普通事务队列与固定重试，不新增queue/buffer或阻塞。
+
+
+只读配置审计 kind14（GNSS_CONFIG_AUDIT，公共源码 `yinxicar-tree-support-main/protocol/h743/v3/h743.proto`）按总1Hz轮转source10/11 × group0..5。各组独立source_epoch、status、age_ms、valid_mask和六个原始u32值；组5第六值为0。状态0 UNKNOWN、1 WAITING、2 READBACK、3 TIMEOUT、4 MALFORMED、5 TX_ERROR；仅READBACK有效位可用，未知age为UINT32_MAX。轮转12s不是接收机超时，host须同时保留readback age和报告到达age。无响应不推断unsupported。
+
+查询只用RAM CFG-VALGET，一次一组，共享relay原CONTROL buffer/physical TC所有权；queued RTCM先于optional audit，等待audit RX不占TX。失败不改变ready proof、3s host lease或1s frame TTL。receiver UART2的组0与ready CFG同keyset，复用其原raw_cfg及原verified_us，防止无事务ID的重复VALGET被误当proof续期；其余迟到exact audit keyset也不续期。
+
+kind14上限92 B/frame、1Hz即92 B/s；source10/epoch1/group0/READBACK/age20ms/values{115200,1,1,1,1,1}实测编码62 B/frame（PB payload26B）。这些是新增预算，不减少现有诊断频率。GNSS_RELAY_STATUS/GGA普通队列拒绝时保留当前period due，每5ms重试；周期被新周期替代计入status_skipped/gga_skipped，失败尝试计status_deferred/gga_deferred；source轮换与GGA有效状态仅在admit成功后更新。

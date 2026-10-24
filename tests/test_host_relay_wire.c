@@ -5,6 +5,9 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#ifndef HOST_RX_TEST_CAPACITY
+#define HOST_RX_TEST_CAPACITY 256U
+#endif
 static const uint8_t moving[5]={0x5d,0x4c,0xf2,0x49,0x58};
 static const uint8_t rover[5]={0x59,0x4c,0x2a,0xcf,0x1c};
 static const uint8_t host_nonce[16]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
@@ -12,10 +15,11 @@ static const uint8_t boot_nonce[16]={31,32,33,34,35,36,37,38,39,40,41,42,43,44,4
 typedef struct {
   gnss_correction_relay_t relay;gnss_relay_wire_t wire;wire_session_t session;
   wire_v3_stream_t stream;runtime_tx_queue_t queue;
-  uint8_t dma[256],uart_last[1029],uart_source;const uint8_t *uart_owned;
+  uint8_t dma[HOST_RX_TEST_CAPACITY],uart_last[1029],uart_source;const uint8_t *uart_owned;
   size_t uart_length;unsigned uart_calls,decoded,acks,completed_acks,ggas,statuses;
   uint32_t produced,consumed,now_ms,overruns,budget_hits,ack_id;
   uint64_t poll_us;
+  unsigned report_attempts;uint8_t reject_reports;
   uint8_t seen,hold_queue;uint16_t during_copy;uint64_t now;
   wire_payload_gnss_relay_ack_t ack;wire_payload_gnss_gga_t gga;
   wire_payload_gnss_relay_status_t status;
@@ -29,6 +33,9 @@ static int uart_send(uint8_t source,const uint8_t *bytes,size_t n,void *user)
 static int host_send(uint8_t kind,const uint8_t *bytes,size_t n,uint32_t id,uint8_t transaction,void *user)
 {
   fixture_t *f=user;uint8_t wire[WIRE_V3_ENCODED_CAPACITY];
+  if(kind==WIRE_KIND_GNSS_RELAY_STATUS || kind==WIRE_KIND_GNSS_GGA) {
+    f->report_attempts++;if(f->reject_reports)return 0;
+  }
   wire_v3_header_t h=wire_session_header(&f->session,kind,f->now);
   if(transaction)h.attempt_sequence=id;
   size_t count=wire_v3_encode(wire,sizeof(wire),&h,bytes,n);assert(count);
@@ -96,14 +103,14 @@ static uint32_t poll_rx(fixture_t *f,uint32_t ms)
   set_time(f,ms);uint8_t scratch[64];uint32_t old=f->overruns;
   uint32_t n=runtime_rx_batch(f->produced,&f->consumed,(uint64_t)ms*1000U,(uint64_t)ms*1000U,&f->poll_us,&f->seen,
     sizeof(f->dma),sizeof(scratch),&f->overruns,&f->budget_hits);
-  if(f->overruns!=old)wire_v3_stream_init(&f->stream);
+  if(f->overruns!=old){wire_v3_stream_init(&f->stream);return 0;}
   uint32_t start=f->consumed;
   for(unsigned i=0;i<n;i++)scratch[i]=f->dma[(start+i)%sizeof(f->dma)];
   if(f->during_copy) {
-    uint8_t incoming[256]={0};assert(f->during_copy<=sizeof(incoming));
+    uint8_t incoming[HOST_RX_TEST_CAPACITY]={0};assert(f->during_copy<=sizeof(incoming));
     produce(f,incoming,f->during_copy);f->during_copy=0;
   }
-  if(!runtime_rx_copy_valid(f->produced,start,sizeof(f->dma))) {
+  if(!runtime_rx_copy_safe(f->produced,start,sizeof(f->dma),f->now,f->now,0)) {
     f->consumed=f->produced;wire_v3_stream_init(&f->stream);f->overruns++;return 0;
   }
   f->consumed+=n;
@@ -116,7 +123,7 @@ static uint32_t poll_rx(fixture_t *f,uint32_t ms)
   return n;
 }
 static void drain(fixture_t *f)
-{for(unsigned turn=0;f->consumed!=f->produced;turn++){assert(turn<5);poll_rx(f,f->now_ms+1);}}
+{for(unsigned turn=0;f->consumed!=f->produced;turn++){assert(turn<HOST_RX_TEST_CAPACITY/64U+2U);poll_rx(f,f->now_ms+1);}}
 static size_t envelope(fixture_t *f,uint8_t *out,uint8_t kind,uint32_t id,const uint8_t *bytes,size_t n)
 {
   wire_v3_header_t h={.kind=kind,.attempt_sequence=id};memcpy(h.boot_id,f->session.boot_id,16);
@@ -172,7 +179,7 @@ static void test_boot_barrier_and_typed_dispatch(void)
   f.session.boot_id[15]^=1;produce(&f,wire,n);drain(&f);assert(!f.relay.open);
   n=envelope(&f,wire,WIRE_KIND_GNSS_RELAY_OPEN,1,bytes,
     wire_schema_encode_gnss_relay_open(bytes,sizeof(bytes),&p));
-  produce(&f,wire,n);drain(&f);assert(!f.relay.open); /* OPEN attempt must be zero. */
+  produce(&f,wire,n);drain(&f);assert(!f.relay.open); /* Nonzero heartbeat cannot establish a session. */
   n=envelope(&f,wire,WIRE_KIND_GNSS_RELAY_OPEN,0,0,0);
   produce(&f,wire,n);drain(&f);assert(!f.relay.open); /* Typed required fields. */
   open_wire(&f,host_nonce,epoch);assert(f.relay.open);service(&f);
@@ -216,12 +223,12 @@ static void test_rx_gap_overrun_and_delimiter_recovery(void)
   size_t length=fragment_wire(&f,wire,frame,128,(uint16_t)n,1);assert(length==127);
   produce(&f,wire,64);assert(poll_rx(&f,f.now_ms+1)==64 && f.stream.used==64);
   uint32_t before=f.overruns;produce(&f,wire+64,length-64);
-  assert(!poll_rx(&f,f.now_ms+2));assert(f.overruns==before+1 && !f.stream.used);
+  assert(!poll_rx(&f,f.now_ms+(uint32_t)(runtime_rx_guard_us(sizeof f.dma)/1000U)));assert(f.overruns==before+1 && !f.stream.used);
   assert(f.relay.used==128 && f.consumed==f.produced);
   uint8_t zero=0;produce(&f,&zero,1);drain(&f); /* Explicit boundary recovery. */
   produce(&f,wire,length);drain(&f);assert(f.relay.used==192);
   /* Full DMA ring, even with 1ms poll cadence, cannot identify overwritten bytes. */
-  uint8_t noise[256];memset(noise,0x55,sizeof(noise));before=f.overruns;
+  uint8_t noise[HOST_RX_TEST_CAPACITY];memset(noise,0x55,sizeof(noise));before=f.overruns;
   produce(&f,noise,sizeof(noise));assert(!poll_rx(&f,f.now_ms+1));
   assert(f.overruns==before+1 && f.consumed==f.produced && !f.stream.used);
   produce(&f,&zero,1);drain(&f);
@@ -231,10 +238,10 @@ static void test_rx_gap_overrun_and_delimiter_recovery(void)
   produce(&f,oversized,sizeof(oversized));drain(&f);assert(f.stream.oversize==1 && !f.stream.discarding);
   /* New DMA writes during scratch copying are rechecked before dispatch. */
   length=fragment_wire(&f,wire,frame,256,(uint16_t)n,1);produce(&f,wire,64);
-  before=f.overruns;f.during_copy=191; /* 64 + 191 = 255: still owned. */
+  before=f.overruns;f.during_copy=HOST_RX_TEST_CAPACITY-65U; /* one byte below the ring capacity */
   assert(poll_rx(&f,f.now_ms+1)==64 && f.overruns==before && f.stream.used==64);
   drain(&f);assert(f.relay.used==256 && !f.stream.used);
-  produce(&f,wire,64);f.during_copy=192; /* 64 + 192 = 256: overwritten. */
+  produce(&f,wire,64);f.during_copy=HOST_RX_TEST_CAPACITY-64U; /* exactly one ring: overwritten */
   assert(!poll_rx(&f,f.now_ms+1) && f.overruns==before+1);
   assert(f.relay.used==256 && f.consumed==f.produced && !f.stream.used);
   produce(&f,&zero,1);drain(&f);
@@ -356,6 +363,165 @@ static void test_microsecond_gap_guard(void)
   assert(!runtime_rx_batch(28,&consumed,0,6000,&previous,&seen,256,64,&overruns,&hits));
   assert(overruns==1 && consumed==28); /*First snapshot can itself hide DMA wraps.*/
 }
+static void test_heartbeat_and_idempotent_close(void)
+{
+  fixture_t f;ready(&f);
+  uint32_t epoch=f.relay.status.target_epoch;
+  wire_payload_gnss_relay_open_t p={.target_epoch=epoch};
+  memcpy(p.relay_nonce,host_nonce,16);memcpy(p.expected_uid,moving,5);
+  uint8_t bytes[64],encoded[256];
+  size_t n=wire_schema_encode_gnss_relay_open(bytes,sizeof(bytes),&p);assert(n);
+  set_time(&f,f.now_ms+1000);poll_rx(&f,f.now_ms);
+  size_t size=envelope(&f,encoded,WIRE_KIND_GNSS_RELAY_OPEN,1,bytes,n);
+  produce(&f,encoded,size);drain(&f);gnss_relay_wire_service(&f.wire,f.now,f.now_ms);
+  assert(f.relay.last_heartbeat_id==1 && f.ack_id==1 && f.ack.state==0 && !f.ack.reason);
+  uint64_t progress=f.relay.session_progress_us;
+  set_time(&f,f.now_ms+500);poll_rx(&f,f.now_ms);produce(&f,encoded,size);drain(&f);
+  gnss_relay_wire_service(&f.wire,f.now,f.now_ms);
+  assert(f.relay.session_progress_us==progress && f.ack_id==1);
+  wire_payload_gnss_relay_close_t c;memcpy(c.relay_nonce,host_nonce,16);
+  n=wire_schema_encode_gnss_relay_close(bytes,sizeof(bytes),&c);assert(n);
+  size=envelope(&f,encoded,WIRE_KIND_GNSS_RELAY_CLOSE,0,bytes,n);
+  produce(&f,encoded,size);drain(&f);gnss_relay_wire_service(&f.wire,f.now,f.now_ms);
+  assert(!f.relay.open && f.ack.state==6 && f.ack.target_epoch==epoch);
+  uint32_t retired=f.relay.status.target_epoch;
+  produce(&f,encoded,size);drain(&f);gnss_relay_wire_service(&f.wire,f.now,f.now_ms);
+  assert(f.ack.state==6 && f.ack.target_epoch==epoch && f.relay.status.target_epoch==retired);
+  uint8_t next_nonce[16];memcpy(next_nonce,host_nonce,16);next_nonce[0]^=0x55;
+  open_wire(&f,next_nonce,retired);gnss_relay_wire_service(&f.wire,f.now,f.now_ms);
+  unsigned acknowledgements=f.acks;
+  produce(&f,encoded,size);drain(&f);gnss_relay_wire_service(&f.wire,f.now,f.now_ms);
+  assert(f.relay.open && f.relay.status.target_epoch==retired && f.acks==acknowledgements+1);
+  assert(f.ack.state==6 && f.ack.target_epoch==epoch && !memcmp(f.ack.relay_nonce,host_nonce,16));
+  /* An automatically expired lease also ACKs CLOSE in its original epoch. */
+  ready(&f);epoch=f.relay.status.target_epoch;
+  set_time(&f,f.now_ms+3000);poll_rx(&f,f.now_ms);gnss_relay_service(&f.relay,f.now,1);
+  assert(!f.relay.open);
+  produce(&f,encoded,size);drain(&f);gnss_relay_wire_service(&f.wire,f.now,f.now_ms);
+  assert(f.ack.state==6 && f.ack.target_epoch==epoch);
+}
+static void test_periodic_admission_retry_and_coalescing(void)
+{
+  fixture_t f;ready(&f);service(&f);
+  f.wire.next_status_ms=f.wire.next_gga_ms=f.now_ms;
+  uint32_t due=f.now_ms;f.reject_reports=1;
+  unsigned attempts=f.report_attempts;
+  service(&f);assert(f.report_attempts==attempts+2);
+  assert(f.wire.status_source==0 && f.wire.next_status_ms==due && f.wire.next_gga_ms==due);
+  service(&f);set_time(&f,due+4);service(&f);
+  assert(f.report_attempts==attempts+2);
+  set_time(&f,due+5);f.reject_reports=0;service(&f);
+  assert(f.report_attempts==attempts+4 && f.statuses==1 && f.ggas==1);
+  assert(f.status.source_id==10 && f.wire.status_source==1);
+  assert(f.wire.next_status_ms==due+500 && f.wire.next_gga_ms==due+1000);
+  f.reject_reports=1;set_time(&f,due+1600);service(&f);
+  assert(f.wire.status_skipped==2 && !f.wire.gga_skipped);
+  assert(f.wire.next_status_ms==due+1500 && f.wire.next_gga_ms==due+1000);
+  assert(f.wire.status_deferred==2 && f.wire.gga_deferred==2);
+  f.reject_reports=0;set_time(&f,due+1605);service(&f);
+  assert(f.statuses==2 && f.status.source_id==11 && f.wire.next_status_ms==due+2000);
+  /* Known-invalid GGA revocation also survives failed admission; current
+   * invalidity is rebuilt on retry, with no stale valid latest snapshot. */
+  uint8_t p[92];make_pvt(p);gnss_relay_observe(&f.relay,0,1,7,p,92,f.now,1,1);
+  f.wire.next_gga_ms=f.now_ms;f.wire.gga_attempted=0;service(&f);
+  assert(f.wire.last_gga_valid);
+  p[21]=0;gnss_relay_observe(&f.relay,0,1,7,p,92,f.now,1,1);
+  f.reject_reports=1;unsigned ggas=f.ggas;service(&f);
+  assert(f.wire.last_gga_valid && f.wire.gga_revocation_pending && f.ggas==ggas);
+  attempts=f.report_attempts;service(&f);assert(f.report_attempts==attempts);
+  f.reject_reports=0;set_time(&f,f.now_ms+5);service(&f);
+  assert(f.ggas==ggas+1 && !f.wire.last_gga_valid && !f.gga.pvt_valid && !f.gga.gga.size);
+}
+static uint16_t audit_payload(uint8_t group,uint8_t *p)
+{
+  memset(p,0,48);p[0]=1;unsigned at=4;
+  for(unsigned i=0;i<gnss_audit_key_counts[group];i++) {
+    uint32_t key=gnss_audit_keys[group][i];wire_v3_write_u32(p+at,key);at+=4;
+    if((key>>28)==4U){wire_v3_write_u32(p+at,115200);at+=4;}
+    else p[at++]=1;
+  }
+  return (uint16_t)at;
+}
+static void test_readonly_audit_fairness_and_failures(void)
+{
+  fixture_t f;ready(&f);
+  /* B group0 is reused from its identical ready readback without a second
+   * ambiguous VALGET. Exercise B group1's independent timeout below. */
+  f.relay.receiver[1].audit_group=1;
+  uint64_t proof=f.relay.receiver[0].verified_us;
+  uint32_t epoch=f.relay.status.target_epoch;
+  set_time(&f,f.now_ms+501);poll_rx(&f,f.now_ms);
+  unsigned calls=f.uart_calls;
+  gnss_relay_service(&f.relay,f.now,1);assert(f.uart_calls==calls);
+  gnss_relay_service(&f.relay,f.now,0);
+  assert(f.relay.tx_audit && f.relay.receiver[0].audit_awaiting);
+  assert(f.relay.tx_owner==GNSS_RELAY_TX_DISCOVERY && f.uart_owned==f.relay.control);
+  uint8_t owned[40];memcpy(owned,f.uart_owned,f.uart_length);size_t owned_length=f.uart_length;
+  uint8_t frame[64];size_t n=rtcm_frame(frame,20);
+  feed_fragment(&f,frame,0,(uint16_t)n,17);
+  gnss_relay_service(&f.relay,f.now,0);
+  assert(f.uart_calls==calls+1 && !memcmp(owned,f.uart_owned,owned_length));
+  assert(f.relay.status.state==GNSS_RELAY_QUEUED);
+  assert(gnss_relay_tx_complete(&f.relay,0,1)==GNSS_RELAY_TX_DISCOVERY);
+  gnss_relay_service(&f.relay,f.now,0);
+  assert(f.uart_calls==calls+2 && f.relay.tx_owner==GNSS_RELAY_TX_RTCM);
+  assert(f.relay.receiver[0].audit_awaiting && f.uart_length==n);
+  uint8_t response[48];uint16_t length=audit_payload(0,response);
+  gnss_relay_observe(&f.relay,0,6,0x8b,response,length,f.now,1,1);
+  assert(f.relay.receiver[0].audit_valid==1);
+  assert(f.relay.receiver[0].audit_status[0]==GNSS_AUDIT_READBACK);
+  assert(f.relay.receiver[0].verified_us==proof);
+  assert(gnss_relay_tx_complete(&f.relay,0,1)==GNSS_RELAY_TX_RTCM);
+  gnss_relay_service(&f.relay,f.now,0);service(&f);
+  assert(f.completed_acks==1 && f.ack_id==17);
+  assert(f.relay.status.target_ready && f.relay.status.target_epoch==epoch);
+  /* B audit begins after RTCM TC, never delays that correction. Its missing
+   * reply leaves original proof/session timestamp untouched. */
+  assert(f.relay.tx_audit && f.relay.receiver[1].audit_awaiting);
+  uint64_t progress=f.relay.session_progress_us;
+  assert(gnss_relay_tx_complete(&f.relay,1,1)==GNSS_RELAY_TX_DISCOVERY);
+  gnss_relay_service(&f.relay,f.now,0);
+  set_time(&f,f.now_ms+501);gnss_relay_service(&f.relay,f.now,0);
+  assert(f.relay.receiver[1].audit_timeouts==1);
+  assert(f.relay.receiver[1].audit_status[1]==GNSS_AUDIT_TIMEOUT);
+  assert(!f.relay.receiver[1].audit_valid);
+  assert(f.relay.receiver[0].verified_us==proof && f.relay.session_progress_us==progress);
+  assert(f.relay.status.target_ready && f.relay.status.target_epoch==epoch);
+  /* A's next group rejects malformed readback without revoking readiness. */
+  assert(f.relay.tx_audit && f.relay.receiver[0].audit_awaiting);
+  assert(gnss_relay_tx_complete(&f.relay,0,1)==GNSS_RELAY_TX_DISCOVERY);
+  response[0]=9;
+  gnss_relay_observe(&f.relay,0,6,0x8b,response,length,f.now,1,1);
+  gnss_relay_service(&f.relay,f.now,0);
+  assert(f.relay.receiver[0].audit_status[1]==GNSS_AUDIT_MALFORMED);
+  assert(f.relay.receiver[0].audit_rejected==1 && f.relay.receiver[0].audit_valid==1);
+  assert(f.relay.receiver[0].verified_us==proof && f.relay.status.target_ready);
+  /* Source reset atomically clears diagnostic values/validity; a late reply
+   * from the previous epoch cannot restore them or refresh proof. */
+  gnss_relay_observe(&f.relay,0,0xff,0xff,0,0,f.now,1,2);
+  assert(!f.relay.receiver[0].audit_valid && !f.relay.receiver[0].proof_valid);
+  length=audit_payload(0,response);
+  gnss_relay_observe(&f.relay,0,6,0x8b,response,length,f.now,1,2);
+  assert(!f.relay.receiver[0].audit_valid && !f.relay.receiver[0].proof_valid);
+  /* An audit's missing physical TC cannot release/reuse the CONTROL buffer.
+   * Its eventual failed TC cannot relabel the already advanced next group. */
+  fixture_t g;ready(&g);set_time(&g,g.now_ms+501);
+  gnss_relay_service(&g.relay,g.now,0);
+  assert(g.relay.tx_audit && g.relay.receiver[0].audit_awaiting);
+  memcpy(owned,g.uart_owned,g.uart_length);owned_length=g.uart_length;
+  proof=g.relay.receiver[0].verified_us;progress=g.relay.session_progress_us;
+  set_time(&g,g.now_ms+501);gnss_relay_service(&g.relay,g.now,0);
+  assert(g.relay.stalled && g.relay.tx_owner==GNSS_RELAY_TX_DISCOVERY);
+  assert(!memcmp(owned,g.uart_owned,owned_length));
+  assert(g.relay.receiver[0].audit_status[0]==GNSS_AUDIT_TIMEOUT);
+  assert(g.relay.receiver[0].audit_group==1 && g.relay.receiver[0].audit_status[1]==GNSS_AUDIT_UNKNOWN);
+  assert(g.relay.receiver[0].verified_us==proof && g.relay.session_progress_us==progress);
+  assert(g.relay.status.target_ready && g.relay.open);
+  assert(gnss_relay_tx_complete(&g.relay,0,0)==GNSS_RELAY_TX_DISCOVERY);
+  gnss_relay_service(&g.relay,g.now,0);
+  assert(g.relay.receiver[0].audit_status[1]==GNSS_AUDIT_UNKNOWN);
+  assert(g.relay.status.target_ready && g.relay.open);
+}
 int main(void)
 {
   assert(!runtime_rx_copy_valid(0,0,0));
@@ -365,6 +531,9 @@ int main(void)
   test_rx_gap_overrun_and_delimiter_recovery();test_immutable_completion_context();
   test_old_boot_completion_suppressed();test_ack_normal_queue_and_retry();
   test_periodic_status_and_false_empty_gga();test_microsecond_gap_guard();
-  puts("host relay wire: 8 production groups passed (127B typed PB, 64/64 DMA, us-accurate2ms/gap/overrun recovery, once TX/TC, immutable ACK, normal queue, false-empty GGA)");
+  test_heartbeat_and_idempotent_close();
+  test_readonly_audit_fairness_and_failures();
+  test_periodic_admission_retry_and_coalescing();
+  puts("host relay wire: 11 production groups passed (127B typed PB, 64/64 DMA, us-accurate2ms/gap/overrun recovery, once TX/TC, immutable ACK, normal queue, false-empty GGA)");
   return 0;
 }

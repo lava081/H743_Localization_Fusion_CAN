@@ -541,6 +541,48 @@ static void test_rtcm_during_discovery_response(void)
   gnss_relay_service(&f.relay,f.now,0);
   assert(!f.relay.status.target_ready && f.relay.status.tx_started==0 && f.calls==calls);
 }
+static void test_sequenced_host_liveness(void)
+{
+  fixture_t f;uint8_t other[16];memcpy(other,nonce,16);other[0]^=0x55;
+  prove(&f,0,1);open_session(&f);
+  uint64_t opened=f.now;uint32_t epoch=f.relay.status.target_epoch;
+  for(uint32_t id=1;id<=4;id++) {
+    f.now=opened+(uint64_t)id*1000000U;
+    assert(gnss_relay_keepalive(&f.relay,nonce,moving,epoch,id,f.now)==GNSS_RELAY_OK);
+    assert(f.relay.open && f.relay.session_progress_us==f.now);
+  }
+  /* Replays/incorrect routing do not create liveness; frame TTL is independent. */
+  uint64_t progress=f.now;f.relay.deadline_us=progress+100;
+  f.now+=500000;
+  assert(gnss_relay_keepalive(&f.relay,nonce,moving,epoch,4,f.now)==GNSS_RELAY_OK);
+  assert(gnss_relay_keepalive(&f.relay,nonce,moving,epoch,3,f.now)==GNSS_RELAY_ORDER);
+  assert(gnss_relay_keepalive(&f.relay,other,moving,epoch,5,f.now)==GNSS_RELAY_SESSION);
+  assert(gnss_relay_keepalive(&f.relay,nonce,moving,epoch+1,5,f.now)==GNSS_RELAY_EPOCH);
+  assert(gnss_relay_keepalive(&f.relay,nonce,rover,epoch,5,f.now)==GNSS_RELAY_IDENTITY);
+  assert(f.relay.session_progress_us==progress && f.relay.deadline_us==progress+100);
+  /* Identity proof still expires at 6s despite continued host heartbeat. */
+  f.now=opened+GNSS_RELAY_PROOF_TTL_US+1;
+  assert(gnss_relay_keepalive(&f.relay,nonce,moving,epoch,5,f.now)!=GNSS_RELAY_OK);
+  assert(!f.relay.open && !f.relay.status.target_ready);
+  /* Boundary and retired nonce cannot be revived by a fresh heartbeat ID. */
+  prove(&f,0,1);open_session(&f);opened=f.now;epoch=f.relay.status.target_epoch;
+  assert(gnss_relay_keepalive(&f.relay,nonce,moving,epoch,1,opened+GNSS_RELAY_SESSION_IDLE_US)==GNSS_RELAY_SESSION);
+  assert(!f.relay.open && f.relay.status.target_epoch>epoch);
+  /* Liveness never renews an RTCM first-byte deadline. */
+  uint8_t packet[128];size_t length=frame(packet,100);
+  prove(&f,0,1);open_session(&f);opened=f.now;epoch=f.relay.status.target_epoch;
+  queue(&f,packet,length,1);assert(f.relay.status.state==GNSS_RELAY_QUEUED);
+  assert(gnss_relay_keepalive(&f.relay,nonce,moving,epoch,1,opened+900000)==GNSS_RELAY_OK);
+  assert(gnss_relay_keepalive(&f.relay,nonce,moving,epoch,2,opened+1000000)==GNSS_RELAY_OK);
+  gnss_relay_status_t expired=gnss_relay_status(&f.relay,opened+1000000);
+  assert(expired.expired==1 && expired.state==GNSS_RELAY_IDLE && f.relay.open);
+  /* IDs exhaust rather than wrapping, and reordering never refreshes. */
+  uint64_t renewed=opened+1000000;
+  assert(gnss_relay_keepalive(&f.relay,nonce,moving,epoch,UINT32_MAX,renewed+100)==GNSS_RELAY_OK);
+  assert(gnss_relay_keepalive(&f.relay,nonce,moving,epoch,0,renewed+200)==GNSS_RELAY_SESSION);
+  assert(gnss_relay_keepalive(&f.relay,nonce,moving,epoch,1,renewed+200)==GNSS_RELAY_ORDER);
+  assert(f.relay.last_heartbeat_id==UINT32_MAX && f.relay.session_progress_us==renewed+100);
+}
 int main(void)
 {
   test_identity();test_discovery_validation();test_complete_and_crc();test_fragment_faults();
@@ -548,5 +590,6 @@ int main(void)
   test_open_replay_and_immutable_tc();
   test_expiry_clock_and_fixed_capacity();test_all_rtcm_lengths_and_bounded_random();
   test_counter_exhaustion();test_session_idle_lease();
-  test_audit_timeout_preserves_only_unexpired_proof();test_rtcm_during_discovery_response();puts("15 production relay groups passed");return 0;
+  test_sequenced_host_liveness();
+  test_audit_timeout_preserves_only_unexpired_proof();test_rtcm_during_discovery_response();puts("16 production relay groups passed");return 0;
 }

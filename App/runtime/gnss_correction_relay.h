@@ -2,12 +2,15 @@
 #define GNSS_CORRECTION_RELAY_H
 #include <stddef.h>
 #include <stdint.h>
+#include "gnss_readonly_audit.h"
 
 /* Public wire authority: protocol/h743/v3/h743.proto in yinxicar-tree-support.
  * This module is the bounded business adapter, not an alternate wire codec.
  * Sole main-loop owner; tx_complete is ISR-safe (scalar publication only).
  * send starts nonblocking UART IT and must retain bytes through completion.
  * Source 0 = H743 USART2/A; source 1 = USART3/B, NOT receiver UART numbers. */
+enum { GNSS_AUDIT_UNKNOWN=0, GNSS_AUDIT_WAITING=1, GNSS_AUDIT_READBACK=2,
+  GNSS_AUDIT_TIMEOUT=3, GNSS_AUDIT_MALFORMED=4, GNSS_AUDIT_TX_ERROR=5 };
 #define GNSS_RELAY_FRAME_BYTES 1029U
 #define GNSS_RELAY_FRAGMENT_BYTES 64U
 #define GNSS_RELAY_CONTROL_BYTES 40U
@@ -47,6 +50,12 @@ typedef struct {
    * lengths may be exported. MON cap = 8 + 8*40, not a receive queue. */
   uint8_t raw_unique[9],raw_mon[GNSS_RELAY_MON_BYTES],raw_cfg[48];
   uint16_t raw_unique_length,raw_mon_length,raw_cfg_length;
+  /* Diagnostic RAM readbacks only; never contribute to readiness/proof TTL.
+   * Valid bits are cleared before each attempt. Values/timestamps require bit. */
+  uint32_t audit_values[GNSS_AUDIT_GROUPS][GNSS_AUDIT_KEYS];
+  uint64_t audit_received_us[GNSS_AUDIT_GROUPS],audit_next_us,audit_query_us;
+  uint32_t audit_rejected,audit_timeouts;
+  uint8_t audit_group,audit_valid,audit_awaiting,audit_status[GNSS_AUDIT_GROUPS];
   uint32_t pvt_itow; uint64_t pvt_received_us;
   uint8_t pvt_seen,pvt_valid,gga_length;
   char gga[GNSS_RELAY_GGA_BYTES];
@@ -66,12 +75,14 @@ typedef struct {
   gnss_relay_receiver_t receiver[2]; gnss_relay_status_t status;
   gnss_relay_send_fn send; void *user;
   uint8_t expected_moving_uid[5],expected_rover_uid[5],host_nonce[16],open;
+  uint8_t retired_nonce[16];uint32_t retired_target_epoch;
   uint8_t frame[GNSS_RELAY_FRAME_BYTES],control[GNSS_RELAY_CONTROL_BYTES];
   uint16_t used,total,last_offset,last_length;
-  uint32_t last_frame_id,crc; uint8_t have_frame_id;
+  uint32_t last_frame_id,crc,last_heartbeat_id,session_target_epoch;
+  uint8_t have_frame_id;
   uint64_t deadline_us,last_service_us,tx_started_us,session_progress_us;
   volatile uint8_t tx_owner,tx_source,tx_result;
-  uint8_t stalled,discovery_source,epoch_exhausted;
+  uint8_t stalled,discovery_source,epoch_exhausted,tx_audit,audit_source;
 } gnss_correction_relay_t;
 void gnss_relay_init(gnss_correction_relay_t *,gnss_relay_send_fn,void *,
   const uint8_t moving_uid[5],const uint8_t rover_uid[5],uint64_t now_us);
@@ -91,12 +102,16 @@ void gnss_relay_observe(gnss_correction_relay_t *,uint8_t source,uint8_t cls,uin
   const uint8_t *,uint16_t,uint64_t received_us,uint8_t time_valid,uint32_t source_epoch);
 int gnss_relay_open(gnss_correction_relay_t *,const uint8_t host_nonce[16],
   const uint8_t expected_uid[5],uint32_t expected_target_epoch,uint64_t now_us);
+/* Fresh sequenced host liveness, independent of caster/RTCM production.
+ * A duplicate may be ACKed but never renews the lease; IDs never wrap. */
+int gnss_relay_keepalive(gnss_correction_relay_t *,const uint8_t host_nonce[16],
+  const uint8_t expected_uid[5],uint32_t expected_target_epoch,uint32_t request_id,uint64_t now_us);
 /* target_epoch is a route/session generation, NOT GNSS source/config epoch.
  * An actual open-session retirement advances it. UINT32_MAX exhausts it and
  * fails closed until a new MCU boot/context. New client reads STATUS first.
  * Open sessions have a 3s idle lease: only new accepted forward-fragment
- * progress or first genuine TC of that still-current session refreshes it.
- * Duplicate OPEN/fragment, GGA/status reads and invalid traffic never refresh.
+ * progress, first genuine TC or a new sequenced heartbeat refreshes it.
+ * Duplicate OPEN/heartbeat/fragment, GGA/status reads and invalid traffic never refresh.
  * Expiry retires the session while preserving any HAL-owned frame until TC. */
 void gnss_relay_close(gnss_correction_relay_t *);
 int gnss_relay_fragment(gnss_correction_relay_t *,const uint8_t host_nonce[16],

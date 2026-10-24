@@ -10,6 +10,7 @@
 #include "fusion_output.h"
 #include "fusion_output_config.h"
 #include "runtime_budget.h"
+#include "runtime_tx_generation.h"
 #include "pps_pa15.h"
 #include "telemetry_v3.h"
 #include "wire_session.h"
@@ -38,7 +39,6 @@ static void Dual_Gnss_Report(uint32_t now);
 #endif
 
 #define IMU_BAUD_RATE 115200U
-#define UART_TX_QUEUE_SIZE 16U
 #define WHEEL_DEBOUNCE_MS 2U
 #define WHEEL_STABLE_SAMPLES 3U /* 1 kHz samples: first observation plus 2 ms stable */
 #define WHEEL_TIMEOUT_MS 500U
@@ -51,7 +51,10 @@ volatile uint16_t uart8_last_ndtr; volatile uint32_t uart8_consume_count; static
 static uint32_t rx_budget_hits, rx_overruns, loop_max_cycles, fusion_max_cycles, dwt_invalid;
 static volatile uint32_t rx_turns[3];
 static uint32_t rx_consumed[3], rx_poll_ms[3];
-static uint8_t rx_seen[3];
+static uint8_t rx_seen[3],rx_resync[3];
+/* RAM-only diagnostics: HOST, IMU, GNSS_A, GNSS_B. Root may read by ELF symbol. */
+runtime_rx_diagnostics_t uart_rx_diagnostics[4];
+volatile uint32_t uart_rx_cache_ccr;
 static volatile uint8_t uart_recovery_pending;
 static uart_rx_recovery_t sensor_rx_recovery[3];
 enum { RX_ABORT_IDLE, RX_ABORT_DMA_WAIT, RX_ABORT_DMA_DONE, RX_ABORT_UART_WAIT };
@@ -61,6 +64,8 @@ static PhysicalWheelSpeed physical_wheels; static WheelSpeedData wheel_speed;
 typedef struct{volatile uint32_t total,last_ms,period_ms,raw_fall,raw_rise,reject_width,reject_debounce,duplicate_irq;uint32_t previous_total;uint8_t stable_high,last_level,high_samples,low_samples;}wheel_counter_t;
 static wheel_counter_t wheel_left,wheel_right; static uint8_t imu_dma[256],f9p_a_dma[1024],f9p_b_dma[1024]; 
 static runtime_tx_queue_t tx_queue;
+static runtime_tx_generation_t tx_generation;
+static runtime_probe_pending_t tx_probe;
 static volatile uint8_t tx_busy, tx_done, tx_error;
 static uint32_t tx_started_ms;
 static uint32_t heading_frame_seq;
@@ -91,11 +96,10 @@ static void Clock_Reference_Report(uint32_t now);
 static void Evaluation_Clock(fusion_timing_snapshot_t *);
 static int Gnss_Measurement_Clock(unsigned,uint32_t,uint64_t,uint64_t *);
 static FusionPose_t pending_timed_pose;
-static wire_v3_header_t pending_timed_header;
-static uint32_t pending_loc_sequence,pending_head_sequence,pending_timed_due_ms;
-static uint8_t pending_timed_valid;
-static void Timed_State_Report(uint32_t now);
-static uint8_t uart1_rx_dma[256],uart1_rx_seen;
+static uint32_t pending_loc_sequence,pending_head_sequence;
+static __attribute__((noinline)) size_t Timed_State_Encode(uint8_t *,size_t);
+static uint8_t uart1_rx_dma[RUNTIME_UART_RX_DMA_BYTES],uart1_rx_seen,uart1_rx_resync;
+_Static_assert(RUNTIME_UART_RX_DMA_BYTES<=UINT16_MAX,"HAL DMA length must fit uint16");
 static volatile uint8_t uart1_rx_ready;
 static volatile uint32_t uart1_rx_turns;
 static volatile uint8_t uart1_rx_error,uart1_rx_aborting;
@@ -105,6 +109,10 @@ static wire_v3_stream_t probe_stream;
 static uint8_t can_boot_status;
 static void Probe_Consume(uint32_t now);
 static void Hello_Report(void);
+static void Gnss_Config_Audit_Report(uint32_t);
+#define REPORT_WIRE_BOUND(kind) (WIRE_PAYLOAD_##kind##_BYTES+WIRE_V3_HEADER_BYTES+WIRE_V3_CRC_BYTES+8U)
+static int Report_Ready(size_t bytes)
+{ return !tx_generation.pending && runtime_tx_report_ready(&tx_queue,bytes,HAL_GetTick()); }
 static int Wire_Send(uint8_t kind,const uint8_t *payload,size_t length,wire_v3_header_t header,int urgent);
 /* Each typed generation consumes its per-kind sequence before validation. */
 #define WIRE_REPORT(kind,name,value) do { \
@@ -129,6 +137,8 @@ static __attribute__((noinline)) void USART1_TxService(uint32_t now)
       if(kind==WIRE_KIND_PROBE_REPLY && inflight_probe_valid)
         wire_session_probe_delivered(&wire_session,inflight_probe_id,inflight_probe_m2);
     }
+    if(!tx_error && !suppress_inflight_completion)
+      runtime_tx_generation_completed(&tx_generation,&tx_queue.slots[tx_queue.tail],pps_pa15_clock_us());
     suppress_inflight_completion=0;inflight_probe_valid=0;
     runtime_tx_complete(&tx_queue, !tx_error);
     tx_busy = tx_done = tx_error = 0U;
@@ -141,35 +151,22 @@ static __attribute__((noinline)) void USART1_TxService(uint32_t now)
     suppress_inflight_completion=0;inflight_probe_valid=0;
     usart1_tx_error++;
   }
+  runtime_probe_admit(&tx_probe,&tx_queue,now);
+  runtime_tx_generation_admit(&tx_generation,&tx_queue,now);
   if (!tx_busy) {
     const runtime_tx_slot_t *slot = runtime_tx_front(&tx_queue, now);
     if (slot) {
       inflight_probe_valid=0;
-      /* A probe is the only kind restamped at queue head. Re-encode into the
-       * same slot before starting HAL; CRC/COBS work is bounded and remains
-       * part of timestamp uncertainty, not a physical TX edge timestamp. */
       runtime_tx_slot_t *mutable=(runtime_tx_slot_t *)(void *)slot;
-      uint8_t raw[WIRE_V3_RAW_CAPACITY];wire_v3_frame_t frame;
+      uint64_t start_us=pps_pa15_clock_us();
+      if(!runtime_tx_generation_start(&tx_generation,slot,start_us)) {
+        tx_queue.stale_drops++;runtime_tx_complete(&tx_queue,0);return;
+      }
       if(slot->kind==WIRE_KIND_PROBE_REPLY) {
-        wire_payload_probe_reply_t reply;
-        if(!wire_v3_decode(slot->data,slot->length-1U,raw,sizeof(raw),&frame) ||
-            frame.header.kind!=WIRE_KIND_PROBE_REPLY ||
-            !wire_schema_decode_probe_reply(frame.payload,frame.payload_length,&reply)) {
-          runtime_tx_complete(&tx_queue,0);return;
-        }
-        uint64_t m3=pps_pa15_clock_us();
-        if(m3<reply.m2_tick_us || m3-reply.m2_tick_us>200000U) {
+        if(!runtime_probe_encode_head(mutable,pps_pa15_clock_us(),&inflight_probe_id,&inflight_probe_m2)) {
           tx_queue.stale_drops++;runtime_tx_complete(&tx_queue,0);return;
         }
-        reply.m3_delta_us=(uint32_t)(m3-reply.m2_tick_us);
-        uint8_t payload[WIRE_PAYLOAD_PROBE_REPLY_BYTES];
-        size_t length=wire_schema_encode_probe_reply(payload,sizeof(payload),&reply);
-        if(!length){runtime_tx_complete(&tx_queue,0);return;}
-        size_t n=wire_v3_encode(mutable->data,sizeof(mutable->data),&frame.header,payload,length);
-        if(!n){runtime_tx_complete(&tx_queue,0);return;}
-        mutable->length=(uint16_t)n;
-        inflight_probe_valid=1;inflight_probe_id=frame.header.attempt_sequence;
-        inflight_probe_m2=reply.m2_tick_us;
+        inflight_probe_valid=1;
       }
       tx_done = tx_error = 0U;
       runtime_tx_mark_started(&tx_queue);
@@ -198,17 +195,27 @@ static void Localization_Report(void)
   fusion_heading_diag(&hi,&hd,&hv,&hc,&ha,&he,&hf,&hs);
   wire_payload_localization_t loc;
   telemetry_v3_localization(&loc,&p,hd,hv,hf);
-  uint32_t loc_sequence=wire_session.sequence[WIRE_KIND_LOCALIZATION];
-  uint32_t head_sequence=wire_session.sequence[WIRE_KIND_HEADING_FUSION];
-  WIRE_REPORT(LOCALIZATION,localization,loc);
+  pending_loc_sequence=wire_session.sequence[WIRE_KIND_LOCALIZATION];
+  pending_head_sequence=wire_session.sequence[WIRE_KIND_HEADING_FUSION];
+  wire_v3_header_t lh=wire_session_header(&wire_session,WIRE_KIND_LOCALIZATION,pps_pa15_clock_us());
+  wire_v3_header_t hh=wire_session_header(&wire_session,WIRE_KIND_HEADING_FUSION,pps_pa15_clock_us());
+  wire_v3_header_t th=wire_session_header(&wire_session,WIRE_KIND_TIMED_STATE,pps_pa15_clock_us());
   wire_payload_heading_fusion_t head={.ts=p.timestamp_ms,.seq=heading_seq,
     .imu=hi,.dual=hd,.dual_valid=hv,.dual_carr=hc,.dual_age=ha,.error=he,
     .fused=p.fused_heading_valid?hf:NAN,.source=telemetry_v3_heading_source(hs)};
-  WIRE_REPORT(HEADING_FUSION,heading_fusion,head);
-  if(pending_timed_valid)tx_queue.stale_drops++;
-  pending_timed_pose=p;pending_loc_sequence=loc_sequence;pending_head_sequence=head_sequence;
-  pending_timed_header=wire_session_header(&wire_session,WIRE_KIND_TIMED_STATE,pps_pa15_clock_us());
-  pending_timed_due_ms=HAL_GetTick()+7U;pending_timed_valid=1;
+  pending_timed_pose=p;
+  uint8_t lp[WIRE_PAYLOAD_LOCALIZATION_BYTES],hp[WIRE_PAYLOAD_HEADING_FUSION_BYTES],tp[WIRE_PAYLOAD_TIMED_STATE_BYTES];
+  uint8_t lw[RUNTIME_LOC_WIRE_BYTES],hw[RUNTIME_HEAD_WIRE_BYTES],tw[RUNTIME_TIMED_WIRE_BYTES];
+  size_t nl=wire_schema_encode_localization(lp,sizeof(lp),&loc);
+  size_t nh=wire_schema_encode_heading_fusion(hp,sizeof(hp),&head);
+  size_t nt=Timed_State_Encode(tp,sizeof(tp));
+  nl=nl?wire_v3_encode(lw,sizeof(lw),&lh,lp,nl):0;
+  nh=nh?wire_v3_encode(hw,sizeof(hw),&hh,hp,nh):0;
+  nt=nt?wire_v3_encode(tw,sizeof(tw),&th,tp,nt):0;
+  /* One frozen generation, finite730B aggregate. LOC -> TIMED minimizes
+   * the host's unchanged20ms pairing interval; HEAD is independent diagnosis.
+   * No arbitrary7ms delay and no partial queue admission. */
+  (void)runtime_tx_generation_offer(&tx_generation,&tx_queue,lw,nl,tw,nt,hw,nh,HAL_GetTick());
 }
 
 static void UART_Recover(void);
@@ -247,6 +254,7 @@ int main(void)
    * it cannot consume their RX buffers or postpone an active fusion cycle. */
   uint8_t nonce[16];uint8_t nonce_valid=boot_nonce_generate(nonce);
   GPIO_Init(); DMA_Init();
+  uart_rx_cache_ccr=SCB->CCR; /* D-cache is not enabled by this application. */
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
   DWT->CYCCNT=0U; DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
   pps_pa15_init();
@@ -269,6 +277,7 @@ int main(void)
   can_available = (chassis_can_init(&hfdcan1, &hfdcan2) == 0U);
   can_boot_status=can_available?1U:2U;
   __HAL_UART_CLEAR_FLAG(&huart6, UART_CLEAR_OREF|UART_CLEAR_NEF|UART_CLEAR_PEF|UART_CLEAR_FEF);
+  rx_seen[0]=1;rx_poll_ms[0]=HAL_GetTick();
   if (HAL_UART_Receive_DMA(&huart6, imu_dma, sizeof(imu_dma)) != HAL_OK) Error_Handler();
   zed_f9p_init();
   mcu_time_ref_init(&mcu_reference,1);gnss_time_decode_init();gnss_time_decode_bind(&mcu_reference);
@@ -280,17 +289,21 @@ int main(void)
   zed_f9p_set_observer(Gnss_Time_Observer);
   fusion_pipeline_set_time_interfaces(Evaluation_Clock,Gnss_Measurement_Clock);
   if(pps_pa15_clock_ready()){zed_f9p_set_clock(pps_pa15_clock_us);yb_mra02_set_clock(pps_pa15_clock_us);}
+  rx_seen[1]=1;rx_poll_ms[1]=HAL_GetTick();
   if (HAL_UART_Receive_DMA(&huart2, f9p_a_dma, sizeof(f9p_a_dma)) != HAL_OK) Error_Handler();
+  rx_seen[2]=1;rx_poll_ms[2]=HAL_GetTick();
   if (HAL_UART_Receive_DMA(&huart3, f9p_b_dma, sizeof(f9p_b_dma)) != HAL_OK) Error_Handler();
   wire_session_init(&wire_session,nonce,nonce_valid);
   gnss_relay_wire_init(&gnss_relay_wire,&gnss_correction_relay,&wire_session,Relay_Wire_Send,0,HAL_GetTick());
   wire_v3_stream_init(&probe_stream);
+  uint64_t probe_arm_us=pps_pa15_clock_us();
   uart1_rx_ready=huart1.hdmarx && HAL_UART_Receive_DMA(&huart1,uart1_rx_dma,sizeof(uart1_rx_dma))==HAL_OK;
+  uart1_rx_seen=uart1_rx_ready && pps_pa15_clock_ready();uart1_rx_poll_us=probe_arm_us;
   Hello_Report();
   uint32_t start = HAL_GetTick();
   uint32_t next_wheel=start+10U, next_fusion=start+10U, next_localization=start+50U;
   uint32_t next_wheel_report=start+15U, next_f9p=start+225U, next_rtk=start+325U;
-  uint32_t next_time=start+725U;
+  uint32_t next_time=start+725U, next_audit=start+525U;
   uint32_t next_dual=start+425U, next_runtime=start+625U, next_alive=start+825U, next_nav=start+925U;
   for (;;) {
     uint32_t loop_tick=HAL_GetTick();
@@ -336,15 +349,26 @@ int main(void)
     }
     if (runtime_due(now, &next_localization, 50U, &localization_skipped)) Localization_Report();
     Clock_Reference_Report(now);
-    Timed_State_Report(now);
-    if (runtime_due(now, &next_wheel_report, 50U, &report_skipped)) Wheel_Report(now);
-    if (runtime_due(now, &next_f9p, 1000U, &report_skipped)) F9P_Diag_Report(now);
-    if (runtime_due(now, &next_rtk, 1000U, &report_skipped)) RTK_Diag_Report(now);
-    if (runtime_due(now, &next_dual, 1000U, &report_skipped)) Dual_Gnss_Report(now);
-    if (runtime_due(now, &next_runtime, 1000U, &report_skipped)) Runtime_Report(now);
-    if (runtime_due(now, &next_time, 1000U, &report_skipped)) Time_Report();
-    if (runtime_due(now, &next_nav, 1000U, &report_skipped)) Navigation_Report(now);
-    if (runtime_due(now, &next_alive, 1000U, &report_skipped)) Hello_Report();
+    /* Retain each nominal due while pressured, generate only with room.
+     * No extra payload queue: at most one periodic diagnostic per loop.
+     * runtime_due exposes skipped periods via report_skip after overload. */
+    uint8_t report_generated=0;
+#define DUE_REPORT(next,period,kind,call) do { \
+    USART1_TxService(HAL_GetTick()); now=HAL_GetTick(); \
+    runtime_report_roll_due(now,&next,period,&report_skipped); \
+    if(!report_generated && Report_Ready(REPORT_WIRE_BOUND(kind)) && \
+       runtime_due(now,&next,period,&report_skipped)) { call; report_generated=1; } \
+} while(0)
+    DUE_REPORT(next_wheel_report,50U,WHEEL,Wheel_Report(now));
+    DUE_REPORT(next_f9p,1000U,F9P_DIAG,F9P_Diag_Report(now));
+    DUE_REPORT(next_rtk,1000U,RTK_DIAG,RTK_Diag_Report(now));
+    DUE_REPORT(next_dual,1000U,DUAL_GNSS,Dual_Gnss_Report(now));
+    DUE_REPORT(next_audit,1000U,GNSS_CONFIG_AUDIT,Gnss_Config_Audit_Report(now));
+    DUE_REPORT(next_runtime,1000U,RUNTIME_DIAG,Runtime_Report(now));
+    DUE_REPORT(next_time,1000U,TIME_DIAG,Time_Report());
+    DUE_REPORT(next_nav,1000U,NAV_DIAG,Navigation_Report(now));
+    DUE_REPORT(next_alive,1000U,HELLO,Hello_Report());
+#undef DUE_REPORT
     USART1_TxService(HAL_GetTick());
     (void)HAL_IWDG_Refresh(&hiwdg1);
     uint32_t loop_cycles=DWT->CYCCNT-loop_began;
@@ -370,8 +394,9 @@ static void Wheel_Report(uint32_t now)
   WIRE_REPORT(WHEEL,wheel,v);
 }
 
-static uint32_t UART_Produced(unsigned index, UART_HandleTypeDef *u, uint16_t size, uint32_t now)
+static uint32_t UART_Produced(unsigned index, UART_HandleTypeDef *u, uint16_t size, uint32_t now,int *valid)
 {
+  *valid=0;
   uint32_t produced=rx_consumed[index];
   uint8_t stable=0U;
   uint32_t key=__get_PRIMASK(); __disable_irq();
@@ -380,17 +405,28 @@ static uint32_t UART_Produced(unsigned index, UART_HandleTypeDef *u, uint16_t si
     uint32_t tc_before=__HAL_DMA_GET_FLAG(u->hdmarx,__HAL_DMA_GET_TC_FLAG_INDEX(u->hdmarx));
     uint32_t remaining=__HAL_DMA_GET_COUNTER(u->hdmarx);
     uint32_t tc_after=__HAL_DMA_GET_FLAG(u->hdmarx,__HAL_DMA_GET_TC_FLAG_INDEX(u->hdmarx));
-    if (tc_before!=tc_after) continue;
-    produced=runtime_dma_total(turns,remaining,size,tc_after!=0U);
+    if(!runtime_dma_observation(turns,tc_before,remaining,tc_after,size,&produced))continue;
     stable=1U; break;
   }
   if (!key) __enable_irq();
-  if (!stable) { rx_budget_hits++; return rx_consumed[index]; }
+  if (!stable) {
+    rx_budget_hits++;rx_overruns++;rx_resync[index]=1;
+    runtime_rx_record(&uart_rx_diagnostics[index+1U],RUNTIME_RX_SNAPSHOT_UNSTABLE,0,(uint64_t)now*1000U,(uint64_t)now*1000U);
+    return rx_consumed[index];
+  }
+  *valid=1;
+  if(rx_resync[index]){rx_consumed[index]=produced;rx_seen[index]=1;rx_poll_ms[index]=now;rx_resync[index]=0;
+    if(!index)yb_mra02_context_init(&imu1_context);else zed_f9p_reset_stream(index==1U?F9P_A:F9P_B);
+    return produced;
+  }
   uint32_t count=produced-rx_consumed[index];
   /* Exact wrap counters plus a wall-time guard: a long IRQ/main stall may hide
    * multiple hardware wraps. Discard ambiguity instead of parsing stale bytes. */
   uint32_t max_poll_gap_ms=(uint32_t)size*10000U/115200U;
   if (count>=size || (rx_seen[index] && (uint32_t)(now-rx_poll_ms[index])>=max_poll_gap_ms)) {
+    uint32_t reason=(count>=size?RUNTIME_RX_CAPACITY:0U) |
+      ((rx_seen[index] && (uint32_t)(now-rx_poll_ms[index])>=max_poll_gap_ms)?RUNTIME_RX_POLL_GAP:0U);
+    runtime_rx_record(&uart_rx_diagnostics[index+1U],reason,count,(uint64_t)rx_poll_ms[index]*1000U,(uint64_t)now*1000U);
     rx_consumed[index]=produced;
     if (!index) yb_mra02_context_init(&imu1_context);
     else zed_f9p_reset_stream(index==1U?F9P_A:F9P_B);
@@ -409,14 +445,23 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *u)
 static uint16_t UART_CopyChunk(unsigned index, UART_HandleTypeDef *u, const uint8_t *buffer,
                                uint16_t capacity, uint8_t *scratch, uint16_t maximum, uint32_t now)
 {
-  uint32_t produced=UART_Produced(index,u,capacity,now);
+  (void)now;
+  uint8_t precise=pps_pa15_clock_ready();
+  uint64_t copy_before=precise?pps_pa15_clock_us():(uint64_t)HAL_GetTick()*1000U;
+  int valid=0;uint32_t produced=UART_Produced(index,u,capacity,HAL_GetTick(),&valid);
+  if(!valid)return 0U;
   uint32_t start=rx_consumed[index], available=produced-start;
   uint16_t count=available>maximum?maximum:(uint16_t)available;
   for (uint16_t i=0U;i<count;++i) scratch[i]=buffer[(start+i)%capacity];
   /* DMA continues during the copy. Validate the entire source interval after
    * copying; only stable private bytes are ever passed into a parser. */
-  uint32_t after=UART_Produced(index,u,capacity,now);
-  if (rx_consumed[index]!=start || (uint32_t)(after-start)>=capacity) return 0U;
+  uint32_t after=UART_Produced(index,u,capacity,HAL_GetTick(),&valid);
+  if(!valid || rx_consumed[index]!=start)return 0U;
+  uint64_t copy_after=precise?pps_pa15_clock_us():(uint64_t)HAL_GetTick()*1000U;
+  uint64_t sensor_guard=(uint64_t)((uint32_t)capacity*10000U/115200U)*1000U;
+  if(!runtime_rx_copy_safe_limit(after,start,capacity,copy_before,copy_after,sensor_guard,&uart_rx_diagnostics[index+1U])) {
+    rx_consumed[index]=after;rx_resync[index]=1;rx_overruns++;return 0U;
+  }
   if (available>count) rx_budget_hits++;
   return count;
 }
@@ -473,8 +518,32 @@ static void Dual_Gnss_Report(uint32_t now)
     .current_carr=b->rel_carr_soln,.baseline_mm=b->last_valid_baseline_mm,
     .rel_heading_1e5deg=b->last_valid_rel_heading_1e5deg,.vehicle_heading_1e5deg=b->last_valid_vehicle_heading_1e5deg,
     .last_valid_carr=b->last_valid_carr,.age_ms=b->relpos_last_valid_count?now-b->last_valid_tick_ms:UINT32_MAX,
-    .fresh=zed_f9p_heading_is_fresh(F9P_B,now)};
+    .fresh=zed_f9p_heading_is_fresh(F9P_B,now),
+    .raw_count=b->raw_relpos_count,.raw_flags=b->raw_relpos_flags,.raw_baseline_mm=b->raw_relpos_baseline_mm,
+    .raw_rel_heading_1e5deg=b->raw_relpos_heading_1e5deg,.raw_acc_heading_1e5deg=b->raw_relpos_accuracy_1e5deg,
+    .raw_itow_ms=b->raw_relpos_itow_ms,.raw_age_ms=b->raw_relpos_count?now-b->raw_relpos_received_ms:UINT32_MAX,
+    .reject_reason=b->raw_relpos_reject_reason |
+      ((b->raw_relpos_count && b->raw_relpos_accuracy_1e5deg>FUSION_DUAL_MAX_ACCURACY_1E5DEG)?ZED_RELPOS_REJECT_FUSION_ACCURACY:0U) |
+      ((b->raw_relpos_count && (uint32_t)(now-b->raw_relpos_received_ms)>ZED_F9P_DATA_MAX_AGE_MS)?ZED_RELPOS_REJECT_STALE:0U)};
   WIRE_REPORT(DUAL_GNSS,dual_gnss,v);
+}
+/* One group each second, rotating A/B over all six read-only groups.
+ * Unknown/failed reads never claim values as valid configuration evidence. */
+static void Gnss_Config_Audit_Report(uint32_t now)
+{
+  static uint8_t cursor;
+  unsigned source=cursor%2U,group=cursor/2U;cursor=(uint8_t)((cursor+1U)%12U);
+  const gnss_relay_receiver_t *r=&gnss_correction_relay.receiver[source];
+  uint64_t tick=pps_pa15_clock_us(),received=r->audit_received_us[group];
+  uint8_t valid=(r->audit_valid&(1U<<group))!=0;
+  wire_payload_gnss_config_audit_t v={.source_id=(uint16_t)(10U+source),.source_epoch=r->source_epoch,
+    .group=(uint8_t)group,.status=r->audit_status[group],
+    .age_ms=received && tick>=received?(uint32_t)((tick-received)/1000U):UINT32_MAX,
+    .valid_mask=valid?(uint8_t)((1U<<gnss_audit_key_counts[group])-1U):0U,
+    .value0=r->audit_values[group][0],.value1=r->audit_values[group][1],
+    .value2=r->audit_values[group][2],.value3=r->audit_values[group][3],
+    .value4=r->audit_values[group][4],.value5=r->audit_values[group][5]};
+  (void)now;WIRE_REPORT(GNSS_CONFIG_AUDIT,gnss_config_audit,v);
 }
 static void RTK_Diag_Report(uint32_t now)
 {
@@ -612,7 +681,7 @@ static int Sensor_Rx_Start(void *context)
   uint16_t size=index==0U?sizeof(imu_dma):sizeof(f9p_a_dma);
   /* Prior DMA is proven quiescent. Reset consumer counters before a new DMA
    * may produce bytes, without invalidating the source again on every retry. */
-  rx_turns[index]=rx_consumed[index]=0;rx_seen[index]=0;
+  rx_turns[index]=rx_consumed[index]=0;rx_seen[index]=1;rx_poll_ms[index]=HAL_GetTick();rx_resync[index]=0;
   __HAL_UART_CLEAR_FLAG(u,UART_CLEAR_OREF|UART_CLEAR_NEF|UART_CLEAR_PEF|UART_CLEAR_FEF);
   int status=(int)HAL_UART_Receive_DMA(u,buffer,size);
   if(status==HAL_OK && index)
@@ -653,6 +722,9 @@ static int Relay_Wire_Send(uint8_t kind,const uint8_t *payload,size_t length,
   uint32_t request_id,uint8_t transaction,void *unused)
 {
   (void)unused;
+  uint32_t now=HAL_GetTick();USART1_TxService(now);
+  size_t raw=length+WIRE_V3_HEADER_BYTES+WIRE_V3_CRC_BYTES;
+  if(!Report_Ready(raw+raw/254U+2U))return 0;
   wire_v3_header_t h=wire_session_header(&wire_session,kind,pps_pa15_clock_us());
   if(transaction)h.attempt_sequence=request_id;
   return Wire_Send(kind,payload,length,h,0); /* probe alone owns urgent credit */
@@ -666,7 +738,7 @@ static void Hello_Report(void)
   for(unsigned i=0;i<3;++i)wire_v3_write_u32(v.device_uid+4U*i,uid[i]);
   WIRE_REPORT(HELLO,hello,v);
 }
-static uint32_t Probe_Produced(void)
+static int Probe_Produced(uint32_t *result)
 {
   uint32_t produced=uart1_rx_consumed;uint8_t stable=0;
   uint32_t key=__get_PRIMASK();__disable_irq();
@@ -675,12 +747,43 @@ static uint32_t Probe_Produced(void)
     uint32_t tc=__HAL_DMA_GET_FLAG(huart1.hdmarx,__HAL_DMA_GET_TC_FLAG_INDEX(huart1.hdmarx));
     uint32_t remaining=__HAL_DMA_GET_COUNTER(huart1.hdmarx);
     uint32_t after=__HAL_DMA_GET_FLAG(huart1.hdmarx,__HAL_DMA_GET_TC_FLAG_INDEX(huart1.hdmarx));
-    if(tc!=after)continue;
-    produced=runtime_dma_total(turns,remaining,sizeof(uart1_rx_dma),tc!=0U);stable=1;break;
+    if(!runtime_dma_observation(turns,tc,remaining,after,sizeof(uart1_rx_dma),&produced))continue;
+    stable=1;break;
   }
   if(!key)__enable_irq();
-  if(!stable)rx_budget_hits++;
-  return produced;
+  if(!stable){
+    rx_budget_hits++;rx_overruns++;uart1_rx_resync=1;
+    runtime_rx_record(&uart_rx_diagnostics[0],RUNTIME_RX_SNAPSHOT_UNSTABLE,0,0,0);
+    return 0;
+  }
+  *result=produced;return 1;
+}
+static uint32_t Probe_Read(uint8_t *scratch,uint16_t budget)
+{
+  uint64_t poll_us=pps_pa15_clock_us();
+  uint32_t produced;
+  if(!Probe_Produced(&produced)){wire_v3_stream_init(&probe_stream);return 0;}
+  uint64_t poll_after_us=pps_pa15_clock_us();
+  /* An untrusted snapshot or previously unavailable clock requires a stable
+   * discard/anchor observation before any new bytes may be parsed. The anchor
+   * remains seen: a later long gap must not bypass the capacity time guard. */
+  uint8_t reanchor=uart1_rx_resync || !uart1_rx_seen;
+  if(reanchor){uart1_rx_consumed=produced;uart1_rx_seen=0;uart1_rx_resync=0;
+    wire_v3_stream_init(&probe_stream);}
+  uint32_t previous_overruns=rx_overruns;
+  uint32_t count=runtime_rx_batch_diagnosed(produced,&uart1_rx_consumed,poll_us,poll_after_us,&uart1_rx_poll_us,
+    &uart1_rx_seen,sizeof(uart1_rx_dma),budget,&rx_overruns,&rx_budget_hits,&uart_rx_diagnostics[0]);
+  if(rx_overruns!=previous_overruns){wire_v3_stream_init(&probe_stream);return 0;}
+  if(reanchor)return 0;
+  uint32_t start=uart1_rx_consumed;
+  for(unsigned i=0;i<count;++i)scratch[i]=uart1_rx_dma[(start+i)%sizeof(uart1_rx_dma)];
+  uint32_t after;
+  if(!Probe_Produced(&after)){wire_v3_stream_init(&probe_stream);return 0;}
+  uint64_t copy_after_us=pps_pa15_clock_us();
+  if(!runtime_rx_copy_safe(after,start,sizeof(uart1_rx_dma),poll_us,copy_after_us,&uart_rx_diagnostics[0])) {
+    uart1_rx_consumed=after;wire_v3_stream_init(&probe_stream);rx_overruns++;return 0;
+  }
+  uart1_rx_consumed+=count;return count;
 }
 static __attribute__((noinline)) void Probe_Consume(uint32_t now)
 {
@@ -696,37 +799,27 @@ static __attribute__((noinline)) void Probe_Consume(uint32_t now)
   if(!uart1_rx_ready) {
     if((int32_t)(now-uart1_rx_retry_ms)<0)return;
     /* Restart RX only after nonblocking abort completion. */
-    uart1_rx_turns=uart1_rx_consumed=0;uart1_rx_seen=0;uart1_rx_error=0;
+    uart1_rx_turns=uart1_rx_consumed=0;uart1_rx_seen=0;uart1_rx_resync=0;uart1_rx_error=0;
     wire_v3_stream_init(&probe_stream);
     __HAL_UART_CLEAR_FLAG(&huart1,UART_CLEAR_OREF|UART_CLEAR_NEF|UART_CLEAR_PEF|UART_CLEAR_FEF);
+    uint64_t arm_us=pps_pa15_clock_us();
     uart1_rx_ready=huart1.hdmarx && HAL_UART_Receive_DMA(&huart1,uart1_rx_dma,sizeof(uart1_rx_dma))==HAL_OK;
+    uart1_rx_seen=uart1_rx_ready && pps_pa15_clock_ready();uart1_rx_poll_us=arm_us;
     uart1_rx_retry_ms=now+100U;
     if(!uart1_rx_ready)return;
   }
   if(!pps_pa15_clock_ready()) {
     /* Without the independent microsecond clock, modulo DMA wrap safety
      * cannot be established. Never label HAL milliseconds as microseconds. */
-    uart1_rx_consumed=Probe_Produced();uart1_rx_seen=0;
+    uint32_t produced;if(Probe_Produced(&produced))uart1_rx_consumed=produced;
+    uart1_rx_seen=0;
     wire_v3_stream_init(&probe_stream);return;
   }
-  uint64_t poll_us=pps_pa15_clock_us();
-  uint32_t produced=Probe_Produced();uint8_t scratch[64];
-  uint64_t poll_after_us=pps_pa15_clock_us();
-  uint32_t previous_overruns=rx_overruns;
-  uint32_t count=runtime_rx_batch(produced,&uart1_rx_consumed,poll_us,poll_after_us,&uart1_rx_poll_us,
-    &uart1_rx_seen,sizeof(uart1_rx_dma),sizeof(scratch),&rx_overruns,&rx_budget_hits);
-  if(rx_overruns!=previous_overruns)wire_v3_stream_init(&probe_stream);
-  uint32_t start=uart1_rx_consumed;
-  for(unsigned i=0;i<count;++i)scratch[i]=uart1_rx_dma[(start+i)%sizeof(uart1_rx_dma)];
-  uint32_t after=Probe_Produced();
-  if(!runtime_rx_copy_valid(after,start,sizeof(uart1_rx_dma))) {
-    uart1_rx_consumed=after;wire_v3_stream_init(&probe_stream);rx_overruns++;return;
-  }
-  uart1_rx_consumed+=count;
+  uint8_t scratch[64];uint32_t count=Probe_Read(scratch,sizeof(scratch));
   for(unsigned i=0;i<count;++i) {
     wire_v3_frame_t frame;
-    /* Max127B fragment crosses healthy64B polls; >=2000us unobserved polling
-     * still discards DMA ambiguity. No unrestricted774B input parsing. */
+    /* Max127B fragment crosses healthy64B polls; capacity-derived8ms
+     * guard still discards DMA ambiguity. No unrestricted774B input parsing. */
     if(wire_v3_stream_feed_bounded(&probe_stream,scratch[i],126U,&frame)) {
       uint64_t m2=pps_pa15_clock_us();
       Gnss_Support_Service(m2);
@@ -753,12 +846,9 @@ static __attribute__((noinline)) void Probe_Consume(uint32_t now)
         gnss_time_config_phase_t phase=gnss_time_config_phase_evidence(&gnss_time_configuration,m2);
         wire_session_probe_bind(&wire_session,mcu_reference.source_epoch,phase.configuration_epoch,m2);
         wire_v3_header_t header=wire_session_reply_header(&wire_session,frame.header.attempt_sequence);
-        /* Reserve worst-case delta varint bytes at admission. Queue-head
-         * restamping replaces this placeholder before any HAL transmission. */
-        reply.m3_delta_us=200000U;
-        uint8_t payload[WIRE_PAYLOAD_PROBE_REPLY_BYTES];
-        size_t n=wire_schema_encode_probe_reply(payload,sizeof(payload),&reply);
-        Wire_Send(WIRE_KIND_PROBE_REPLY,payload,n,header,1);
+        /* Internal fixed metadata only. Queue-head m3 and the sole
+         * Protobuf/COBS encode happen when the frame can actually start. */
+        (void)runtime_probe_offer(&tx_probe,&tx_queue,&header,&reply,HAL_GetTick());
       }
     }
   }
@@ -787,7 +877,8 @@ static void Time_Core_Service(uint32_t now)
     uint64_t difference=elapsed>expected?elapsed-expected:expected-elapsed;
     if(current<previous_counter_us || difference>3000U) {
       uint32_t next_epoch=mcu_reference.counter_epoch+1U;
-      runtime_tx_purge_pending(&tx_queue);pending_timed_valid=0;
+      runtime_tx_purge_pending(&tx_queue);
+      runtime_tx_generation_cancel(&tx_generation,&tx_queue);runtime_probe_cancel(&tx_probe,&tx_queue);
       gnss_relay_wire_reset(&gnss_relay_wire);
       suppress_inflight_completion=tx_busy;
       (void)wire_session_rotate_counter(&wire_session,next_epoch);
@@ -869,7 +960,8 @@ static int Gnss_Measurement_Clock(unsigned source,uint32_t tow,uint64_t now,uint
 }
 static void Clock_Reference_Report(uint32_t now)
 {
-  if(!runtime_report_due(&clock_ref_tracker,now,mcu_reference.map_sequence))return;
+  if(!runtime_report_due(&clock_ref_tracker,now,mcu_reference.map_sequence) ||
+     !Report_Ready(REPORT_WIRE_BOUND(CLOCK_REF)))return;
   /* Latest-only immutable scalar copy; no queue/history of old mappings. */
   const mcu_time_ref_t *s=&mcu_reference;
   wire_payload_clock_ref_t v;telemetry_v3_clock_ref(&v,s);
@@ -900,11 +992,4 @@ static __attribute__((noinline)) size_t Timed_State_Encode(uint8_t *payload,size
     .input_uncertainty_known=t->input_uncertainty_known,.input_uncertainty_ns=t->input_uncertainty_ns};
   TIMED_INPUT(imu_raw,t->imu_raw);TIMED_INPUT(imu_euler,t->imu_euler);TIMED_INPUT(wheel,t->wheel);TIMED_INPUT(gnss_aid,t->gnss_aid);
   return wire_schema_encode_timed_state(payload,capacity,&v);
-}
-static __attribute__((noinline)) void Timed_State_Report(uint32_t now)
-{
-  if(!pending_timed_valid || (int32_t)(now-pending_timed_due_ms)<0)return;
-  pending_timed_valid=0;
-  uint8_t payload[WIRE_PAYLOAD_TIMED_STATE_BYTES];size_t n=Timed_State_Encode(payload,sizeof(payload));
-  (void)Wire_Send(WIRE_KIND_TIMED_STATE,payload,n,pending_timed_header,0);
 }
