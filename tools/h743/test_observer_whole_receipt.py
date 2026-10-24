@@ -49,6 +49,18 @@ class WholeReceiptTests(unittest.TestCase):
         self.assertNotIn('flash_manifest_sha256',receipt);self.assertEqual(receipt['full_flash_sha256'],self.pub['full_flash_sha256'])
         plan={'contract':self.c,'contract_sha256':self.pub['contract_sha256']}
         self.assertTrue(whole.verify_runtime(plan,self.pub,receipt,now=105.1)['runtime_build_verified'])
+    def test_v2_no_backup_receipt_cross_verifies_with_actual_publisher(self):
+        self.c.update(schema='h743-whole-application-publication-v2',execution_policy=dict(m.WHOLE_POLICY))
+        self.pub.update(schema='h743-whole-application-result-v2',execution_policy=dict(m.WHOLE_POLICY))
+        self.finalize();receipt=self.receipt()
+        plan={'contract':self.c,'contract_sha256':self.pub['contract_sha256']}
+        self.assertTrue(whole.verify_runtime(plan,self.pub,receipt,now=105.1)['runtime_build_verified'])
+        for owner in (self.c,self.pub):
+            owner['execution_policy']['automatic_rollback']=True
+            self.finalize();self.rejected()
+            owner['execution_policy']['automatic_rollback']=False
+    def test_v2_result_cannot_masquerade_as_historical_v1(self):
+        self.pub['schema']='h743-whole-application-result-v2';self.rejected()
     def test_legacy_missing_keys_are_not_required(self):
         for name in ('flash_manifest','expected_mcu_uid','proto_sha256'):self.assertNotIn(name,self.c)
         self.assertEqual(self.receipt()['mcu_uid'],'1'*24)

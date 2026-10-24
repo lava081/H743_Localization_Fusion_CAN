@@ -10,7 +10,7 @@ PA15 PPS使用同源GNSS/TP5证据、实际probe发送账本和一次coarse UTC 
 无合格seed或证据失效时明确撤销TAI/UTC资格。总物理误差界仍未知，源码/离线通过不等同在线同步验收。
 
 维护本工程先阅读 [AGENT.md](AGENT.md)。本工程与 ROS 主项目同属 Intelligent-Autonomous-Vehicle Git 仓库，修改和
-发布必须分别保留 MCU 源码快照、构建 ID、测试记录与可回滚固件。
+发布必须分别保留 MCU 源码快照、构建 ID、测试记录与所选固件；后续发布不备份旧 Flash，也不承诺自动回滚。
 
 ## 运行中补偿和 RTK
 
@@ -101,7 +101,7 @@ python3 tests/test_host_contract.py --replay build/validation/host/test_navigati
 
 仅调试固件包含带 60 秒最大租期的 SWD GNSS 屏蔽邮箱；正式固件不存在该可写符号。使用方式见协议文档。默认禁用不参与融合的第二路 IMU 软串口，以避免约十万次/秒的潜在定时中断；启用前需实测采样抖动与 MCU 负载。
 
-## 部署与回滚
+## 部署与失败处置
 
 当前 H743 的 `0x08000000..0x081fffff` 共 2 MiB 用户 Flash 只存放一个从
 `0x08000000` 启动的完整应用，没有独立 bootloader、EEPROM 仿真、参数或标定分区。
@@ -109,7 +109,7 @@ python3 tests/test_host_contract.py --replay build/validation/host/test_navigati
 `FF` 字节为偏移 110035；早期候选 BIN 为 170760 字节，实际此次发布的 BIN 为
 171392 字节。此次完整 2 MiB 读回已逐字核对为所选 BIN 加剩余空间 `FF`；
 后续发布仍以各自所选 BIN 的实际长度和全片核验结果为准。
-按用户确认，后续默认采用**整片擦除 → 写入指定 BIN → 全片核验 BIN + FF**，
+按用户确认，后续默认采用**不备份旧 Flash → 整片擦除 → 写入指定 BIN → 全片核验 BIN + FF**，
 不再保留无用途的旧尾部数据；若以后增加持久化分区，须先调整该约定。
 
 正常部署顺序：
@@ -117,8 +117,7 @@ python3 tests/test_host_contract.py --replay build/validation/host/test_navigati
 1. 车辆停稳、驱动禁用并允许定位中断；保持唯一控制发送源，暂停 H743 串口读取。
    核对探针/MCU UID、实际 2 MiB 容量、RDP=`0xaa`、bank 未交换及保护/启动选项。
    固件、公共 `protocol/h743/v3/h743.proto`、主机生成消息及消费者必须配套审核。
-2. 读取一次完整 2 MiB，保存本次真实备份及 SHA256，供失败恢复。这是备份读取，
-   与后面的最终验证读回分开计数。
+2. 不读取或保存旧 Flash 备份。复核新鲜维护门控及身份后，持久化擦写意图。
 3. 调用已审 RAM 算法的 `EraseChip` **一次**，覆盖 bank1、bank2；随后只写指定 BIN
    （空洞和最后一页补 `FF`）。不调用会额外解锁选项的 `target.mass_erase()`，
    不按两个 bank 重复调用同一个已覆盖两 bank 的 `erase_all()`，不让写入器再次擦除。
@@ -128,10 +127,12 @@ python3 tests/test_host_contract.py --replay build/validation/host/test_navigati
    Flash 读回通过只证明镜像，不能代替运行和传感器验收。
 
 整片范围仅限上述用户 Flash；不擦写 OTP、系统 ROM、UID 或选项字节。保护状态异常
-直接停止，不自动解除读保护。任一步写入失败，仅在 UID/选项仍匹配时用本次完整备份
-恢复并核验；恢复失败须暂停并确认 `HALTED`，保留证据，不忙循环重刷。无法确认暂停时
-明确标记状态未知并交现场处置，不宣称已受控。信号中止只在完整 SWD 传输
-边界处理，进入擦写后延后至镜像或回滚已验证，避免打断有待收应答的 CMSIS-DAP 命令。
+直接停止，不自动解除读保护。失败不进行额外整片读取、自动回滚、重复擦除或写入；
+保留首次阶段故障快照及日志，由 root 负责后续恢复。身份/选项仍匹配时暂停并读回
+确认 `HALTED`，保留临时调试看门狗冻结；无法确认时明确标记状态未知，不能宣称
+已受控。即使准备或 Init 失败且未调用擦除，也没有旧镜像基准可证明内容未变。
+信号中止在完整 SWD 传输边界处理，擦写开始后延后至最终验证或受控失败处置，
+避免打断有待收应答的 CMSIS-DAP 命令。
 
 本机简化入口（2026-10-24已完成一次实板整片发布和完整读回；不要为更换流程重烧已正确的镜像）：
 
@@ -142,7 +143,9 @@ python3 /home/nvidia/Intelligent-Autonomous-Vehicle/H743_Localization_Fusion_CAN
 ```
 
 省略 `--execute` 仅校验离线合同，不接触设备。合同模板为本工程 `tools/h743/whole-application-contract.TEMPLATE.json`；须绑定选定 BIN、配套主机 ABI、实际身份、
-EraseChip 审核及当前现场门控，模板本身不能直接烧录。入口复用同目录固定 SHA 的
+EraseChip 审核及当前现场门控，模板本身不能直接烧录。新执行合同为 v2，必须明确
+`execution_policy`：`prewrite_flash_backup=false`、`automatic_rollback=false`、
+`failure_action=root_owned_halt_or_unknown`。旧 v1 合同仅用于只读核对历史收据，不能执行。入口复用同目录固定 SHA 的
 `h743_flash_publisher_sector.py` 中已审身份/只读/复位 backend，**不调用其扇区擦除或补丁路径**。
 
 已确认的工具注意事项：本机 pyOCD 显式系统复位枚举是 `SYSRESETREQ`，不是
@@ -154,18 +157,28 @@ PR=4、RLR=2000、SR=0，不能把暂停冻结当作停用运行看门狗。
 仿真已证实；上述整片入口不调用该函数，也无需扇区补丁。此前一次长读回失败已通过
 新读回证明完整旧备份恢复；这些历史问题与此次整片发布结果分别记录。
 
-2026-10-24此次发布记录见本机忽略产物
-[result.json](../.runtime/evidence/firmware-deployment/20261024-rng-attempt2/publication/result.json)，
-SHA256 `96707cdf417b59a4d94d6d5578b8e458f3f2152e15002a3056b19a427bf51c76`。
-记录显示一次 EraseChip API 调用完成两 bank 擦除、指定 BIN 写入及复位后完整 2 MiB
-逐字核验；API 调用计数不等于独立硬件捕获。BIN SHA256 为
-`e59a21520e03f1dc33d7e382086ec9b62d70a91cbc0f1ea3061ce147e748a90e`，
+2026-10-24当前 sync2 发布记录见本机忽略产物
+[result.json](../.runtime/evidence/firmware-deployment/20261024-sync2-final/publication/result.json)，
+SHA256 `2b342240b3726e7b1ba30309d6d615287d93b647acc21f85539a3f1a4cbce093`。
+构建为 `ins-pb-v3-sync2-20261024`，记录 `flash_verified=true`，一次 EraseChip API
+调用完成两 bank 擦除、指定 BIN 写入及复位后完整 2 MiB 逐字核验；API 调用计数不等于
+独立硬件捕获。BIN SHA256 为
+`45d5fe3bd38cc76472c2e73b768b3d876dec105bd7b92c7f9cb79a210c401cc0`，
 完整 Flash SHA256 为
-`617ba276f76e66a4e4a545e734e9bd8ffc52c148b8483a356953e9b84a50b143`。
-运行看门狗读回为 PR=4、RLR=2000、SR=0，调试看门狗冻结值恢复为0。
-此发布记录的 `flash_verified=true`、`pair_complete=false`、`runtime_build_verified=false`；
-预期构建为 `ins-pb-v3-rng-20261024`。运行构建与原生主机配对、PPS/其他传感器资格
-及代表性负载验收仍在进行，不能由本次镜像核验推定通过。
+`47069e96a7ef0a1f8f98c94ba7c158f4820424b834043c4c908c9014b4968bf0`。
+运行看门狗读回为 PR=4、RLR=2000、SR=0，原调试看门狗冻结位已恢复。
+
+45 秒原生主机观测的
+[runtime_receipt.json](../.runtime/evidence/firmware-deployment/20261024-sync2-final/runtime-observation/runtime_receipt.json)
+SHA256 为 `cbcfc44013a5ed04325c980e89d3606808e1cc7a4f653950cbae14a0d58680e2`；
+新工具已通过只读 CLI 核对历史 v1 合同、发布日志和真实主机收据，
+`runtime_build_verified=true`、`pair_complete=false`。880/880 定位样本的
+`event_time_valid` 不等于 PPS 整数 UTC 关联或物理总误差已验收；当前 support 尚未获得资格、
+UTC 尚未确认，差分持续性仍在修复，其他传感器及代表性负载验收仍未完成。
+
+当前 sync2 发布沿用在用户新指令前已完成备份的历史 v1 流程；历史证据保留原样。
+此前 rng 发布及旧备份恢复记录属于历史，不能当作当前镜像或新流程验收。
+后续发布采用上述 v2 无备份约定，不为流程更新再次烧写当前已正确的镜像。
 
 在线 GNSS 数据、配置与差分全部经 H743 中继，退役 Jetson 直连 GNSS USB 路径。
 同一 H743 串口只允许原生接收器一个读取者；被动诊断优先使用 ROS/原生统计，不另开

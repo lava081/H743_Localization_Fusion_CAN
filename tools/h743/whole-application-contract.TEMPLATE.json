@@ -1,6 +1,11 @@
 {
-  "schema": "h743-whole-application-publication-v1",
+  "schema": "h743-whole-application-publication-v2",
   "template_not_executable": true,
+  "execution_policy": {
+    "prewrite_flash_backup": false,
+    "automatic_rollback": false,
+    "failure_action": "root_owned_halt_or_unknown"
+  },
   "user_flash_scope": {
     "base": 134217728,
     "bytes": 2097152,
@@ -82,7 +87,10 @@
     "probe/pydapaccess/interface/__init__.py": "bf11682ef24cbe96c1e653ba07f0acd6130833bb8629a89748c17809e4b9910c",
     "probe/pydapaccess/interface/interface.py": "28ead693921d3371d595eaf3c3a2ac165a50ba0c69b9be114754a5fd2090cdaf",
     "probe/pydapaccess/interface/common.py": "ad0c096b1a7ad98c048e15ce2cd77111d98458a74ca2e599c20dd500b624b619",
-    "probe/pydapaccess/interface/hidapi_backend.py": "d7d01f1a17afeade036aae4f862cbc82a232b5ba1c63e2aeb67fe6d9f5e1443c"
+    "probe/pydapaccess/interface/hidapi_backend.py": "d7d01f1a17afeade036aae4f862cbc82a232b5ba1c63e2aeb67fe6d9f5e1443c",
+    "core/soc_target.py": "dfbc7413d791d280e1617e5bdb5cd60664aa8dcdbe81cf7229915c8c1a50c498",
+    "core/core_registers.py": "5a819a7014c73844fc5500844e8e798b16cdafa3106a6565428bf61ce3e9a269",
+    "coresight/cortex_m_core_registers.py": "7865bcb8b4b133c1103ec7331bdd78c473f3a04f89585423414035677bbb884f"
   },
   "example_note": "Non-executable template. Select and independently review the exact firmware, host ABI, live identity and fresh maintenance guard, fill every descriptor, then remove template_not_executable in a new attempt-specific private contract."
 }

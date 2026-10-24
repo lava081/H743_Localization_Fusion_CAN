@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 spec=importlib.util.spec_from_file_location('whole',Path(__file__).with_name('h743_flash_application.py'));m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 
 def dependency_algorithm():
@@ -77,7 +78,7 @@ def fake_cpu_backend():
 class Fake:
  def __init__(self,plan,fail=False,rollback_fail=False):
   self.plan=plan;self.memory=bytearray(b'\x53'*m.SIZE);self.memory[0:8]=(0x24080000).to_bytes(4,'little')+(m.BASE+9).to_bytes(4,'little')
-  self.backup=bytes(self.memory);self.freeze=0x80000000;self.state='RUNNING';self.reads=0;self.erases=0;self.writes=[];self.fail=fail;self.rollback_fail=rollback_fail;self.mutation=False;self.cancel=False
+  self.backup=bytes(self.memory);self.freeze=0x80000000;self.state='RUNNING';self.reads=0;self.read_states=[];self.resets=0;self.erases=0;self.erase_chip_calls=0;self.writes=[];self.fail=fail;self.rollback_fail=rollback_fail;self.mutation=False;self.cancel=False
  def identity(self):return self.plan['identity']
  def options(self):return self.plan['options']
  def geometry(self):pass
@@ -89,12 +90,12 @@ class Fake:
   if self.cancel and not self.mutation:raise InterruptedError('cancel boundary')
  def mark_mutation_started(self):self.check_cancellation();self.mutation=True
  def cancellation_requested(self):return self.cancel
- def read_flash(self):self.reads+=1;return bytes(self.memory)
- def erase_application_once(self):self.state='HALTED';self.erases+=1;self.memory[:]=b'\xff'*m.SIZE
+ def read_flash(self):self.reads+=1;self.read_states.append((self.erases,len(self.writes),self.state));return bytes(self.memory)
+ def erase_application_once(self):self.state='HALTED';self.erases+=1;self.erase_chip_calls+=1;self.memory[:]=b'\xff'*m.SIZE
  def program_application(self,blob):
   self.writes.append(len(blob));self.memory[:len(blob)]=blob
   if self.fail and (len(self.writes)==1 or self.rollback_fail):raise RuntimeError('injected program failure')
- def reset_and_run(self):self.state='RUNNING'
+ def reset_and_run(self):self.resets+=1;self.state='RUNNING'
  def halt(self):self.state='HALTED'
  def halt_confirmed(self):self.halt()
 
@@ -106,16 +107,20 @@ class Tests(unittest.TestCase):
   image=(0x24080000).to_bytes(4,'little')+(m.BASE+9).to_bytes(4,'little')+b'\x23'*1550
   self.plan={'contract':{'expected_build':'new-app','abi_pass':{'sha256':'a'*64}},'contract_sha256':'b'*64,'image':image,'expected':image+b'\xff'*(m.SIZE-len(image)),'identity':{'probe_uid':'probe','mcu_uid':'01'*12,'device_id':'0x20036450','flash_size_kib':2048,'rdp':'0xaa','swap_bank':False},'options':{0x5200201c:0xaa00},'guard':guard}
  def tearDown(self):self.temp.cleanup()
- def test_normal_one_erase_one_bin_and_only_backup_plus_final_full_reads(self):
+ def test_normal_has_only_one_postwrite_running_verify_and_no_backup(self):
   f=Fake(self.plan);r=m.publish(self.plan,f,self.out)
-  self.assertTrue(r['flash_verified']);self.assertFalse(r['pair_complete']);self.assertEqual(f.erases,1);self.assertEqual(f.writes,[len(self.plan['image'])]);self.assertEqual(f.reads,2)
-  self.assertEqual(bytes(f.memory),self.plan['expected']);self.assertEqual((self.out/'fresh-full-backup.bin').read_bytes(),f.backup);self.assertEqual(f.freeze,0x80000000)
- def test_program_failure_restores_fresh_whole_backup(self):
+  self.assertTrue(r['flash_verified']);self.assertFalse(r['pair_complete'])
+  self.assertEqual(f.erases,1);self.assertEqual(f.writes,[len(self.plan['image'])])
+  self.assertEqual(f.read_states,[(1,1,'RUNNING')]);self.assertEqual(f.resets,1)
+  self.assertEqual(bytes(f.memory),self.plan['expected']);self.assertEqual(f.freeze,0x80000000)
+  self.assertFalse((self.out/'fresh-full-backup.bin').exists());self.assertNotIn('backup_sha256',r)
+ def test_program_failure_halts_without_backup_read_reset_or_retry(self):
   f=Fake(self.plan,fail=True);r=m.publish(self.plan,f,self.out)
-  self.assertFalse(r['flash_verified']);self.assertTrue(r['rollback_verified']);self.assertFalse(r['dirty']);self.assertEqual(f.erases,2);self.assertEqual(bytes(f.memory),f.backup);self.assertTrue(f.running());self.assertEqual(f.freeze,0x80000000)
- def test_failed_recovery_retains_manual_state_without_extra_erase_loop(self):
-  f=Fake(self.plan,fail=True,rollback_fail=True);r=m.publish(self.plan,f,self.out)
-  self.assertTrue(r['dirty']);self.assertFalse(r['rollback_verified']);self.assertEqual(f.erases,2);self.assertTrue(f.freeze&(1<<18));self.assertEqual(f.state,'HALTED')
+  self.assertFalse(r['flash_verified']);self.assertTrue(r['dirty'])
+  self.assertEqual(f.erases,1);self.assertEqual(f.writes,[len(self.plan['image'])])
+  self.assertEqual(f.reads,0);self.assertEqual(f.resets,0)
+  self.assertTrue(r['manual_halted_confirmed']);self.assertEqual(r['manual_recovery_owner'],'root')
+  self.assertEqual(f.state,'HALTED');self.assertTrue(f.freeze&(1<<18))
  def test_expired_guard_rejects_before_erase_and_restores_debug_bit(self):
   f=Fake(self.plan)
   with self.assertRaises(m.M.Reject):m.publish(self.plan,f,self.out,clock=lambda:self.now+1000)
@@ -147,7 +152,7 @@ class Tests(unittest.TestCase):
   backend,target=fake_cpu_backend();backend.read_directory=self.out;self.out.mkdir();target.fail_init=True;target.fail_cleanup=True
   with self.assertRaisesRegex(RuntimeError,'first_init_fault'):backend.erase_application_once()
   row=backend.algorithm_diagnostics[-1]
-  self.assertEqual(row['phase'],'erase.init');self.assertEqual(row['registers']['ipsr'],3);self.assertEqual(row['mmio']['CFSR'],0x8200)
+  self.assertEqual(backend.erase_chip_calls,0);self.assertEqual(row['phase'],'erase.init');self.assertEqual(row['registers']['ipsr'],3);self.assertEqual(row['mmio']['CFSR'],0x8200)
   self.assertIn('RCC_RSR',row['mmio']);self.assertGreaterEqual(row['snapshot_captured_monotonic'],row['phase_started_monotonic']);self.assertGreaterEqual(row['phase_elapsed_monotonic_seconds_before_snapshot'],0)
   self.assertFalse(any(x[0]=='cleanup' for x in target.calls));self.assertFalse(backend.ram_context_ready)
   target.fail_init=False;target.fail_cleanup=False
@@ -186,41 +191,64 @@ class Tests(unittest.TestCase):
   self.assertEqual(len([x for x in target.calls if x[:2]==('real_api_call',0x200000c9)]),1)
   self.assertEqual(len([x for x in target.calls if x[0]=='reset_and_halt']),1)
   self.assertEqual(len([x for x in target.calls if x[0]=='ram_load']),2)
- def test_postreset_read_failure_and_failed_rollback_verification_rehalt_running_target(self):
+ def test_postreset_verify_failure_rehalts_without_additional_flash_read_or_write(self):
   class CorruptRunningRead(Fake):
    def read_flash(self):
     value=super().read_flash()
-    return value if self.reads==1 else bytes([value[0]^1])+value[1:]
+    return bytes([value[0]^1])+value[1:]
   f=CorruptRunningRead(self.plan);r=m.publish(self.plan,f,self.out)
-  self.assertTrue(r['dirty']);self.assertFalse(r['rollback_verified']);self.assertTrue(r['manual_halted_confirmed']);self.assertEqual(f.state,'HALTED');self.assertTrue(f.freeze&(1<<18))
+  self.assertTrue(r['dirty']);self.assertEqual(f.erases,1);self.assertEqual(f.reads,1);self.assertEqual(f.resets,1);self.assertTrue(r['manual_halted_confirmed']);self.assertEqual(f.state,'HALTED');self.assertTrue(f.freeze&(1<<18))
  def test_halt_failure_is_owned_unknown_state_not_false_halted_claim(self):
   class HaltFailure(Fake):
    def program_application(self,blob):super().program_application(blob)
    def read_flash(self):
-    value=super().read_flash();return value if self.reads==1 else bytes([value[0]^1])+value[1:]
+    value=super().read_flash();return bytes([value[0]^1])+value[1:]
    def halt_confirmed(self):raise RuntimeError('injected halt readback unavailable')
   f=HaltFailure(self.plan);r=m.publish(self.plan,f,self.out)
   self.assertTrue(r['dirty']);self.assertFalse(r['manual_halted_confirmed']);self.assertIn('manual_state_unknown',r);self.assertEqual(r['manual_recovery_owner'],'root')
+ def test_old_execute_and_ambiguous_v2_policy_reject_before_artifact_or_hardware_access(self):
+  contract=Path(self.temp.name)/'contract.json'
+  for schema,policy in [('h743-whole-application-publication-v1',None),
+                        ('h743-whole-application-publication-v2',None),
+                        ('h743-whole-application-publication-v2',dict(m.EXECUTION_POLICY,automatic_rollback=True))]:
+   with self.subTest(schema=schema,policy=policy):
+    raw=json.dumps({'schema':schema,'user_flash_scope':m.SCOPE,'execution_policy':policy}).encode()
+    contract.write_bytes(raw)
+    with self.assertRaises(m.M.Reject):m.load(contract,m.sha(raw),execute=True)
  def test_protection_registers_checked_beyond_metadata_labels(self):
   path=Path(__file__).parent/'fixtures/h743_identity.json';import json
   identity=json.loads(path.read_text());m.validate_identity(identity)
   for address,value in [('0x5200201c','0xbc6bbf0'),('0x5200201c','0x8bc6aaf0'),('0x52002038','0xfe'),('0x5200201c','0xbc6aae0')]:
    bad=copy.deepcopy(identity);bad['registers'][address]=value
    with self.assertRaises(m.M.Reject):m.validate_identity(bad)
- def test_prepare_failure_does_not_trigger_destructive_whole_rollback(self):
+ def test_prepare_failure_halts_without_claiming_unchanged_or_trying_reset(self):
   class PreparationFailure(Fake):
    flash_change_possible=False
    def erase_application_once(self):raise RuntimeError('clean baseline rejected before flash init')
   f=PreparationFailure(self.plan);r=m.publish(self.plan,f,self.out)
-  self.assertFalse(r['flash_verified']);self.assertFalse(r['dirty']);self.assertTrue(r['no_flash_change_recovery_verified'])
-  self.assertEqual(f.erases,0);self.assertEqual(f.writes,[]);self.assertEqual(bytes(f.memory),f.backup);self.assertTrue(f.running())
- def test_unexpected_flash_difference_after_init_failure_cannot_claim_unchanged(self):
-  class InitFailureDifferentRead(Fake):
-   flash_change_possible=False
-   def erase_application_once(self):
-    self.memory[0]^=1;raise RuntimeError('init failed and later bytes untrusted')
-  f=InitFailureDifferentRead(self.plan);r=m.publish(self.plan,f,self.out)
-  self.assertTrue(r['dirty']);self.assertFalse(r.get('no_flash_change_recovery_verified',False));self.assertTrue(r['manual_halted_confirmed']);self.assertEqual(f.erases,0)
+  self.assertFalse(r['flash_verified']);self.assertFalse(r['flash_change_possible']);self.assertTrue(r['dirty']);self.assertEqual(r['erase_chip_calls'],0)
+  self.assertNotIn('no_flash_change_recovery_verified',r)
+  self.assertEqual(f.erases,0);self.assertEqual(f.writes,[]);self.assertEqual(f.reads,0)
+  self.assertEqual(f.resets,0);self.assertTrue(r['manual_halted_confirmed'])
+  self.assertTrue(f.freeze&(1<<18));self.assertEqual(r['manual_recovery_owner'],'root')
+ def test_final_journal_failure_preserves_dirty_and_halts_after_verified_write(self):
+  original=m.persist;failed=False
+  def fail_final_once(directory,name,value):
+   nonlocal failed
+   if name=='result.json' and isinstance(value,dict) and value.get('flash_verified') and not failed:
+    failed=True
+    raise OSError('injected final journal failure')
+   return original(directory,name,value)
+  f=Fake(self.plan)
+  with patch.object(m,'persist',side_effect=fail_final_once):r=m.publish(self.plan,f,self.out)
+  self.assertTrue(failed);self.assertTrue(r['dirty']);self.assertFalse(r['flash_verified'])
+  self.assertTrue(r['manual_halted_confirmed']);self.assertEqual(r['manual_recovery_owner'],'root')
+  self.assertEqual(f.state,'HALTED');self.assertTrue(f.freeze&(1<<18))
+  self.assertEqual(f.erases,1);self.assertEqual(f.writes,[len(self.plan['image'])])
+  self.assertEqual(f.reads,1);self.assertEqual(f.resets,1)
+  self.assertNotIn('REJECTED_BEFORE_FLASH_CHANGE',r['events'])
+  saved=json.loads((self.out/'result.json').read_text())
+  self.assertTrue(saved['dirty']);self.assertFalse(saved['flash_verified'])
  def test_runtime_receipt_binds_sole_host_and_new_boot_not_just_build_label(self):
   r=m.publish(self.plan,Fake(self.plan),self.out);now=time.time()
   receipt={'source':'sole_h743_native','abi_pass_sha256':'a'*64,'publication_contract_sha256':'b'*64,'hello_build':'new-app','runtime_build':'new-app','hello_boot_nonce':'ab'*16,'runtime_boot_nonce':'ab'*16,'host_pid':42,'observed_at_unix':now}

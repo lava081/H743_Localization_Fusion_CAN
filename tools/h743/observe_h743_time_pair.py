@@ -153,6 +153,10 @@ def sole_host(prefix, inventory, requested_pid=None):
     return candidates[0]
 
 
+WHOLE_SCHEMAS = ('h743-whole-application-publication-v1', 'h743-whole-application-publication-v2')
+WHOLE_POLICY = dict(prewrite_flash_backup=False, automatic_rollback=False,
+                    failure_action='root_owned_halt_or_unknown')
+
 WHOLE_SCOPE = dict(base=0x08000000, bytes=2 * 1024 * 1024,
                    purpose='application_only', tail='ff', erase_authorized=True)
 
@@ -168,12 +172,15 @@ def bound_bytes(row, maximum=16 * 1024 * 1024):
 
 def whole_binding(contract, publication, abi_sha):
     """Cold, read-only validation of a whole application publication and oracle."""
-    if (contract.get('schema') != 'h743-whole-application-publication-v1'
+    if (contract.get('schema') not in WHOLE_SCHEMAS
             or contract.get('template_not_executable') is True
             or contract.get('user_flash_scope') != WHOLE_SCOPE
-            or publication.get('schema') != 'h743-whole-application-result-v1'
+            or publication.get('schema') != contract.get('schema', '').replace('publication', 'result')
             or publication.get('flash_verified') is not True or publication.get('dirty') is not False):
         raise ValueError('whole application scope/result is not verified')
+    if contract['schema'].endswith('-v2') and (contract.get('execution_policy') != WHOLE_POLICY
+            or publication.get('execution_policy') != WHOLE_POLICY):
+        raise ValueError('whole no-backup publication policy differs')
     image = bound_bytes(contract['firmware_bin'], WHOLE_SCOPE['bytes'])
     if not 8 <= len(image) <= WHOLE_SCOPE['bytes']:
         raise ValueError('whole firmware BIN size is invalid')
@@ -229,7 +236,7 @@ def whole_binding(contract, publication, abi_sha):
 
 def receipt_from_state(record, host, contract, publication, abi_sha):
     """Only derive a receipt from an actual fresh received producer snapshot."""
-    if contract.get('schema') not in ('h743-whole-application-publication-v1', 'h743-paired-publisher-contract-v1'):
+    if contract.get('schema') not in WHOLE_SCHEMAS + ('h743-paired-publisher-contract-v1',):
         raise ValueError('unsupported publication contract schema')
     s = record['data'];b = s.get('binary_transport', {});h = b.get('hello', {});r = s.get('runtime_diag', {})
     now, mono = record['observed_at_unix'], record['observed_monotonic_ns']
@@ -238,7 +245,7 @@ def receipt_from_state(record, host, contract, publication, abi_sha):
             and h.get('boot_valid') is True and nonce(boot) and nonce(s.get('host_instance_id'))):
         raise ValueError('current producer/session is not qualified')
     whole = (whole_binding(contract, publication, abi_sha)
-             if contract.get('schema') == 'h743-whole-application-publication-v1' else None)
+             if contract.get('schema') in WHOLE_SCHEMAS else None)
     expected_uid = whole['expected_uid'] if whole else contract['expected_mcu_uid']
     expected_proto = whole['proto_sha256'] if whole else contract['proto_sha256']
     producer_mono = int(s['updated_monotonic_ns'])

@@ -1,6 +1,6 @@
 """Whole2MiB application-only H743 publication; offline unless --execute.
 Public protocol: protocol/h743/v3/h743.proto. No option/OTP/system-ROM writes.
-One fresh full backup, one EraseChip call, one BIN write, one running full verify.
+No old Flash backup. One EraseChip call, one BIN write, one running full verify.
 """
 import argparse
 import hashlib
@@ -17,6 +17,8 @@ BASE, SIZE, PAGE = 0x08000000, 2*1024*1024, 1024
 BASE_HELPER_SHA = '3ee78ec37ddef045cb2e4fe99cd0b5196fb37f12172dcee614da25119120be4d'
 ALGORITHM_SHA = 'fd8d2fa2542be87e46c4511aa2a1eb83a19713fe31626b662f551518bf35162c'
 SCOPE = {'base':BASE,'bytes':SIZE,'purpose':'application_only','tail':'ff','erase_authorized':True}
+EXECUTION_POLICY = {'prewrite_flash_backup':False,'automatic_rollback':False,
+                    'failure_action':'root_owned_halt_or_unknown'}
 
 
 def sha(raw): return hashlib.sha256(raw).hexdigest()
@@ -61,8 +63,13 @@ def load(path,digest,execute=False):
     raw=M.read(path)
     if sha(raw)!=digest: raise M.Reject('trusted publication contract SHA required')
     c=json.loads(raw)
-    if c.get('schema')!='h743-whole-application-publication-v1' or c.get('user_flash_scope')!=SCOPE:
+    schema=c.get('schema')
+    if schema not in ('h743-whole-application-publication-v1','h743-whole-application-publication-v2') or c.get('user_flash_scope')!=SCOPE:
         raise M.Reject('explicit whole2MiB application-only scope required')
+    if schema.endswith('-v1') and execute:
+        raise M.Reject('historical v1 contract is read-only; select a reviewed v2 no-backup contract')
+    if schema.endswith('-v2') and c.get('execution_policy')!=EXECUTION_POLICY:
+        raise M.Reject('explicit no-backup/no-automatic-rollback policy required')
     if execute and c.get('template_not_executable') is True:raise M.Reject('example template is not executable; root must finalize the selected paired release')
     image=M.bound(c['firmware_bin'])
     if not 8<=len(image)<=SIZE: raise M.Reject('BIN size outside user Flash')
@@ -117,6 +124,7 @@ class Backend(M.PyOcdBackend):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         self.algorithm_phase='idle'
+        self.erase_chip_calls=0
         self.cpu_generation=0
         self.ram_context_ready=False
         self.algorithm_diagnostics=[]
@@ -231,6 +239,7 @@ class Backend(M.PyOcdBackend):
         flash=checked_flash_objects(self.target)[0].flash
         self.phase_call('erase.init',lambda:flash.init(flash.Operation.ERASE,reset=False))
         self.phase_call('erase.intent',self.mark_erase_intent)
+        self.erase_chip_calls+=1
         self.phase_call('erase.all',flash.erase_all)
         self.phase_call('erase.cleanup',flash.cleanup)
 
@@ -253,11 +262,11 @@ class Backend(M.PyOcdBackend):
 
 def publish(plan,backend,output,clock=time.time):
     output=Path(output);output.mkdir(mode=0o700,exist_ok=False)
-    c=plan['contract'];result={'schema':'h743-whole-application-result-v1','contract_sha256':plan['contract_sha256'],
+    c=plan['contract'];result={'schema':'h743-whole-application-result-v2','contract_sha256':plan['contract_sha256'],
        'flash_verified':False,'pair_complete':False,'runtime_build_verified':False,'dirty':False,
-       'rollback_verified':False,'manual_halted_confirmed':False,'erase_chip_calls':0,'erase_count_semantics':'API call attempts, not independent hardware capture','events':[],'firmware_sha256':sha(plan['image']),
+       'execution_policy':dict(EXECUTION_POLICY),'manual_halted_confirmed':False,'erase_chip_calls':0,'erase_count_semantics':'API call attempts, not independent hardware capture','events':[],'firmware_sha256':sha(plan['image']),
        'expected_full_flash_sha256':sha(plan['expected'])}
-    original=None;backup=None
+    original=None;mutation_started=False
     def record(event):result['events'].append(event);persist(output,'result.json',result)
     def qualify():
         live=backend.identity()
@@ -288,14 +297,12 @@ def publish(plan,backend,output,clock=time.time):
     original=backend.watchdog_debug_freeze_value();result['watchdog_debug_freeze_before']=hex(original)
     try:
         freeze()
-        # The sole prewrite full read IS the fresh rollback backup. There is
-        # no second comparison against another preexisting copy of the board.
-        backup=backend.read_flash();persist(output,'fresh-full-backup.bin',backup)
-        result['backup_sha256']=sha(backup);record('FRESH_FULL_BACKUP_CAPTURED')
         M.guard_valid(plan['guard'],clock());qualify();backend.check_cancellation()
-        backend.mark_mutation_started();result['dirty']=True
+        backend.mark_mutation_started();mutation_started=True;result['dirty']=True
         persist(output,'TARGET_DIRTY',(plan['contract_sha256']+'\n').encode());record('DIRTY_BEFORE_FLASH_ALGORITHM_LOAD')
-        result['erase_chip_calls']+=1;backend.erase_application_once();record('ONE_ERASECHIP_TWO_BANKS_COMPLETE')
+        try:backend.erase_application_once()
+        finally:result['erase_chip_calls']=backend.erase_chip_calls
+        record('ONE_ERASECHIP_TWO_BANKS_COMPLETE')
         backend.program_application(plan['image']);record('SPECIFIED_BIN_WRITE_COMPLETE')
         backend.reset_and_run();restore()
         actual,params=verify_running(plan['expected'])
@@ -309,41 +316,21 @@ def publish(plan,backend,output,clock=time.time):
         result['failed_algorithm_phase']=getattr(backend,'algorithm_phase','not_in_algorithm')
         result['flash_change_possible']=getattr(backend,'flash_change_possible',True)
         result['algorithm_diagnostics_before_recovery']=list(getattr(backend,'algorithm_diagnostics',[]))
-        if not result['dirty']:
+        if not mutation_started:
             try:restore()
             except BaseException as e:result['debug_freeze_restore_pending']=str(e)
             record('REJECTED_BEFORE_FLASH_CHANGE');raise
+        # There is no old-image oracle and no automatic recovery erase/write.
+        # Even a preparation failure cannot certify unchanged Flash bytes.
+        result.update(dirty=True,flash_verified=False)
+        result['manual_recovery_owner']='root'
         try:
-            qualify()
-            if not getattr(backend,'flash_change_possible',True):
-                # Reset/halt/mask or Init failed before the only destructive
-                # API. Restore the known application without any erase call.
-                backend.reset_and_run();restore()
-                actual,params=verify_running(backup)
-                persist(output,'unchanged-verified-full-flash.bin',actual)
-                result.update(dirty=False,no_flash_change_recovery_verified=True,
-                              unchanged_watchdog_runtime_parameters=params)
-                record('CPU_OR_INIT_FAILURE_FLASH_UNCHANGED_VERIFIED_NO_ERASE')
-                return result
-            freeze();backend.halt_confirmed()
-            result['erase_chip_calls']+=1;backend.erase_application_once()
-            backend.program_application(backup.rstrip(b'\xff') or b'\xff')
-            backend.reset_and_run();restore()
-            actual,params=verify_running(backup)
-            persist(output,'rollback-verified-full-flash.bin',actual)
-            result.update(rollback_verified=True,dirty=False,rollback_watchdog_runtime_parameters=params)
-            record('FRESH_FULL_BACKUP_ROLLBACK_VERIFIED')
-        except BaseException as recovery:
-            result['recovery_failure']=type(recovery).__name__+': '+str(recovery)
-            result['algorithm_diagnostics_after_recovery']=list(getattr(backend,'algorithm_diagnostics',[]))
-            try:
-                qualify();freeze();backend.halt_confirmed();freeze()
-                result['manual_halted_confirmed']=True
-                result['halt_freeze_retained_for_manual_recovery']=True
-            except BaseException as e:
-                result['manual_state_unknown']=str(e)
-            result['manual_recovery_owner']='root'
-            record('MANUAL_RECOVERY_REQUIRED_NO_AUTOMATIC_EXTRA_ERASE')
+            qualify();freeze();backend.halt_confirmed();freeze()
+            result['manual_halted_confirmed']=True
+            result['halt_freeze_retained_for_manual_recovery']=True
+        except BaseException as e:
+            result['manual_state_unknown']=type(e).__name__+': '+str(e)
+        record('MANUAL_RECOVERY_REQUIRED_NO_AUTOMATIC_ERASE_OR_WRITE')
     return result
 
 
