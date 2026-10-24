@@ -170,7 +170,7 @@ static void test_faults_are_bounded(void)
   init(&c,0);gnss_time_config_service(&c,0);gnss_time_config_tx_complete(&c,1);
   gnss_time_config_service(&c,1000);gnss_time_config_service(&c,500001);
   assert(c.status.reason==GNSS_CONFIG_REASON_TIMEOUT && c.status.timeouts==1 && cap.count==1);
-  gnss_time_config_service(&c,9000000);assert(cap.count==1);
+  gnss_time_config_service(&c,9000000);assert(cap.count==2 && c.tx_length==8);
   init(&c,0);cap.reject=1;gnss_time_config_service(&c,0);
   assert(c.status.reason==GNSS_CONFIG_REASON_TX && c.status.tx_rejected==1);
   init(&c,0);assert(gnss_time_config_set_port(&c,1,1,0));
@@ -255,7 +255,36 @@ static void test_mon_malformed_and_unsupported(void)
   assert(c.status.discovery_unexpected==1 && !c.status.port_verified);
   gnss_time_config_service(&c,500002);
   assert(c.status.discovery_state==GNSS_CONFIG_DISCOVERY_TIMEOUT && c.status.state==GNSS_CONFIG_PORT_REQUIRED);
-  gnss_time_config_service(&c,9000000);assert(cap.count==1); /* no timeout retry */
+  gnss_time_config_service(&c,9000000);assert(cap.count==2 && c.tx_length==8);
+}
+static void test_timeout_recovers_without_stale_proof(void)
+{
+  gnss_time_config_t c;uint8_t p[88];init(&c,0);
+  gnss_time_config_service(&c,0);gnss_time_config_tx_complete(&c,1);
+  gnss_time_config_service(&c,GNSS_CONFIG_RESPONSE_US+1);
+  uint64_t retry=c.next_action_us;
+  assert(c.restart_discovery && !c.status.port_verified && !c.status.ram_verified);
+  mon_payload(p,2,2);
+  gnss_time_config_observe(&c,0,0x0a,0x36,p,sizeof(p),retry-2,1,1);
+  uint8_t ack[2]={6,0x8a};
+  gnss_time_config_observe(&c,0,5,1,ack,2,retry-1,1,1);
+  gnss_time_config_service(&c,retry-1);assert(cap.count==1);
+  assert(!c.status.port_verified && !gnss_time_config_integer_proof(&c,retry-1));
+  gnss_time_config_service(&c,retry);assert(cap.count==2 && c.tx_length==8);
+  mon_reply(&c,retry+1000,2,1);gnss_time_config_service(&c,retry+1001);
+  assert(c.status.port_verified && !c.status.ram_verified && c.tx_length>8);
+  reply(&c,retry+2000,0,1000);finish_phase(&c,retry+2001);
+  assert(c.status.state==GNSS_CONFIG_READY && c.status.ram_verified);
+  assert(!gnss_time_config_integer_proof(&c,retry+2003));
+  /* Repeated loss is one bounded attempt per response+quiet interval. */
+  init(&c,0);gnss_time_config_service(&c,0);
+  for(unsigned i=0;i<4;i++) {
+    gnss_time_config_tx_complete(&c,1);
+    uint64_t timeout=c.sent_us+GNSS_CONFIG_RESPONSE_US+1;
+    gnss_time_config_service(&c,timeout);
+    assert(cap.count==i+1 && !c.status.port_verified);
+    gnss_time_config_service(&c,c.next_action_us);assert(cap.count==i+2);
+  }
 }
 static void test_mon_reconnect_and_buffer_ownership(void)
 {
@@ -393,5 +422,6 @@ int main(int argc,char **argv)
   test_mon_discovery();test_mon_malformed_and_unsupported();test_mon_reconnect_and_buffer_ownership();
   test_phase_signed_delays_and_threshold();test_phase_strict_tp5_readback();
   test_phase_refresh_without_flapping();test_phase_failure_stops_seed_only();
-  puts("gnss_time_config: 12 production-module regression groups passed");return 0;
+  test_timeout_recovers_without_stale_proof();
+  puts("gnss_time_config: 13 production-module regression groups passed");return 0;
 }

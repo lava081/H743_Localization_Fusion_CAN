@@ -122,7 +122,7 @@ void gnss_time_config_service(gnss_time_config_t *c,uint64_t now)
     uint8_t result=c->tx_result;c->tx_result=0;c->tx_active=0;
     if(result==2){c->status.tx_failed++;fault(c,GNSS_CONFIG_REASON_TX);return;}
   }
-  if(c->status.state==GNSS_CONFIG_FAULT) {
+  if(c->status.state==GNSS_CONFIG_FAULT || c->status.state==GNSS_CONFIG_PORT_REQUIRED) {
     if(!c->restart_discovery || c->tx_active || now<c->next_action_us)return;
     c->restart_discovery=0;c->status.state=GNSS_CONFIG_OBSERVING;
     c->status.reason=GNSS_CONFIG_REASON_NONE;c->pending_action=ACTION_MON;
@@ -140,6 +140,22 @@ void gnss_time_config_service(gnss_time_config_t *c,uint64_t now)
       c->awaiting=0;c->pending_action=0;
       c->next_action_us=c->status.verified_at_us+GNSS_CONFIG_RECHECK_US;
     } else fault(c,GNSS_CONFIG_REASON_TIMEOUT);
+    if(c->status.reason==GNSS_CONFIG_REASON_TIMEOUT) {
+      /* A lost reply must not permanently disable discovery. Restart only
+       * after a quiet interval longer than the existing 2s stale-ACK guard;
+       * every recovery must prove the port and exact RAM values again. No
+       * retry is armed for explicit NAK/readback/rate/clock faults. */
+      c->status.port_verified=0;c->status.receiver_uart=0;
+      c->status.port_evidence_id=0;c->status.port_evidence_kind=GNSS_CONFIG_PORT_NONE;
+      c->status.tx_path_observed=0;c->status.ram_verified=0;
+      c->status.required_messages_observed=0;c->status.integer_contract_verified=0;
+      c->contract_evidence_id=0;c->have_phase_snapshot=0;
+      phase_revoke(c,GNSS_CONFIG_PHASE_CONFIG_FAULT);
+      if(now<=UINT64_MAX-GNSS_CONFIG_STREAM_QUIET_US) {
+        c->restart_discovery=1;c->next_action_us=now+GNSS_CONFIG_STREAM_QUIET_US;
+      }
+      keys(c);
+    }
     return;
   }
   if(c->status.state==GNSS_CONFIG_READY && !c->awaiting && !c->pending_action && now>=c->next_action_us) {

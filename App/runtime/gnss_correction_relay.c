@@ -310,7 +310,16 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
   for(unsigned i=0;i<2;i++) {
     gnss_relay_receiver_t *s=&r->receiver[i];
     if(s->awaiting && !fresh(now,s->query_us,GNSS_RELAY_RESPONSE_US)) {
-      count(&s->timeouts);discovery_fail(r,s,now);
+      /* Missing a read-only poll reply is not contradictory identity/config
+       * evidence. Keep only the ORIGINAL proof and timestamp, never renew it.
+       * An unavailable receiver still loses qualification at the unchanged
+       * 6s TTL; malformed replies, stream changes and TX faults revoke now.
+       * Start audits at 3s, leaving room inside that TTL for a bounded retry.
+       * No loop or extra TX is performed here. */
+      count(&s->timeouts);count(&s->rejected);count(&r->status.discovery_rejected);
+      s->last_timeout_stage=s->stage;s->last_timeout_us=now;
+      s->awaiting=0;s->stage=QUERY_UNIQUE;
+      s->next_query_us=after(now,GNSS_RELAY_RETRY_US);
     }
   }
   target_refresh(r,now);expire_slot(r,now);

@@ -65,8 +65,13 @@ GNSS配置使用原sole UBX reader与USART2非阻塞TX IT，192B持久buffer、�
 默认先发送8B MON-COMMS poll，在同A/同source epoch/500ms内严格校验version0、完整8+nPorts×40长度
 和outputPort：2=receiver UART1、3=UART2，再执行对应端口VALGET→必要RAM VALSET→ACK→全表读回。
 MON只见证端口，后继exact-keyset CFG读回才证TX路径；不以MCU USART2推receiver UART2。
-不支持/非法/超时不猜端口、不循环重试；stream epoch改变撤port与D，稳定2s且旧TX完成后
-才在新epoch重新发现一次。192B TX buffer始终保持到真实完成，时限到达不能直接复用。
+不支持/非法/超时均不猜端口。MON/VALGET/VALSET ACK响应超时撤销资格，等待至少2s且旧TX真实完成后，
+每轮最多启动一个新MON，再完整执行端口证明与exact RAM审计；重复丢失按响应期限加退避分轮恢复，
+不在单次热路径内循环等待或重发，不接受退避期间的旧MON/ACK来恢复资格。响应期限仍为500ms，
+旧ACK隔离仍不少于2s。明确NAK、readback/rate/clock故障及不支持的端口不自动忙重试，保持资格无效；
+须由后续新source epoch、外部明确端口证据或重新初始化触发相应状态恢复，仍须重新通过完整读回。
+stream epoch改变撤port与D，稳定2s且旧TX完成后在新epoch发现；其响应超时遵循同一有限退避流程。
+192B TX buffer始终保持到真实完成，时限到达不能直接复用。
 不改导航频率/baud，不写Flash；GNSS TIMEGPS/TIMELS/TIMTP同源完整性独立校验。
 配置READY与授时READY分开。5s低频RAM读回后追加只读CFG-TP5 idx0，交叉验证同source/configepoch的
 GPS grid、1Hz、极性及USER/ANT/RF signed delay，绝对值和≤1ms才给名义phase proof；两份读回均6s新鲜，
@@ -97,6 +102,10 @@ expected UID、target_epoch；244为≤64B分片/整帧≤1029B，245 ACK，246�
 双方只用公开source_id10=A/USART2、11=B/USART3；receiver_uart1/2是接收器自身端口的独立命名空间。
 两路通过SEC-UNIQID、MON-COMMS、exact VALGET只读证明UID、端口、115200/UBX/RTCM及moving输出角色；
 移动基站UID为5d4cf24958、rover594c2acf1c，不能猜A/B角色。STATUS总2Hz轮询两源，每源1Hz；GGA1Hz。
+只读证明审计每3s启动，单poll响应期限500ms；响应超时后至少250ms退避再从SEC-UNIQID开始，
+每次service最多启动一个TX。单次poll丢失只保留原exact proof至原verified_us起6s截止，
+超时、重试及重复帧均不更新该时间；持续无新证明必撤ready。非法回应、身份/端口变化、stream变化或TX故障
+仍立即撤销，不能靠退避保留；恢复须重新完整证明双源UID/端口/角色，不以PVT、RTK或定位有效为前提。
 GGA取目标原始PVT及其iTOW/接收时刻/source/configuration_sequence；无效使用false+empty原子撤销，绝不取融合LOC。
 
 64B单片stop-and-wait信用，单1029B槽、增量CRC24Q；完整长度/CRC合格才开始GNSS UART IT，不插入UBX拆断RTCM。

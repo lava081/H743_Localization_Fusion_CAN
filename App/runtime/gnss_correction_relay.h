@@ -16,7 +16,12 @@
 #define GNSS_RELAY_LOCAL_TTL_US UINT64_C(1000000)
 #define GNSS_RELAY_SESSION_IDLE_US UINT64_C(3000000)
 #define GNSS_RELAY_PROOF_TTL_US UINT64_C(6000000)
-#define GNSS_RELAY_RECHECK_US UINT64_C(5000000)
+/* Three read-only stages start inside the existing TTL. Normal request bytes
+ * are 2*(8+8+36)/3 = 34.7 B/s across both ports; replies max 2*(17+336+56)/3
+ * = 272.7 B/s. Timeout retries cannot start before 500ms+250ms, never loop,
+ * and never extend verified_us. Shared TX ownership still waits for RTCM TC. */
+#define GNSS_RELAY_RECHECK_US UINT64_C(3000000)
+#define GNSS_RELAY_RETRY_US UINT64_C(250000)
 #define GNSS_RELAY_RESPONSE_US UINT64_C(500000)
 #define GNSS_RELAY_TX_US UINT64_C(110000)
 #define GNSS_RELAY_CONTROL_TX_US UINT64_C(30000)
@@ -35,6 +40,8 @@ typedef struct {
   uint8_t seen,proof_valid,stage,awaiting,receiver_uart,uid[5];
   uint8_t rtcm_input,ubx_input,ubx_output,moving_output,moving_rate;
   uint32_t source_epoch,baud,proof_sequence,rejected,timeouts;
+  uint8_t last_timeout_stage;
+  uint64_t last_timeout_us;
   uint64_t quiet_until_us,query_us,next_query_us,verified_us;
   /* Exact checksum-valid source payloads for offline audit; only their valid
    * lengths may be exported. MON cap = 8 + 8*40, not a receive queue. */

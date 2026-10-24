@@ -455,11 +455,45 @@ static void test_all_rtcm_lengths_and_bounded_random(void)
   }
   puts("1024 valid RTCM lengths + 20000 bounded malformed operations passed");
 }
+static void test_audit_timeout_preserves_only_unexpired_proof(void)
+{
+  fixture_t f;prove(&f,0,1);uint32_t epoch=f.relay.status.target_epoch;
+  uint64_t verified=f.relay.receiver[0].verified_us;
+  f.now+=GNSS_RELAY_RECHECK_US;
+  gnss_relay_service(&f.relay,f.now,0);
+  uint8_t source=f.source;uint64_t original=f.relay.receiver[source].verified_us;
+  assert(gnss_relay_tx_complete(&f.relay,source,1)==GNSS_RELAY_TX_DISCOVERY);
+  f.now+=GNSS_RELAY_RESPONSE_US+1;gnss_relay_service(&f.relay,f.now,1);
+  assert(f.relay.receiver[source].timeouts==1 && f.relay.receiver[source].proof_valid);
+  assert(f.relay.receiver[source].verified_us==original);
+  assert(gnss_relay_status(&f.relay,f.now).target_ready && f.relay.status.target_epoch==epoch);
+  assert(f.relay.receiver[source].last_timeout_stage==0);
+  f.now+=GNSS_RELAY_RETRY_US;gnss_relay_service(&f.relay,f.now,0);
+  for(unsigned i=0;i<6;i++)reply(&f,0,1);
+  assert(f.relay.status.target_ready && f.relay.status.target_epoch==epoch);
+  assert(f.relay.receiver[0].verified_us>verified);
+  /* No reply may extend the original TTL, regardless of retries. */
+  prove(&f,0,1);verified=f.relay.receiver[0].verified_us;
+  for(unsigned i=0;i<10;i++) {
+    f.now+=750001;gnss_relay_service(&f.relay,f.now,0);
+    if(f.relay.tx_owner==GNSS_RELAY_TX_DISCOVERY)
+      (void)gnss_relay_tx_complete(&f.relay,f.relay.tx_source,1);
+  }
+  assert(f.now>verified+GNSS_RELAY_PROOF_TTL_US);
+  assert(!gnss_relay_status(&f.relay,f.now).target_ready);
+  assert(f.relay.receiver[0].verified_us==verified);
+  /* A malformed identity response still revokes immediately, before TTL. */
+  prove(&f,0,1);f.now+=GNSS_RELAY_RECHECK_US;gnss_relay_service(&f.relay,f.now,0);
+  uint8_t bad[9]={0};source=f.source;
+  gnss_relay_observe(&f.relay,source,0x27,3,bad,sizeof(bad),f.now,1,1);
+  assert(!f.relay.receiver[source].proof_valid && !f.relay.status.target_ready);
+}
 int main(void)
 {
   test_identity();test_discovery_validation();test_complete_and_crc();test_fragment_faults();
   test_session_epoch();test_shared_config();test_tx_failure_and_retention();test_gga();
   test_open_replay_and_immutable_tc();
   test_expiry_clock_and_fixed_capacity();test_all_rtcm_lengths_and_bounded_random();
-  test_counter_exhaustion();test_session_idle_lease();puts("13 production relay groups passed");return 0;
+  test_counter_exhaustion();test_session_idle_lease();
+  test_audit_timeout_preserves_only_unexpired_proof();puts("14 production relay groups passed");return 0;
 }
