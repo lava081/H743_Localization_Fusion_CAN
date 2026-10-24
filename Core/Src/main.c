@@ -801,20 +801,7 @@ static void Clock_Reference_Report(uint32_t now)
   if(!runtime_report_due(&clock_ref_tracker,now,mcu_reference.map_sequence))return;
   /* Latest-only immutable scalar copy; no queue/history of old mappings. */
   const mcu_time_ref_t *s=&mcu_reference;
-  int64_t rate=s->period_us?((INT64_C(1000000)-(int64_t)s->period_us)*1000000000)/(int64_t)s->period_us:0;
-  wire_payload_clock_ref_t v={.counter_epoch=s->counter_epoch,.reference_id=10,
-    .reference_epoch=s->reference_epoch,.mapping_epoch=s->mapping_epoch,.map_sequence=s->map_sequence,
-    .anchor_tick_us=s->anchor_tick_us,.anchor_tai_ns=s->anchor_tai_ns,.tick_hz=1000000,
-    .rate_correction_ppb=rate,.rate_bound_known=s->rate_bound_known,.rate_error_ppb=s->rate_error_ppb,
-    .valid_from_tick_us=s->anchor_tick_us>500000?s->anchor_tick_us-500000:0,
-    .valid_until_tick_us=s->support_expires_tick_us<s->anchor_tick_us+1500000?
-      s->support_expires_tick_us:s->anchor_tick_us+1500000,.tai_valid=s->tai_valid,
-    .utc_valid=s->tai_valid && s->utc_valid,.tai_minus_utc_s=s->tai_minus_utc_s,.leap_state=s->leap_state,
-    .uncertainty_known=s->uncertainty_known,.uncertainty_ns=s->uncertainty_ns,
-    .qualification=s->uncertainty_known?3:0,.state=s->state,.reason_flags=s->reason_flags,
-    .pps_sequence=s->pps_sequence,.association_streak=s->streak,.source_epoch=s->source_epoch,
-    .timegps_sequence=s->timegps_sequence,.timtp_sequence=s->timtp_sequence,.raw_qerr_ps=s->raw_qerr_ps,
-    .qerr_valid=s->qerr_valid,.integer_second_qualified=s->integer_contract_verified};
+  wire_payload_clock_ref_t v;telemetry_v3_clock_ref(&v,s);
   wire_v3_header_t h=wire_session_header(&wire_session,WIRE_KIND_CLOCK_REF,pps_pa15_clock_us());
   uint8_t payload[WIRE_PAYLOAD_CLOCK_REF_BYTES];size_t n=wire_schema_encode_clock_ref(payload,sizeof(payload),&v);
   int accepted=Wire_Send(WIRE_KIND_CLOCK_REF,payload,n,h,0);

@@ -3,7 +3,7 @@
 ## 当前候选：Google Protobuf v3（2026-10-24，源码与离线构建）
 
 唯一公共协议源是主仓库 `protocol/h743/v3/h743.proto`。从本独立工程到主仓库的
-当前可访问路径为 `/home/nvidia/yinxicar_zla_validation_ws/src/yinxicar-tree-support/protocol/h743/v3/h743.proto`。
+当前可访问路径为 `/home/nvidia/Intelligent-Autonomous-Vehicle/yinxicar-tree-support-main/protocol/h743/v3/h743.proto`。
 该文件定义标准 proto2 required 字段、枚举和四类 InputTime；不再以 schema.json 或 C struct 为权威。
 生成的 `App/protocol/{wire_schema_generated.h,wire_pb_codec.h,c,h743.pb.h,c}` 和
 原版 nanopb0.4.9.1 runtime 随源码交付，正式构建不依赖外部工作区或在线生成。
@@ -56,6 +56,13 @@ probe只插在实际inflight之后，不抢占、不扩大队列。full/stale/ra
 同源前接收机A（MCU USART2 PA02/PA03）PPS接PA15，TIM2 1MHz扩展64位自由运行。
 HAL tick只管既有控制/接收过期，绝不被GNSS/UTC调整；两域初始原点不同，不互代。
 CLOCK_REF与TIMED_STATE分别表达时钟映射和确切融合评估事件/已消费输入身份。
+CLOCK_REF的state变化（包括同epoch的FAULT→ACQUIRING）及真实source/映射语义变化须推进map_sequence；
+相同state的PPS计数、reason字段等纯诊断刷新不推进序号、不续旧映射期限；显式invalidate仍按原因及
+保留证据的原撤销规则推进epoch与序号。序号递增跳过0；uint64耗尽后的本地回绕
+不构成同boot/counter下的主机恢复合同，主机仍拒绝序号倒退，须建立新域，不放宽source/state/anchor校验。
+真实整秒seed建立TAI/UTC映射后，当前生产投影输出ESTIMATE(1)，总误差与rate未知标志仍保持未知；
+无合格映射输出UNKNOWN(0)。PPS、整数锁定、qErr或名义TP5不构成物理总误差证据；当前投影无已审计
+总误差证明输入，故不输出TOTAL_BOUND(3)，也不伪造uncertainty/rate bound标志。
 IMU只有packet-validation时间；ADC为采样区间估算；CAN为合法报文接收；均不冒充已验证原始采样。
 ADC样本计数64位并跨uint32回绕；区间末端不超过真实DMA接收；时间域断裂立即撤旧引用。
 已知GNSS测量历元用64条/最大500ms运动历史补偿，越界、未来和未观测缺口拒绝，

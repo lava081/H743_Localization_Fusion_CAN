@@ -3,6 +3,29 @@
 #include "telemetry_v3.h"
 #include <math.h>
 #include <string.h>
+void telemetry_v3_clock_ref(wire_payload_clock_ref_t *v,const mcu_time_ref_t *s)
+{
+  int64_t rate=s->period_us?((INT64_C(1000000)-(int64_t)s->period_us)*1000000000)/(int64_t)s->period_us:0;
+  /* Integer lock supplies an estimate, not a physical total-error witness.
+   * This producer has no audited total-bound input, so neither PPS/qErr nor
+   * nominal configuration may promote it to TOTAL_BOUND. Bound flags retain
+   * their existing independent meaning and are copied without fabrication. */
+  uint8_t qualification=s->tai_valid && s->integer_contract_verified?
+    WIRE_ENUM_TIME_QUALITY_ESTIMATE:WIRE_ENUM_TIME_QUALITY_UNKNOWN;
+  *v=(wire_payload_clock_ref_t){.counter_epoch=s->counter_epoch,.reference_id=10,
+    .reference_epoch=s->reference_epoch,.mapping_epoch=s->mapping_epoch,.map_sequence=s->map_sequence,
+    .anchor_tick_us=s->anchor_tick_us,.anchor_tai_ns=s->anchor_tai_ns,.tick_hz=1000000,
+    .rate_correction_ppb=rate,.rate_bound_known=s->rate_bound_known,.rate_error_ppb=s->rate_error_ppb,
+    .valid_from_tick_us=s->anchor_tick_us>500000?s->anchor_tick_us-500000:0,
+    .valid_until_tick_us=s->support_expires_tick_us<s->anchor_tick_us+1500000?
+      s->support_expires_tick_us:s->anchor_tick_us+1500000,.tai_valid=s->tai_valid,
+    .utc_valid=s->tai_valid && s->utc_valid,.tai_minus_utc_s=s->tai_minus_utc_s,.leap_state=s->leap_state,
+    .uncertainty_known=s->uncertainty_known,.uncertainty_ns=s->uncertainty_ns,
+    .qualification=qualification,.state=s->state,.reason_flags=s->reason_flags,
+    .pps_sequence=s->pps_sequence,.association_streak=s->streak,.source_epoch=s->source_epoch,
+    .timegps_sequence=s->timegps_sequence,.timtp_sequence=s->timtp_sequence,.raw_qerr_ps=s->raw_qerr_ps,
+    .qerr_valid=s->qerr_valid,.integer_second_qualified=s->integer_contract_verified};
+}
 void telemetry_v3_localization(wire_payload_localization_t *v,const FusionPose_t *p,float dual,uint8_t dual_valid,float fused)
 {
   *v=(wire_payload_localization_t){0};

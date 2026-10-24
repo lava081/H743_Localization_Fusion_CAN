@@ -80,7 +80,7 @@ host_test(test_gyro_calibration test_gyro_calibration.c ${APP}/fusion/fusion_gyr
 host_test(test_pps_time test_pps_time.c ${APP}/runtime/pps_time.c)
 
 host_test(test_binary_telemetry test_binary_telemetry.c ${APP}/runtime/telemetry_v3.c ${APP}/runtime/wire_session.c ${APP}/protocol/wire_v3.c)
-host_test(test_mcu_time_ref test_mcu_time_ref.c ${APP}/runtime/mcu_time_ref.c)
+host_test(test_mcu_time_ref test_mcu_time_ref.c ${APP}/runtime/mcu_time_ref.c ${APP}/protocol/wire_v3.c ${APP}/runtime/telemetry_v3.c)
 host_test(test_fusion_timing test_fusion_timing.c ${APP}/fusion/fusion_timing.c)
 host_test(test_gnss_time_decode test_gnss_time_decode.c ${APP}/runtime/gnss_time_decode.c ${APP}/runtime/mcu_time_ref.c ${APP}/protocol/wire_v3.c ${APP}/drivers/zed_f9p/zed_f9p.c)
 host_test(test_delayed_navigation test_delayed_navigation.c ${APP}/fusion/fusion_pipeline.c ${APP}/fusion/fusion_timing.c ${APP}/fusion/fusion_gyro_calibration.c ${APP}/fusion/fusion_aiding.c ${APP}/fusion/fusion_dr.c ${APP}/fusion/fusion_output.c ${APP}/runtime/fusion_debug.c)

@@ -1,4 +1,6 @@
 #include "mcu_time_ref.h"
+#include "wire_schema_generated.h"
+#include "telemetry_v3.h"
 #include <assert.h>
 #include <limits.h>
 #include <stdio.h>
@@ -6,6 +8,14 @@
 #define UTC INT64_C(1800000000000000000)
 #define TAI (UTC+37*NS)
 static unsigned cases;
+static wire_payload_clock_ref_t projected_reference(const mcu_time_ref_t *s)
+{
+  /* Exercise the same production projection main calls, then its PB codec. */
+  wire_payload_clock_ref_t out,p;telemetry_v3_clock_ref(&p,s);
+  uint8_t bytes[WIRE_PAYLOAD_CLOCK_REF_BYTES];
+  size_t n=wire_schema_encode_clock_ref(bytes,sizeof(bytes),&p);
+  assert(n && wire_schema_decode_clock_ref(bytes,n,&out));return out;
+}
 static mcu_time_ref_support_t proof(uint64_t until)
 {
   mcu_time_ref_support_t p={.counter_epoch=7,.source_epoch=11,.config_epoch=22,
@@ -235,6 +245,94 @@ static void absolute_labels_and_nonrenewal(void)
   }
   cases++;
 }
+static void positive_reference_projection(void)
+{
+  mcu_time_ref_t s;mcu_time_ref_init(&s,7);
+  wire_payload_clock_ref_t p=projected_reference(&s);
+  assert(!p.tai_valid && !p.utc_valid && p.qualification==WIRE_ENUM_TIME_QUALITY_UNKNOWN);
+  begin(&s);p=projected_reference(&s);
+  assert(!p.tai_valid && !p.utc_valid && p.qualification==WIRE_ENUM_TIME_QUALITY_UNKNOWN);
+  lock(&s);p=projected_reference(&s);
+  assert(p.tai_valid && p.utc_valid && p.integer_second_qualified);
+  assert(p.qualification==WIRE_ENUM_TIME_QUALITY_ESTIMATE);
+  assert(!p.uncertainty_known && !p.rate_bound_known && !s.uncertainty_known);
+  s.raw_qerr_ps=1;s.qerr_valid=1;p=projected_reference(&s);
+  assert(p.qualification==WIRE_ENUM_TIME_QUALITY_ESTIMATE && !p.uncertainty_known);
+  /* Even synthetic flags cannot create an audited total-bound input. */
+  s.uncertainty_known=1;s.rate_bound_known=1;p=projected_reference(&s);
+  assert(p.qualification!=WIRE_ENUM_TIME_QUALITY_TOTAL_BOUND);
+  assert(p.uncertainty_known && p.rate_bound_known); /* Never rewrite flags. */
+  mcu_time_ref_invalidate(&s,MCU_TIME_REASON_NO_SUPPORT);p=projected_reference(&s);
+  assert(!p.utc_valid && !p.tai_valid && p.qualification==WIRE_ENUM_TIME_QUALITY_UNKNOWN);
+  lock(&s);mcu_time_ref_expire(&s,3500001);p=projected_reference(&s);
+  assert(!p.utc_valid && !p.tai_valid && p.qualification==WIRE_ENUM_TIME_QUALITY_UNKNOWN);
+  cases++;
+}
+static void semantic_state_revisions(void)
+{
+  mcu_time_ref_t s;mcu_time_ref_init(&s,7);
+  mcu_time_ref_support_t p=proof(UINT64_C(100000000));p.qualified=0;
+  mcu_time_ref_support(&s,0,&p);
+  uint64_t initial=s.map_sequence;
+  assert(initial && !s.tai_valid && !s.integer_contract_verified);
+  mcu_time_ref_support(&s,1,&p);assert(s.map_sequence==initial);
+  assert(!mcu_time_ref_pps(&s,1000000,1,0));
+  mcu_time_ref_invalidate(&s,MCU_TIME_REASON_SOURCE_RESET);
+  assert(s.state==MCU_TIME_FAULT);
+  uint64_t fault=s.map_sequence;uint32_t ref=s.reference_epoch,mapping=s.mapping_epoch;
+  wire_payload_clock_ref_t before=projected_reference(&s);
+  uint64_t deadline=s.support_expires_tick_us,anchor=s.anchor_tick_us;
+  /* Actual failure: FAULT -> ACQUIRING in the same source/reference epochs
+   * used to publish a different state under the identical map sequence. */
+  assert(!mcu_time_ref_pps(&s,2000000,2,0));
+  assert(s.state==MCU_TIME_ACQUIRING && s.map_sequence==fault+1);
+  assert(s.reference_epoch==ref && s.mapping_epoch==mapping);
+  assert(s.source_epoch==11 && !s.integer_contract_verified && !s.tai_valid);
+  wire_payload_clock_ref_t after=projected_reference(&s);
+  assert(before.state==MCU_TIME_FAULT && after.state==MCU_TIME_ACQUIRING);
+  assert(before.map_sequence!=after.map_sequence && before.source_epoch==after.source_epoch);
+  assert(before.reference_epoch==after.reference_epoch && before.mapping_epoch==after.mapping_epoch);
+  assert(!before.integer_second_qualified && !after.integer_second_qualified);
+  uint64_t acquiring=s.map_sequence;
+  assert(!mcu_time_ref_pps(&s,3000000,3,0));
+  assert(s.map_sequence==acquiring && s.support_expires_tick_us==deadline);
+  assert(s.anchor_tick_us==anchor); /* Diagnostic PPS never renews an old map. */
+  mcu_time_ref_invalidate(&s,MCU_TIME_REASON_NO_SUPPORT);
+  fault=s.map_sequence;ref=s.reference_epoch;mapping=s.mapping_epoch;
+  mcu_time_ref_invalidate(&s,MCU_TIME_REASON_NO_SUPPORT);
+  assert(s.map_sequence==fault && s.reference_epoch==ref && s.mapping_epoch==mapping);
+  /* A real context change is distinct from a reason-only diagnostic. */
+  p.source_epoch++;mcu_time_ref_support(&s,3000001,&p);
+  assert(s.map_sequence!=fault && s.state==MCU_TIME_FAULT && !s.tai_valid);
+  after=projected_reference(&s);assert(after.source_epoch==12 && after.map_sequence==s.map_sequence);
+  ref=s.reference_epoch;mapping=s.mapping_epoch;
+  p.config_epoch++;mcu_time_ref_support(&s,3000002,&p);
+  assert(s.reference_epoch!=ref && s.mapping_epoch!=mapping);
+  fault=s.map_sequence;mcu_time_ref_support(&s,3000003,&p);assert(s.map_sequence==fault);
+  /* All revision paths skip wire zero. This is local serialization safety;
+   * the unchanged host still requires a new domain after uint64 exhaustion. */
+  s.map_sequence=UINT64_MAX;
+  assert(!mcu_time_ref_pps(&s,4000000,4,0));assert(s.map_sequence==1);
+  lock(&s);s.map_sequence=UINT64_MAX;
+  assert(mcu_time_ref_pps(&s,3000000,3,0));assert(s.map_sequence==1);
+  lock(&s);s.map_sequence=UINT64_MAX;
+  assert(mcu_time_ref_label_next(&s,2100000,TAI+NS,11,1,1,37,1,0,0,1));
+  assert(s.map_sequence==1);
+  /* The serialized validity endpoint is mapping semantics too. Independently
+   * fresh support can change that endpoint; a diagnostic refresh above the
+   * existing anchor cap must not revise or renew the published map. */
+  lock(&s);p=proof(2300000);fault=s.map_sequence;
+  mcu_time_ref_support(&s,2100000,&p);after=projected_reference(&s);
+  assert(after.valid_until_tick_us==2300000 && s.map_sequence!=fault);
+  fault=s.map_sequence;p.expires_tick_us=2400000;
+  mcu_time_ref_support(&s,2100001,&p);after=projected_reference(&s);
+  assert(after.valid_until_tick_us==2400000 && after.map_sequence!=fault);
+  p.expires_tick_us=6000000;mcu_time_ref_support(&s,2100002,&p);
+  fault=s.map_sequence;before=projected_reference(&s);p.expires_tick_us=7000000;
+  mcu_time_ref_support(&s,2100003,&p);after=projected_reference(&s);
+  assert(after.valid_until_tick_us==before.valid_until_tick_us && after.map_sequence==fault);
+  cases++;
+}
 static void counter_and_sequence_wrap(void)
 {
   mcu_time_ref_t s;mcu_time_ref_init(&s,7);mcu_time_ref_support_t p=proof(UINT64_MAX);
@@ -330,7 +428,7 @@ int main(void)
   startup_and_absolute_arithmetic();ordinary_seed_and_continuation();
   seed_after_following_edge();same_second_closed_interval();middle_quarter_guard();
   period_and_capture_faults();seed_replay_and_ttl();support_and_epoch_gates();
-  freshness_and_expiry();absolute_labels_and_nonrenewal();counter_and_sequence_wrap();
+  freshness_and_expiry();absolute_labels_and_nonrenewal();positive_reference_projection();semantic_state_revisions();counter_and_sequence_wrap();
   label_ordering();arithmetic_limits();gps_epoch_seed_domain();
   printf("mcu time: %u groups passed (production PPS integer seed, support, nonrenewal, absolute labels, overflow/wrap)\n",cases);
   return 0;

@@ -9,8 +9,8 @@ GPS 解码、轮速选择、航向融合、ENU 预测、失锁 DR、异常恢复
 PA15 PPS使用同源GNSS/TP5证据、实际probe发送账本和一次coarse UTC seed消除整秒歧义，之后连续硬PPS计秒；
 无合格seed或证据失效时明确撤销TAI/UTC资格。总物理误差界仍未知，源码/离线通过不等同在线同步验收。
 
-维护本工程先阅读 [AGENT.md](AGENT.md)。本工程独立于 ROS 主项目 Git，修改和
-发布必须保留自己的源码快照、构建 ID、测试记录与可回滚固件。
+维护本工程先阅读 [AGENT.md](AGENT.md)。本工程与 ROS 主项目同属 Intelligent-Autonomous-Vehicle Git 仓库，修改和
+发布必须分别保留 MCU 源码快照、构建 ID、测试记录与可回滚固件。
 
 ## 运行中补偿和 RTK
 
