@@ -4,7 +4,8 @@ GPS 解码、轮速选择、航向融合、ENU 预测、失锁 DR、异常恢复
 
 当前未部署候选使用标准 Google Protobuf v3 payload（统一 COBS/CRC32C/session envelope），替代全部 USART1 文本与启动日志；
 20Hz 三类业务、1Hz 诊断和1M线速保持。规范与边界见 [协议](docs/PROTOCOL.md)。
-PA15 PPS 已有同源秒号关联、历史补偿和资格撤销实现，但接收器内部UART可由MON-COMMS自动见证，而独立整秒seed/最坏交付界尚无现场证据，默认不授予TAI/UTC资格；源码与离线通过不等同绝对时间同步验收。
+PA15 PPS使用同源GNSS/TP5证据、实际probe发送账本和一次coarse UTC seed消除整秒歧义，之后连续硬PPS计秒；
+无合格seed或证据失效时明确撤销TAI/UTC资格。总物理误差界仍未知，源码/离线通过不等同在线同步验收。
 
 维护本工程先阅读 [AGENT.md](AGENT.md)。本工程独立于 ROS 主项目 Git，修改和
 发布必须保留自己的源码快照、构建 ID、测试记录与可回滚固件。
@@ -25,9 +26,9 @@ GNSS 历元确认时扣除期间运动，不能拿运动中的坐标变化当作
 相同质量的漂移、单个 Fixed、非差分解和不一致的历元不能借此绕过检查。
 这些hAcc阈值是软件接纳策略，不代表实测真值或完整抗欺骗能力。
 
-NTRIP 链路为主机 → F9P 移动基站 USB，移动基站 → rover 的 UART 链路保持
-设备角色配置；F9P 解算后经串口提供 MCU。MCU 不保存网络账号，也不重复解算
-RTCM。主机状态必须区分改正传输、接收器 Float/Fixed 和 MCU 是否接纳。
+NTRIP链路为主机唯一H743串口owner → Protobuf分片 → H743单1029B槽 → 已验证UID/角色的F9P；
+不直连GNSS USB。单GNSS TX writer仲裁配置/发现/完整RTCM，TC完成、接收器Float/Fixed、融合接纳分别表达；
+主机崩溃后3s无前进的relay会话退休并要求新epoch/nonce。MCU不保存网络账号或重复解算RTCM。
 
 2026-10-18 用户现场确认网页车头反向180°，与固件对原始双天线方向附加180°
 一致。当时安装约定改为原始基线即车头，偏移为0°，只在 GNSS 驱动应用；融合、
@@ -100,9 +101,60 @@ python3 tests/test_host_contract.py --replay build/validation/host/test_navigati
 
 ## 部署与回滚
 
-烧录前保留板上完整 Flash 备份、设备 UID、镜像 SHA256 与源代码快照。车辆须物理静止、驱动禁用，当前功能允许定位中断。当前环境已具备 pyocd，但该版本没有 `verify` 子命令；使用 `tools/verify_firmware.py` 读回比对 BIN。BIN 的空洞使用 0xff，与 HEX 擦除后保持一致。
+当前 H743 的 `0x08000000..0x081fffff` 共 2 MiB 用户 Flash 只存放一个从
+`0x08000000` 启动的完整应用，没有独立 bootloader、EEPROM 仿真、参数或标定分区。
+轮径和初始安装参数编译在 BIN 内，运行校准保存在 RAM。2026-10-24已审计镜像中，旧镜像最后一个非
+`FF` 字节为偏移 110035，新 BIN 为 170760 字节，其后及整个 bank2 均为 `FF`；
+后续以所选 BIN 的实际长度和全片核验结果为准。
+按用户确认，后续默认采用**整片擦除 → 写入指定 BIN → 全片核验 BIN + FF**，
+不再保留无用途的旧尾部数据；若以后增加持久化分区，须先调整该约定。
 
-被动串口采集用 `tools/capture_serial.py`，同一端口只能有一个读取者；不要与 ROS 接收器并用。`tools/analyze_capture.py` 分析原始帧和接收时间。`tools/probe_gnss.py` 只轮询 GNSS USB 配置与状态，不写配置。工具不启动或重启整车控制服务，不发送动作。
+正常部署顺序：
+
+1. 车辆停稳、驱动禁用并允许定位中断；保持唯一控制发送源，暂停 H743 串口读取。
+   核对探针/MCU UID、实际 2 MiB 容量、RDP=`0xaa`、bank 未交换及保护/启动选项。
+   固件、公共 `protocol/h743/v3/h743.proto`、主机生成消息及消费者必须配套审核。
+2. 读取一次完整 2 MiB，保存本次真实备份及 SHA256，供失败恢复。这是备份读取，
+   与后面的最终验证读回分开计数。
+3. 调用已审 RAM 算法的 `EraseChip` **一次**，覆盖 bank1、bank2；随后只写指定 BIN
+   （空洞和最后一页补 `FF`）。不调用会额外解锁选项的 `target.mass_erase()`，
+   不按两个 bank 重复调用同一个已覆盖两 bank 的 `erase_all()`，不让写入器再次擦除。
+4. 显式系统复位并确认 `RUNNING`，恢复原调试看门狗冻结位；只做一次最终 2 MiB
+   读回，逐字核对 `BIN + FF`，再核选项及应用看门狗参数。恢复唯一原生主机读取者，
+   确认新会话非零 128 位 boot nonce、HELLO/RUNTIME 构建及网页/录制语义。
+   Flash 读回通过只证明镜像，不能代替运行和传感器验收。
+
+整片范围仅限上述用户 Flash；不擦写 OTP、系统 ROM、UID 或选项字节。保护状态异常
+直接停止，不自动解除读保护。任一步写入失败，仅在 UID/选项仍匹配时用本次完整备份
+恢复并核验；恢复失败须暂停并确认 `HALTED`，保留证据，不忙循环重刷。无法确认暂停时
+明确标记状态未知并交现场处置，不宣称已受控。信号中止只在完整 SWD 传输
+边界处理，进入擦写后延后至镜像或回滚已验证，避免打断有待收应答的 CMSIS-DAP 命令。
+
+本机简化入口（离线候选，尚未做实板整片擦除验收；不要为更换流程重烧已正确的镜像）：
+
+```sh
+python3 /home/nvidia/yinxicar_zla_validation_ws/project_workspace/time_alignment_20261023/release-dryrun/h743_flash_application.py \
+  --contract /path/to/reviewed-whole-flash-contract.json \
+  --contract-sha256 <合同SHA256> --output /path/to/new-publication --execute
+```
+
+省略 `--execute` 仅校验离线合同，不接触设备。合同模板为同目录
+`whole-application-contract.TEMPLATE.json`；须绑定选定 BIN、配套主机 ABI、实际身份、
+EraseChip 审核及当前现场门控，模板本身不能直接烧录。入口复用同目录固定 SHA 的
+`h743_flash_publisher_sector.py` 中已审身份/只读/复位 backend，**不调用其扇区擦除或补丁路径**。
+
+已确认的工具注意事项：本机 pyOCD 显式系统复位枚举是 `SYSRESETREQ`，不是
+`SW_SYSRESETREQ`。调试暂停前保存 `DBGMCU_APB4FZ1`（`0x5c001054`），仅临时设置
+bit18 并读回，防 IWDG 在长读回期间复位；确认应用重新 `RUNNING` 后才恢复原位。
+原 RAM 算法会喂 IWDG1 并临时改其分频，复位后须只读确认应用恢复
+PR=4、RLR=2000、SR=0，不能把暂停冻结当作停用运行看门狗。
+本机旧 `EraseSector` 算法还存在 `BLS` 包含终点而多擦下一扇区的问题，真实 Thumb/MMIO
+仿真已证实；上述整片入口不调用该函数，也无需扇区补丁。此前一次长读回失败已通过
+新读回证明完整旧备份恢复；这些问题与当前整片入口尚未实板验收须分别记录。
+
+在线 GNSS 数据、配置与差分全部经 H743 中继，退役 Jetson 直连 GNSS USB 路径。
+同一 H743 串口只允许原生接收器一个读取者；被动诊断优先使用 ROS/原生统计，不另开
+串口工具抢读。维护工具不发送车辆动作，不另起控制发送源。
 
 当前算法未实现经过标定的完整捷联惯导/EKF、IMU 零偏温漂估计、垂向 DR、可信融合协方差或轮径/外参自动标定。位置精度、方向安装正负和代表性整车负载时序应以现场证据验收。
 
@@ -118,6 +170,6 @@ python3 tests/test_host_contract.py --replay build/validation/host/test_navigati
 USART1主机输出已按2026-10-23用户授权改为1,000,000 baud、8N1（GNSS/IMU仍115200），
 发送准入按线速90%派生为90000B/s，主机接收端须配套。
 HEADING_FUSION与WHEEL均20Hz并附ts/seq；WHEEL的selected_*明确已有选中源状态时标。
-PA15 GPS PPS物理捕获及21字段明文TIME_DIAG protocol1诊断见[协议](docs/PROTOCOL.md)。
-该输入只提供MCU单调计时关联、脉冲新鲜度/周期/overcapture诊断，utc_valid保持0；
-PPS存在不代表相机、雷达、MCU、Jetson已经共享UTC。源码及离线构建不表示烧录生效。
+PA15 GPS PPS硬捕获、CLOCK_REF/TIMED_STATE、coarse seed和GNSS中继见[协议](docs/PROTOCOL.md)。
+Jetson与相机未补PPS线时仍以各自真实事件/接收/探测映射和未知误差资格表达；PPS存在不自动证明全传感器精度。
+源码及离线构建不表示烧录生效。

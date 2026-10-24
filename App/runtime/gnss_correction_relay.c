@@ -20,6 +20,10 @@ static int same(const uint8_t *a,const uint8_t *b,size_t n)
 { return memcmp(a,b,n)==0; }
 static int nonzero(const uint8_t *p,size_t n)
 { uint8_t x=0;for(size_t i=0;i<n;i++)x|=p[i];return x!=0; }
+static void count(uint32_t *value)
+{ if(*value<UINT32_MAX)(*value)++; }
+static uint64_t after(uint64_t now,uint64_t duration)
+{ return now>UINT64_MAX-duration?UINT64_MAX:now+duration; }
 static void clear_slot(gnss_correction_relay_t *r)
 { r->used=r->total=r->last_offset=r->last_length=0;r->status.state=GNSS_RELAY_IDLE;
   r->status.next_offset=r->status.total_length=0; }
@@ -37,6 +41,12 @@ void gnss_relay_close(gnss_correction_relay_t *r)
   r->open=0;r->status.credit_bytes=0;
   if(was_open)(void)bump_epoch(r);
   if(r->status.state!=GNSS_RELAY_SENDING)clear_slot(r);
+}
+static void session_expire(gnss_correction_relay_t *r,uint64_t now)
+{
+  if(r->open && (!fresh(now,r->session_progress_us,GNSS_RELAY_SESSION_IDLE_US-1U))) {
+    gnss_relay_close(r);count(&r->status.session_expired);r->status.reason=GNSS_RELAY_EXPIRED;
+  }
 }
 static void target_refresh(gnss_correction_relay_t *r,uint64_t now)
 {
@@ -135,7 +145,7 @@ static uint16_t query(gnss_correction_relay_t *r,gnss_relay_receiver_t *s)
 static void discovery_fail(gnss_correction_relay_t *r,gnss_relay_receiver_t *s,uint64_t now)
 {
   s->awaiting=0;s->proof_valid=0;s->stage=QUERY_UNIQUE;
-  s->next_query_us=now+GNSS_RELAY_RECHECK_US;s->rejected++;r->status.discovery_rejected++;
+  s->next_query_us=after(now,GNSS_RELAY_RECHECK_US);count(&s->rejected);count(&r->status.discovery_rejected);
   target_refresh(r,now);
 }
 static int cfg_read(gnss_relay_receiver_t *s,const uint8_t *p,uint16_t n)
@@ -214,11 +224,12 @@ void gnss_relay_observe(gnss_correction_relay_t *r,uint8_t source,uint8_t cls,ui
   const uint8_t *p,uint16_t n,uint64_t now,uint8_t time_valid,uint32_t epoch)
 {
   if(!r || source>1)return;
+  session_expire(r,now);
   gnss_relay_receiver_t *s=&r->receiver[source];
   if(!s->seen || s->source_epoch!=epoch || (cls==0xff && id==0xff)) {
     /* Preserve HAL buffer ownership: this reset touches source evidence only. */
     uint32_t sequence=s->proof_sequence;memset(s,0,sizeof(*s));s->proof_sequence=sequence;
-    s->seen=1;s->source_epoch=epoch;s->quiet_until_us=now+GNSS_RELAY_SOURCE_QUIET_US;
+    s->seen=1;s->source_epoch=epoch;s->quiet_until_us=after(now,GNSS_RELAY_SOURCE_QUIET_US);
     s->next_query_us=s->quiet_until_us;target_refresh(r,now);
   }
   if(!time_valid || (!p && n))return;
@@ -244,9 +255,10 @@ void gnss_relay_observe(gnss_correction_relay_t *r,uint8_t source,uint8_t cls,ui
     s->receiver_uart=uart;memcpy(s->raw_mon,p,n);s->raw_mon_length=n;
   } else {
     if(n>sizeof(s->raw_cfg) || !cfg_read(s,p,n)){discovery_fail(r,s,now);return;}
-    memcpy(s->raw_cfg,p,n);s->raw_cfg_length=n;s->proof_valid=1;
-    s->verified_us=now;s->proof_sequence++;s->stage=QUERY_UNIQUE;
-    s->next_query_us=now+GNSS_RELAY_RECHECK_US;s->awaiting=0;target_refresh(r,now);return;
+    memcpy(s->raw_cfg,p,n);s->raw_cfg_length=n;
+    if(s->proof_sequence==UINT32_MAX){discovery_fail(r,s,now);return;}
+    s->proof_valid=1;s->verified_us=now;s->proof_sequence++;s->stage=QUERY_UNIQUE;
+    s->next_query_us=after(now,GNSS_RELAY_RECHECK_US);s->awaiting=0;target_refresh(r,now);return;
   }
   s->stage++;s->awaiting=0;s->next_query_us=now;target_refresh(r,now);
 }
@@ -254,7 +266,7 @@ static void expire_slot(gnss_correction_relay_t *r,uint64_t now)
 {
   if((r->status.state==GNSS_RELAY_ASSEMBLING || r->status.state==GNSS_RELAY_QUEUED) &&
       now>=r->deadline_us) {
-    clear_slot(r);r->status.expired++;r->status.reason=GNSS_RELAY_EXPIRED;
+    clear_slot(r);count(&r->status.expired);r->status.reason=GNSS_RELAY_EXPIRED;
   }
 }
 void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_busy)
@@ -266,17 +278,23 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
     target_refresh(r,now);return;
   }
   r->last_service_us=now;
+  /* Expire before processing a late TC: a physical completion must not revive
+   * a session whose lease elapsed while the main loop was unavailable. */
+  session_expire(r,now);
   if(r->tx_result) {
     uint8_t result=r->tx_result,owner=r->tx_owner,source=r->tx_source;
     r->tx_result=0;r->tx_owner=GNSS_RELAY_TX_NONE;
     if(owner==GNSS_RELAY_TX_RTCM) {
       if(result==1 && !r->stalled) {
-        r->status.tx_completed++;r->status.completed_frame_id=r->status.frame_id;
+        count(&r->status.tx_completed);r->status.completed_frame_id=r->status.frame_id;
         r->status.reason=GNSS_RELAY_OK;r->status.state=GNSS_RELAY_COMPLETE;
+        if(r->open && r->status.frame_target_epoch==r->status.target_epoch &&
+            r->status.frame_source_epoch==r->status.source_epoch &&
+            same(r->status.frame_nonce,r->host_nonce,16))r->session_progress_us=now;
         /* Keep immutable final-fragment/TC evidence until next frame. Lost
          * ACK retries receive COMPLETE; they cannot cause another UART TX. */
       } else {
-        if(!r->stalled)r->status.tx_failed++;
+        if(!r->stalled)count(&r->status.tx_failed);
         gnss_relay_close(r);r->status.reason=GNSS_RELAY_TX_ERROR;clear_slot(r);
       }
     } else if(owner==GNSS_RELAY_TX_DISCOVERY && (result!=1 || r->stalled))
@@ -286,13 +304,13 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
   uint64_t tx_limit=r->tx_owner==GNSS_RELAY_TX_RTCM?GNSS_RELAY_TX_US:GNSS_RELAY_CONTROL_TX_US;
   if((r->tx_owner==GNSS_RELAY_TX_RTCM || r->tx_owner==GNSS_RELAY_TX_DISCOVERY) &&
       !r->stalled && !fresh(now,r->tx_started_us,tx_limit)) {
-    r->stalled=1;r->status.tx_failed++;gnss_relay_close(r);r->status.reason=GNSS_RELAY_TX_STALLED;
+    r->stalled=1;count(&r->status.tx_failed);gnss_relay_close(r);r->status.reason=GNSS_RELAY_TX_STALLED;
     if(r->tx_owner==GNSS_RELAY_TX_DISCOVERY)r->receiver[r->tx_source].proof_valid=0;
   }
   for(unsigned i=0;i<2;i++) {
     gnss_relay_receiver_t *s=&r->receiver[i];
     if(s->awaiting && !fresh(now,s->query_us,GNSS_RELAY_RESPONSE_US)) {
-      s->timeouts++;discovery_fail(r,s,now);
+      count(&s->timeouts);discovery_fail(r,s,now);
     }
   }
   target_refresh(r,now);expire_slot(r,now);
@@ -306,7 +324,7 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
     r->tx_result=0;r->tx_started_us=now;s->query_us=now;s->awaiting=1;
     if(!r->send || !r->send((uint8_t)i,r->control,len,r->user)) {
       r->tx_owner=GNSS_RELAY_TX_NONE;discovery_fail(r,s,now);
-    } else r->status.discovery_queries++;
+    } else count(&r->status.discovery_queries);
     r->discovery_source=(uint8_t)((i+1U)%2);return;
   }
   if(r->status.state==GNSS_RELAY_QUEUED && r->status.target_ready && r->open) {
@@ -314,70 +332,73 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
     /* Software local-age bound includes all on-wire bytes. The final physical
      * TC may run later under IRQ load; measured WCET/line evidence is separate. */
     if(now>=r->deadline_us || wire_us>=r->deadline_us-now) {
-      clear_slot(r);r->status.expired++;r->status.reason=GNSS_RELAY_EXPIRED;return;
+      clear_slot(r);count(&r->status.expired);r->status.reason=GNSS_RELAY_EXPIRED;return;
     }
     r->tx_owner=GNSS_RELAY_TX_RTCM;r->tx_source=r->status.target_source;
     r->tx_result=0;r->tx_started_us=now;r->status.state=GNSS_RELAY_SENDING;
     if(!r->send || !r->send(r->tx_source,r->frame,r->total,r->user)) {
-      r->tx_owner=GNSS_RELAY_TX_NONE;clear_slot(r);r->status.tx_failed++;
+      r->tx_owner=GNSS_RELAY_TX_NONE;clear_slot(r);count(&r->status.tx_failed);
       gnss_relay_close(r);r->status.reason=GNSS_RELAY_TX_ERROR;
-    } else r->status.tx_started++;
+    } else count(&r->status.tx_started);
   }
 }
 int gnss_relay_open(gnss_correction_relay_t *r,const uint8_t nonce[16],
   const uint8_t expected[5],uint32_t expected_epoch,uint64_t now)
 {
   if(!r || !nonce || !expected || !nonzero(nonce,16))return GNSS_RELAY_SESSION;
+  session_expire(r,now);
   target_refresh(r,now);expire_slot(r,now);
   if(r->epoch_exhausted || expected_epoch!=r->status.target_epoch)return GNSS_RELAY_EPOCH;
   if(!r->status.target_ready)return GNSS_RELAY_NOT_READY;
   if(!same(expected,r->expected_moving_uid,5))return GNSS_RELAY_IDENTITY;
-  if(r->status.state==GNSS_RELAY_SENDING || r->stalled)return GNSS_RELAY_BUSY;
   if(r->open)return same(nonce,r->host_nonce,16)?GNSS_RELAY_OK:GNSS_RELAY_BUSY;
+  if(r->status.state==GNSS_RELAY_SENDING || r->stalled)return GNSS_RELAY_BUSY;
   /* A closed session nonce is retired. Replaying OPEN must not reset the
    * consumed frame watermark. New IPC/stream/MCU context needs a new nonce. */
   if(nonzero(r->host_nonce,16) && same(nonce,r->host_nonce,16))return GNSS_RELAY_SESSION;
   gnss_relay_close(r);memcpy(r->host_nonce,nonce,16);
-  r->have_frame_id=0;r->open=1;r->status.reason=GNSS_RELAY_OK;return GNSS_RELAY_OK;
+  r->have_frame_id=0;r->open=1;r->session_progress_us=now;
+  r->status.reason=GNSS_RELAY_OK;return GNSS_RELAY_OK;
 }
 int gnss_relay_fragment(gnss_correction_relay_t *r,const uint8_t nonce[16],
   uint32_t epoch,uint32_t id,uint16_t offset,uint16_t total,const uint8_t *p,uint8_t n,
   uint16_t ttl_ms,uint64_t now)
 {
   if(!r)return GNSS_RELAY_SESSION;
+  session_expire(r,now);
   target_refresh(r,now);expire_slot(r,now);
   if(!r->open || !nonce || !same(nonce,r->host_nonce,16)) {
-    r->status.session_rejected++;return GNSS_RELAY_SESSION;
+    count(&r->status.session_rejected);return GNSS_RELAY_SESSION;
   }
   if(!r->status.target_ready)return GNSS_RELAY_NOT_READY;
-  if(epoch!=r->status.target_epoch){r->status.epoch_rejected++;return GNSS_RELAY_EPOCH;}
+  if(epoch!=r->status.target_epoch){count(&r->status.epoch_rejected);return GNSS_RELAY_EPOCH;}
   if(!p || !n || n>GNSS_RELAY_FRAGMENT_BYTES || total<6 || total>GNSS_RELAY_FRAME_BYTES ||
       offset>total || n>total-offset || !ttl_ms || ttl_ms>1000) {
-    r->status.rejected++;return GNSS_RELAY_LENGTH;
+    count(&r->status.rejected);return GNSS_RELAY_LENGTH;
   }
   if(r->status.state!=GNSS_RELAY_IDLE && id==r->status.frame_id && total==r->total &&
       offset==r->last_offset && n==r->last_length && same(p,r->frame+offset,n)) {
-    r->status.duplicates++;return GNSS_RELAY_DUPLICATE;
+    count(&r->status.duplicates);return GNSS_RELAY_DUPLICATE;
   }
   if(r->status.state==GNSS_RELAY_SENDING || r->status.state==GNSS_RELAY_QUEUED) {
-    r->status.rejected++;return GNSS_RELAY_BUSY;
+    count(&r->status.rejected);return GNSS_RELAY_BUSY;
   }
   if(r->status.state==GNSS_RELAY_IDLE || r->status.state==GNSS_RELAY_COMPLETE) {
     if(offset || (r->have_frame_id && id<=r->last_frame_id)) {
-      r->status.rejected++;return GNSS_RELAY_ORDER;
+      count(&r->status.rejected);return GNSS_RELAY_ORDER;
     }
     r->last_frame_id=id;r->have_frame_id=1;r->status.frame_id=id;
     r->status.frame_target_epoch=r->status.target_epoch;
     r->status.frame_source_epoch=r->status.source_epoch;
     r->status.frame_source=r->status.target_source;memcpy(r->status.frame_nonce,r->host_nonce,16);
-    r->total=total;r->used=0;r->crc=0;r->deadline_us=now+(uint64_t)ttl_ms*1000U;
+    r->total=total;r->used=0;r->crc=0;r->deadline_us=after(now,(uint64_t)ttl_ms*1000U);
     r->status.state=GNSS_RELAY_ASSEMBLING;r->status.total_length=total;
   }
-  if(id!=r->status.frame_id || total!=r->total) {r->status.rejected++;return GNSS_RELAY_ORDER;}
+  if(id!=r->status.frame_id || total!=r->total) {count(&r->status.rejected);return GNSS_RELAY_ORDER;}
   if(offset!=r->used) {
-    r->status.rejected++;return GNSS_RELAY_ORDER;
+    count(&r->status.rejected);return GNSS_RELAY_ORDER;
   }
-  uint64_t supplied=now+(uint64_t)ttl_ms*1000U;
+  uint64_t supplied=after(now,(uint64_t)ttl_ms*1000U);
   if(supplied<r->deadline_us)r->deadline_us=supplied; /* never extend first receipt */
   memcpy(r->frame+offset,p,n);r->last_offset=offset;r->last_length=n;
   for(unsigned i=0;i<n && (unsigned)offset+i<r->total-3U;i++) {
@@ -386,21 +407,22 @@ int gnss_relay_fragment(gnss_correction_relay_t *r,const uint8_t nonce[16],
       r->crc=(r->crc<<1)^((r->crc&0x800000U)?0x1864cfbU:0);
     r->crc&=0xffffffU;
   }
-  r->used=(uint16_t)(r->used+n);r->status.next_offset=r->used;r->status.fragments++;
+  r->used=(uint16_t)(r->used+n);r->status.next_offset=r->used;count(&r->status.fragments);
   if(r->used==r->total) {
     if(r->frame[0]!=0xd3 || (r->frame[1]&0xfc) ||
         6U+((unsigned)(r->frame[1]&3)<<8)+r->frame[2]!=r->total) {
-      clear_slot(r);r->status.crc_errors++;r->status.reason=GNSS_RELAY_CRC;return GNSS_RELAY_CRC;
+      clear_slot(r);count(&r->status.crc_errors);r->status.reason=GNSS_RELAY_CRC;return GNSS_RELAY_CRC;
     }
     uint32_t got=(uint32_t)r->frame[r->total-3U]<<16|(uint32_t)r->frame[r->total-2U]<<8|r->frame[r->total-1U];
-    if(r->crc!=got){clear_slot(r);r->status.crc_errors++;r->status.reason=GNSS_RELAY_CRC;return GNSS_RELAY_CRC;}
+    if(r->crc!=got){clear_slot(r);count(&r->status.crc_errors);r->status.reason=GNSS_RELAY_CRC;return GNSS_RELAY_CRC;}
     r->status.state=GNSS_RELAY_QUEUED;
   }
-  r->status.reason=GNSS_RELAY_OK;return GNSS_RELAY_OK;
+  r->session_progress_us=now;r->status.reason=GNSS_RELAY_OK;return GNSS_RELAY_OK;
 }
 gnss_relay_status_t gnss_relay_status(gnss_correction_relay_t *r,uint64_t now)
 {
   gnss_relay_status_t zero={0};if(!r)return zero;
+  session_expire(r,now);
   target_refresh(r,now);expire_slot(r,now);
   r->status.credit_bytes=(uint8_t)(r->open && r->status.target_ready &&
     (r->status.state==GNSS_RELAY_IDLE || r->status.state==GNSS_RELAY_ASSEMBLING ||
@@ -410,6 +432,7 @@ gnss_relay_status_t gnss_relay_status(gnss_correction_relay_t *r,uint64_t now)
 int gnss_relay_gga(gnss_correction_relay_t *r,uint64_t now,char *out,size_t cap,uint32_t *tow,uint64_t *receipt)
 {
   if(!r || !out)return 0;
+  session_expire(r,now);
   target_refresh(r,now);
   if(!r->status.target_ready)return 0;
   gnss_relay_receiver_t *s=&r->receiver[r->status.target_source];

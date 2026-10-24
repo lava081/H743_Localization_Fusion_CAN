@@ -300,13 +300,38 @@ static void arithmetic_limits(void)
   mcu_time_ref_support(&s,3500001,&p);revoked(&s);
   cases++;
 }
+static void gps_epoch_seed_domain(void)
+{
+  const int64_t epoch=INT64_C(315964800)*NS;
+  const int64_t lower[]={epoch-NS,epoch-1,epoch,epoch+1,epoch+NS-1};
+  for(unsigned i=0;i<sizeof(lower)/sizeof(lower[0]);++i) {
+    mcu_time_ref_t s;begin(&s);
+    uint32_t ref=s.reference_epoch;uint64_t map=s.map_sequence;
+    int accepted=mcu_time_ref_coarse_seed(&s,1600000,1500000,lower[i],0,7,11,22);
+    assert(accepted==(i>=2));
+    if(i<2) {
+      assert(!s.pending && !s.seed_seen && !s.seed_highwater_us);
+      assert(s.reference_epoch==ref && s.map_sequence==map);
+      assert(!mcu_time_ref_pps(&s,2000000,2,0));
+      assert(!s.tai_valid && !s.integer_contract_verified);
+      /* A rejected domain does not consume core high-water; caller's once
+       * ledger independently consumes the rejected request identity. */
+      assert(mcu_time_ref_coarse_seed(&s,2100000,1500000,epoch,0,7,11,22));
+      assert(s.tai_valid && s.anchor_tai_ns==epoch+38*NS);
+    } else {
+      assert(s.pending && mcu_time_ref_pps(&s,2000000,2,0));
+      assert(s.anchor_tai_ns==epoch+38*NS);
+    }
+  }
+  cases++;
+}
 int main(void)
 {
   startup_and_absolute_arithmetic();ordinary_seed_and_continuation();
   seed_after_following_edge();same_second_closed_interval();middle_quarter_guard();
   period_and_capture_faults();seed_replay_and_ttl();support_and_epoch_gates();
   freshness_and_expiry();absolute_labels_and_nonrenewal();counter_and_sequence_wrap();
-  label_ordering();arithmetic_limits();
+  label_ordering();arithmetic_limits();gps_epoch_seed_domain();
   printf("mcu time: %u groups passed (production PPS integer seed, support, nonrenewal, absolute labels, overflow/wrap)\n",cases);
   return 0;
 }

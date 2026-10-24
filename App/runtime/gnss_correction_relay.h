@@ -14,6 +14,7 @@
 #define GNSS_RELAY_MON_BYTES 328U
 #define GNSS_RELAY_GGA_BYTES 128U
 #define GNSS_RELAY_LOCAL_TTL_US UINT64_C(1000000)
+#define GNSS_RELAY_SESSION_IDLE_US UINT64_C(3000000)
 #define GNSS_RELAY_PROOF_TTL_US UINT64_C(6000000)
 #define GNSS_RELAY_RECHECK_US UINT64_C(5000000)
 #define GNSS_RELAY_RESPONSE_US UINT64_C(500000)
@@ -52,6 +53,7 @@ typedef struct {
   uint32_t frame_target_epoch,frame_source_epoch;uint8_t frame_source,frame_nonce[16];
   uint32_t fragments,duplicates,rejected,crc_errors,expired,tx_started,tx_completed,tx_failed;
   uint32_t session_rejected,epoch_rejected,discovery_queries,discovery_rejected;
+  uint32_t session_expired;
 } gnss_relay_status_t;
 typedef struct {
   gnss_relay_receiver_t receiver[2]; gnss_relay_status_t status;
@@ -60,7 +62,7 @@ typedef struct {
   uint8_t frame[GNSS_RELAY_FRAME_BYTES],control[GNSS_RELAY_CONTROL_BYTES];
   uint16_t used,total,last_offset,last_length;
   uint32_t last_frame_id,crc; uint8_t have_frame_id;
-  uint64_t deadline_us,last_service_us,tx_started_us;
+  uint64_t deadline_us,last_service_us,tx_started_us,session_progress_us;
   volatile uint8_t tx_owner,tx_source,tx_result;
   uint8_t stalled,discovery_source,epoch_exhausted;
 } gnss_correction_relay_t;
@@ -84,7 +86,11 @@ int gnss_relay_open(gnss_correction_relay_t *,const uint8_t host_nonce[16],
   const uint8_t expected_uid[5],uint32_t expected_target_epoch,uint64_t now_us);
 /* target_epoch is a route/session generation, NOT GNSS source/config epoch.
  * An actual open-session retirement advances it. UINT32_MAX exhausts it and
- * fails closed until a new MCU boot/context. New client reads STATUS first. */
+ * fails closed until a new MCU boot/context. New client reads STATUS first.
+ * Open sessions have a 3s idle lease: only new accepted forward-fragment
+ * progress or first genuine TC of that still-current session refreshes it.
+ * Duplicate OPEN/fragment, GGA/status reads and invalid traffic never refresh.
+ * Expiry retires the session while preserving any HAL-owned frame until TC. */
 void gnss_relay_close(gnss_correction_relay_t *);
 int gnss_relay_fragment(gnss_correction_relay_t *,const uint8_t host_nonce[16],
   uint32_t target_epoch,uint32_t frame_id,uint16_t offset,

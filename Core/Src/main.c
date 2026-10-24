@@ -18,6 +18,8 @@
 #include "gnss_time_decode.h"
 #include "gnss_time_config.h"
 #include "gnss_correction_relay.h"
+#include "gnss_relay_wire.h"
+#include "gnss_tx_guard.h"
 #include "fusion_debug.h"
 #include "chassis_can.h"
 #include "physical_wheel_speed.h"
@@ -62,10 +64,13 @@ static wire_session_t wire_session;
 static mcu_time_ref_t mcu_reference;
 static gnss_time_config_t gnss_time_configuration;
 static gnss_correction_relay_t gnss_correction_relay;
+static gnss_relay_wire_t gnss_relay_wire;
+static int Relay_Wire_Send(uint8_t,const uint8_t *,size_t,uint32_t,uint8_t,void *);
 static uint8_t inflight_probe_valid;
 static uint32_t inflight_probe_id;
 static uint64_t inflight_probe_m2;
-static volatile uint8_t gnss_tx_abort_pending;
+static gnss_tx_guard_t gnss_tx_guard;
+static int Gnss_Tx_Abort(uint8_t,void *);
 static void Gnss_Time_Observer(f9p_id_t,uint8_t,uint8_t,const uint8_t *,uint16_t,uint64_t,uint8_t,uint32_t);
 static int Gnss_Config_Send(const uint8_t *,size_t,void *);
 static void Gnss_Support_Service(uint64_t);
@@ -90,7 +95,8 @@ static uint8_t uart1_rx_dma[256],uart1_rx_seen;
 static volatile uint8_t uart1_rx_ready;
 static volatile uint32_t uart1_rx_turns;
 static volatile uint8_t uart1_rx_error,uart1_rx_aborting;
-static uint32_t uart1_rx_consumed,uart1_rx_poll_ms,uart1_rx_retry_ms;
+static uint32_t uart1_rx_consumed,uart1_rx_retry_ms;
+static uint64_t uart1_rx_poll_us;
 static wire_v3_stream_t probe_stream;
 static uint8_t can_boot_status;
 static void Probe_Consume(uint32_t now);
@@ -109,7 +115,7 @@ static volatile uint32_t usart1_tx_error;
 static void Wheel_Report(uint32_t);static void SystemClock_Config(void);static void GPIO_Init(void);static void DMA_Init(void);static void UART_Init(UART_HandleTypeDef*,USART_TypeDef*,uint32_t);static void IWDG_Init(void);static void IMU_Consume(uint32_t);static void F9P_Consume(f9p_id_t,uint32_t);static void F9P_Diag_Report(uint32_t);static void RTK_Diag_Report(uint32_t);static void Wheel_Sample_1ms(uint32_t);static void Localization_Report(void);
 
 /* Queue ownership stays in main; ISR never copies payloads or starts a retry. */
-static void USART1_TxService(uint32_t now)
+static __attribute__((noinline)) void USART1_TxService(uint32_t now)
 {
   if (tx_busy && (tx_done || tx_error)) {
     if (tx_error) (void)HAL_UART_AbortTransmit_IT(&huart1);
@@ -232,7 +238,11 @@ static void Navigation_Report(uint32_t now)
 int main(void)
 {
   uint8_t can_available = 0U;
-  HAL_Init(); SystemClock_Config(); GPIO_Init(); DMA_Init();
+  HAL_Init(); SystemClock_Config();
+  /* Bounded hardware entropy startup precedes DMA/interrupt-driven sensors;
+   * it cannot consume their RX buffers or postpone an active fusion cycle. */
+  uint8_t nonce[16];uint8_t nonce_valid=boot_nonce_generate(nonce);
+  GPIO_Init(); DMA_Init();
   CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
   DWT->CYCCNT=0U; DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
   pps_pa15_init();
@@ -262,13 +272,14 @@ int main(void)
   static const uint8_t rover_uid[5]={0x59,0x4c,0x2a,0xcf,0x1c};
   gnss_relay_init(&gnss_correction_relay,Gnss_Relay_Send,0,moving_uid,rover_uid,pps_pa15_clock_us());
   gnss_time_config_init(&gnss_time_configuration,Gnss_Config_Send,0,pps_pa15_clock_us());
+  gnss_tx_guard_init(&gnss_tx_guard,&gnss_correction_relay,&gnss_time_configuration,Gnss_Tx_Abort,0);
   zed_f9p_set_observer(Gnss_Time_Observer);
   fusion_pipeline_set_time_interfaces(Evaluation_Clock,Gnss_Measurement_Clock);
   if(pps_pa15_clock_ready()){zed_f9p_set_clock(pps_pa15_clock_us);yb_mra02_set_clock(pps_pa15_clock_us);}
   if (HAL_UART_Receive_DMA(&huart2, f9p_a_dma, sizeof(f9p_a_dma)) != HAL_OK) Error_Handler();
   if (HAL_UART_Receive_DMA(&huart3, f9p_b_dma, sizeof(f9p_b_dma)) != HAL_OK) Error_Handler();
-  uint8_t nonce[16];uint8_t nonce_valid=boot_nonce_generate(nonce);
   wire_session_init(&wire_session,nonce,nonce_valid);
+  gnss_relay_wire_init(&gnss_relay_wire,&gnss_correction_relay,&wire_session,Relay_Wire_Send,0,HAL_GetTick());
   wire_v3_stream_init(&probe_stream);
   uart1_rx_ready=huart1.hdmarx && HAL_UART_Receive_DMA(&huart1,uart1_rx_dma,sizeof(uart1_rx_dma))==HAL_OK;
   Hello_Report();
@@ -295,20 +306,9 @@ int main(void)
         (gnss_time_configuration.status.state==GNSS_CONFIG_READY &&
           configuration_now>=gnss_time_configuration.next_action_us);
       gnss_relay_service(&gnss_correction_relay,configuration_now,config_busy);
-      /* A timeout requests an actual HAL abort; it never releases a buffer.
-       * Only TC or AbortTransmitCplt below publishes ownership completion. */
-      if(gnss_correction_relay.tx_owner!=GNSS_RELAY_TX_NONE &&
-          (gnss_correction_relay.stalled ||
-            (gnss_correction_relay.tx_owner==GNSS_RELAY_TX_CONFIG &&
-             gnss_time_configuration.tx_active && configuration_now>=gnss_time_configuration.sent_us &&
-             configuration_now-gnss_time_configuration.sent_us>GNSS_CONFIG_TX_US))) {
-        uint8_t bit=(uint8_t)(1U<<gnss_correction_relay.tx_source);
-        if(!(gnss_tx_abort_pending&bit)) {
-          gnss_tx_abort_pending|=bit;
-          (void)HAL_UART_AbortTransmit_IT(gnss_correction_relay.tx_source?&huart3:&huart2);
-        }
-      }
+      gnss_tx_guard_service(&gnss_tx_guard,configuration_now);
       Gnss_Support_Service(configuration_now);
+      gnss_relay_wire_service(&gnss_relay_wire,configuration_now,HAL_GetTick());
     }
     UART_Recover(); /* An error interrupt during parsing must invalidate that parse. */
     now = HAL_GetTick();
@@ -508,17 +508,13 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *u)
 {
   if (u == &huart1 && tx_busy) tx_done = 1U;
   else if(u==&huart2 || u==&huart3) {
-    gnss_tx_abort_pending&=(uint8_t)~(1U<<(u==&huart2?0:1));
-    uint8_t owner=gnss_relay_tx_complete(&gnss_correction_relay,u==&huart2?0:1,1);
-    if(owner==GNSS_RELAY_TX_CONFIG)gnss_time_config_tx_complete(&gnss_time_configuration,1);
+    gnss_tx_guard_complete(&gnss_tx_guard,u==&huart2?0:1,1);
   }
 }
 void HAL_UART_AbortTransmitCpltCallback(UART_HandleTypeDef *u)
 {
   if(u==&huart2 || u==&huart3) {
-    gnss_tx_abort_pending&=(uint8_t)~(1U<<(u==&huart2?0:1));
-    uint8_t owner=gnss_relay_tx_complete(&gnss_correction_relay,u==&huart2?0:1,0);
-    if(owner==GNSS_RELAY_TX_CONFIG)gnss_time_config_tx_complete(&gnss_time_configuration,0);
+    gnss_tx_guard_complete(&gnss_tx_guard,u==&huart2?0:1,0);
   }
 }
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *u)
@@ -588,6 +584,14 @@ static __attribute__((noinline)) int Wire_Send(uint8_t kind,const uint8_t *paylo
   if(urgent)return runtime_tx_push_urgent_tagged(&tx_queue,encoded,n,HAL_GetTick(),kind);
   return runtime_tx_push_tagged(&tx_queue,encoded,n,HAL_GetTick(),kind==WIRE_KIND_LOCALIZATION,kind);
 }
+static int Relay_Wire_Send(uint8_t kind,const uint8_t *payload,size_t length,
+  uint32_t request_id,uint8_t transaction,void *unused)
+{
+  (void)unused;
+  wire_v3_header_t h=wire_session_header(&wire_session,kind,pps_pa15_clock_us());
+  if(transaction)h.attempt_sequence=request_id;
+  return Wire_Send(kind,payload,length,h,0); /* probe alone owns urgent credit */
+}
 static void Hello_Report(void)
 {
   wire_payload_hello_t v={.boot_valid=wire_session.boot_valid,.build=FUSION_BUILD_ID,
@@ -613,12 +617,12 @@ static uint32_t Probe_Produced(void)
   if(!stable)rx_budget_hits++;
   return produced;
 }
-static void Probe_Consume(uint32_t now)
+static __attribute__((noinline)) void Probe_Consume(uint32_t now)
 {
   if(!huart1.hdmarx)return; /* Optional probe DMA failure never stops fusion. */
   if(uart1_rx_aborting)return;
   if(uart1_rx_error) {
-    gnss_relay_close(&gnss_correction_relay);
+    gnss_relay_wire_reset(&gnss_relay_wire);
     wire_session.delivered.valid=wire_session.candidate.valid=0;
     uart1_rx_aborting=1;
     (void)HAL_UART_AbortReceive_IT(&huart1);
@@ -634,25 +638,34 @@ static void Probe_Consume(uint32_t now)
     uart1_rx_retry_ms=now+100U;
     if(!uart1_rx_ready)return;
   }
+  if(!pps_pa15_clock_ready()) {
+    /* Without the independent microsecond clock, modulo DMA wrap safety
+     * cannot be established. Never label HAL milliseconds as microseconds. */
+    uart1_rx_consumed=Probe_Produced();uart1_rx_seen=0;
+    wire_v3_stream_init(&probe_stream);return;
+  }
+  uint64_t poll_us=pps_pa15_clock_us();
   uint32_t produced=Probe_Produced();uint8_t scratch[64];
+  uint64_t poll_after_us=pps_pa15_clock_us();
   uint32_t previous_overruns=rx_overruns;
-  uint32_t count=runtime_rx_batch(produced,&uart1_rx_consumed,now,&uart1_rx_poll_ms,
+  uint32_t count=runtime_rx_batch(produced,&uart1_rx_consumed,poll_us,poll_after_us,&uart1_rx_poll_us,
     &uart1_rx_seen,sizeof(uart1_rx_dma),sizeof(scratch),&rx_overruns,&rx_budget_hits);
   if(rx_overruns!=previous_overruns)wire_v3_stream_init(&probe_stream);
   uint32_t start=uart1_rx_consumed;
   for(unsigned i=0;i<count;++i)scratch[i]=uart1_rx_dma[(start+i)%sizeof(uart1_rx_dma)];
   uint32_t after=Probe_Produced();
-  if((uint32_t)(after-start)>=sizeof(uart1_rx_dma)) {
+  if(!runtime_rx_copy_valid(after,start,sizeof(uart1_rx_dma))) {
     uart1_rx_consumed=after;wire_v3_stream_init(&probe_stream);rx_overruns++;return;
   }
   uart1_rx_consumed+=count;
   for(unsigned i=0;i<count;++i) {
     wire_v3_frame_t frame;
-    /* Bound rare seed input to61B; never CRC an unrestricted stream frame.
-     * Stop-and-wait relay fragment bound is added with its frozen contract. */
-    if(wire_v3_stream_feed_bounded(&probe_stream,scratch[i],60U,&frame)) {
+    /* Max127B fragment crosses healthy64B polls; >=2000us unobserved polling
+     * still discards DMA ambiguity. No unrestricted774B input parsing. */
+    if(wire_v3_stream_feed_bounded(&probe_stream,scratch[i],126U,&frame)) {
       uint64_t m2=pps_pa15_clock_us();
       Gnss_Support_Service(m2);
+      if(gnss_relay_wire_consume(&gnss_relay_wire,&frame,m2))continue;
       if(frame.header.kind==WIRE_KIND_COARSE_UTC_SEED) {
         wire_payload_coarse_utc_seed_t seed;wire_probe_ledger_t ledger;
         gnss_time_config_phase_t phase=gnss_time_config_phase_evidence(&gnss_time_configuration,m2);
@@ -670,7 +683,7 @@ static void Probe_Consume(uint32_t now)
       if(pps_pa15_clock_ready() && wire_session_probe(&wire_session,&frame,now,m2,&reply)) {
         if(host_changed) {
           mcu_time_ref_invalidate(&mcu_reference,MCU_TIME_REASON_SOURCE_RESET);
-          gnss_relay_close(&gnss_correction_relay);
+          gnss_relay_wire_reset(&gnss_relay_wire);
         }
         gnss_time_config_phase_t phase=gnss_time_config_phase_evidence(&gnss_time_configuration,m2);
         wire_session_probe_bind(&wire_session,mcu_reference.source_epoch,phase.configuration_epoch,m2);
@@ -704,6 +717,7 @@ static void Time_Core_Service(uint32_t now)
     if(current<previous_counter_us || difference>3000U) {
       uint32_t next_epoch=mcu_reference.counter_epoch+1U;
       runtime_tx_purge_pending(&tx_queue);pending_timed_valid=0;
+      gnss_relay_wire_reset(&gnss_relay_wire);
       suppress_inflight_completion=tx_busy;
       (void)wire_session_rotate_counter(&wire_session,next_epoch);
       mcu_time_ref_init(&mcu_reference,next_epoch);mcu_time_ref_invalidate(&mcu_reference,MCU_TIME_REASON_TIME_JUMP);
@@ -726,6 +740,11 @@ static void Time_Core_Service(uint32_t now)
     serviced_pps_sequence=event.sequence;serviced_overcapture=event.overcapture;serviced_pps_seen=1;
   }
   mcu_time_ref_expire(&mcu_reference,pps_pa15_clock_us());
+}
+static int Gnss_Tx_Abort(uint8_t source,void *unused)
+{
+  (void)unused;
+  return HAL_UART_AbortTransmit_IT(source?&huart3:&huart2)==HAL_OK;
 }
 static int Gnss_Relay_Send(uint8_t source,const uint8_t *bytes,size_t length,void *unused)
 {

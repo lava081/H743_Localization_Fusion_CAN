@@ -1,6 +1,6 @@
 # MCU 输出与调试接口
 
-## 当前候选：Google Protobuf v3（2026-10-23，源码与离线构建）
+## 当前候选：Google Protobuf v3（2026-10-24，源码与离线构建）
 
 唯一公共协议源是主仓库 `protocol/h743/v3/h743.proto`。从本独立工程到主仓库的
 当前可访问路径为 `/home/nvidia/yinxicar_zla_validation_ws/src/yinxicar-tree-support/protocol/h743/v3/h743.proto`。
@@ -14,7 +14,8 @@ GNSS USART2/3 保持接收器 UBX 二进制，IMU USART6 保持厂商二进制�
 
 普通帧头30B，依次是 version u8=3、kind u8、完整 boot/session nonce[16]、
 per-kind generation-attempt sequence u32、extended TIM2 report-created clock_us u64。
-probe 头22B，共享前四项，request/reply 的 seq 都是 request ID，省略 clock_us。
+事务 kind240..246、248 头22B，共享前四项并省略 clock_us；普通 kind247 STATUS 仍30B。
+probe request/reply 的 seq 都是 request ID，relay OPEN/CLOSE为0、RTCM frameID从1起。
 帧长由 COBS 分隔符决定，未携带重复 length；头和 Google Protobuf payload 后追加
 CRC32C(4B LE)，整体COBS并以零分隔。raw容量768B、wire容量774B，所有字段逐项编码。
 原始浮点精度保留，NaN表示无数值；明确valid位、required presence、允许范围分别校验。
@@ -31,7 +32,8 @@ HELLO含UID、build、线速和时钟来源。完整128bit随机nonce来自最�
 nonce旋转、待发帧清除，保留已经物理在途的一帧；旧完成不能满足新会话门控。
 新HELLO随后CLOCK_REF都必须HAL物理发送完成，才接纳probe。重复nonce/旧seq不续期。
 
-PROBE_REQ kind240为唯一主机输入，无命令、无payload，host nonce在头中，固定28B wire。
+PROBE_REQ kind240无payload，host nonce在头中，固定28B wire；其余主机输入仅限下述授时/改正事务，
+不提供车辆控制或任意GNSS命令转发。
 PROBE_REPLY kind241头携MCU nonce和原request ID；标准PB required字段为 echo_nonce[16]、
 fixed64 m2_tick_us、uint32 m3_delta_us(0..200000)。m2是完整合法请求主循环解析完成时刻；
 m3在队首读取TIM2，reply以m3-m2表示，解码加法须检查溢出。reply最大59B，回合最大87B。
@@ -39,8 +41,10 @@ m3在队首读取TIM2，reply以m3-m2表示，解码加法须检查溢出。repl
 这不是物理首bit的时间戳：编码、HAL、中断、USB、调度和链路不对称误差仍在预算内；
 不因短帧或半RTT声称已验证亚毫秒同步。回复内部attempt计数保留，不把request ID当普通流seq。
 
-USART1 RX为256B循环DMA，单主循环最多64B；超过27个非分隔符字节的request丢弃至零。
-2ms及以上poll缺口、覆写、错误都撤销未完成请求；同host nonce请求号必须前进，准入至少450ms。
+USART1 RX为256B循环DMA，单主循环最多64B；输入至多126个非分隔符字节（最大127B fragment），
+超限丢弃至零。健康1ms poll可分两三轮消费一帧，帧处理总跨度不是UART idle timeout。
+2ms及以上真实poll缺口、覆写、错误都丢弃歧义DMA并重同步；不声称2ms停顿仍无丢失。
+同host nonce probe请求号必须前进，准入至少450ms；relay单fragment信用stop-and-wait，超时不算完成。
 仅异步RX abort/restart，恢复尝试100ms，不阻断TX，不在ISR解析或编码。
 TX维持4×1280B、2048B信用、90000B/s准入和512B/1槽LOC预留；150ms队列过期、200ms在途超时。
 probe只插在实际inflight之后，不抢占、不扩大队列。full/stale/rate/error各有累计计数。
@@ -64,19 +68,53 @@ MON只见证端口，后继exact-keyset CFG读回才证TX路径；不以MCU USAR
 不支持/非法/超时不猜端口、不循环重试；stream epoch改变撤port与D，稳定2s且旧TX完成后
 才在新epoch重新发现一次。192B TX buffer始终保持到真实完成，时限到达不能直接复用。
 不改导航频率/baud，不写Flash；GNSS TIMEGPS/TIMELS/TIMTP同源完整性独立校验。
-ACK/读回和三次相位一致都不能排除整秒串口积压。integer资格还需独立审计的最坏生成到解析延迟D；
-每次label必须证明 received_tick-D > 最近PPS+20us，并关联下一个边沿。无D证据默认不授予TAI/UTC有效。
-当前缺少独立合格整秒seed/最坏交付D证据，因此配置READY不等于time ready；有label时保持
-ACQUIRING/INTEGER_AMBIGUOUS、TAI/UTC/integer false，不能宣称PA15脉冲已完成绝对授时。
+配置READY与授时READY分开。5s低频RAM读回后追加只读CFG-TP5 idx0，交叉验证同source/configepoch的
+GPS grid、1Hz、极性及USER/ANT/RF signed delay，绝对值和≤1ms才给名义phase proof；两份读回均6s新鲜，
+正常审计刷新不撤旧一致proof，明确变化/NAK/timeout立即撤并推进configepoch。名义配置不代表物理误差界。
+
+COARSE_UTC_SEED kind242最大61B，PB为echo_host_nonce[16]、UTC下界sfixed64纳秒、width<1s；
+数学floor(L)==floor(L+width)，端点不溢出，UTC不得早于GPSepoch。头携当前完整MCU bootnonce及成功probe ID。
+主机依独立新鲜NTP因果包络构造UTC(m2)闭区间；MCU仅使用真实HAL已完成reply的单槽账本，绑定m2、
+hostnonce、counter/source/configepoch。一次消费，m2起1.5s过期；新probe不覆盖核心pending seed，重复不续期。
+
+核心保存三个连续PA15硬捕获，要求两个实际周期各900000..1100000us、无缺计数/overcapture；m2严格位于
+后两个capture之间且在实际周期1/4..3/4中段。same-source TIMEGPS/PVT/TIMELS/TIMTP完整UTC/lock cohort
+与phase proof均新鲜且正常leap，才把前沿标UTC=N、后沿标N+1；seed成功严格推进reference/mapping epoch。
+此后连续PPS独立逐秒计数，迟到TIMTP只按绝对标签核验，不再凭到达时机猜下一个PPS或虚构交付D。
+旧/重复GPS、TIMTP、TIMELS不续期；健康GPS/PVT交错保留上个完整cohort至其原期限，显式无效立即撤。
+失锁、leap、配置/source/counter变化或支持过期都撤资格。NTP仅用于整秒消歧，不当PPS微秒精度或总误差界。
+未取得合格seed时保持ACQUIRING/INTEGER_AMBIGUOUS、TAI/UTC/integer false；原有导航仍按降级策略运行。
 从未见PPS时保持UNSYNCED，不把未获取信号误报成已丢失的授时锁定。
 失锁在MCU立即撤tai/utc、推进reference/mapping epoch；下一个新评估状态携新epoch/无效位，
 不等1Hz诊断才失效。主机未收到新信息前只能依已有valid_until到期，不声称远端故障零延迟传播。
 时钟/输入的总误差界仍未知时，采集可保留原数据，融合资格须明确未知/不可用。
 
+## GNSS改正中继
+
+Jetson不直连接收器；主机NTRIP仅通过H743唯一USART1 owner递交完整RTCM。kind243 OPEN含完整relaynonce、
+expected UID、target_epoch；244为≤64B分片/整帧≤1029B，245 ACK，246原始接收器GGA，247 STATUS，248 CLOSE。
+全部帧头保留完整MCU bootnonce，relaynonce位于PB，不能与主机probe nonce或接收器UID混用。
+双方只用公开source_id10=A/USART2、11=B/USART3；receiver_uart1/2是接收器自身端口的独立命名空间。
+两路通过SEC-UNIQID、MON-COMMS、exact VALGET只读证明UID、端口、115200/UBX/RTCM及moving输出角色；
+移动基站UID为5d4cf24958、rover594c2acf1c，不能猜A/B角色。STATUS总2Hz轮询两源，每源1Hz；GGA1Hz。
+GGA取目标原始PVT及其iTOW/接收时刻/source/configuration_sequence；无效使用false+empty原子撤销，绝不取融合LOC。
+
+64B单片stop-and-wait信用，单1029B槽、增量CRC24Q；完整长度/CRC合格才开始GNSS UART IT，不插入UBX拆断RTCM。
+GNSS配置、发现、RTCM共用单TX writer；已有在途RTCM串行化1029B@115200名义89.323ms（不含IRQ暂停），
+配置仅等待其结束后才开始计TX期限，融合/传感器读入不等待。RX错误不等于TX终止，不能释放HAL仍读的buffer；
+超时仅有界请求非阻塞abort，真实TC/AbortTransmitCplt才释放，纯IT同步abort回调亦受pending门控。
+ACK UART_COMPLETE仅真实TC，不等同接收器已接受改正、Fixed或融合采纳；保留首fragment不可变nonce/epoch/id，
+counter/boot变化不得把旧TC重贴新boot。ACK走普通队列，probe是唯一urgent，队满保持一条latest ACK有界重试。
+
+OPEN必须匹配当前target_epoch；关闭/故障退休推进epoch，旧OPEN不能重开；same OPEN/fragment重复幂等不延帧TTL。
+会话3s无有效前进片段或同会话TC进展则关闭，重复/错包不续租，避免主机崩溃后永久BUSY；新客户端读取新STATUS，
+用全新relaynonce重开。在途关闭不提前释放buffer，后续TC只属于原会话。STATUS累计TX诊断属于整个relay路径，
+两源行不能相加或代替exact frame TC ACK；configuration_sequence正常审计刷新不重开会话。
+
 离线与发布工件在主工作区 `project_workspace/time_alignment_20261023/firmware-timecore/resume/`。
-29项生产C正常回归、ASan/UBSan、Google PB跨语言golden、真实四槽碰撞、ARM map/stack/hash
-分别保留；最终以该目录HANDOFF与manifest为准。尚未现场烧录或修改GNSS/PPS/车辆服务。
-业务数值/坐标的下述说明继续适用；其中旧文本拼接/兼容说明仅为历史记录，不是v3接收路径。
+最终生产C正常/ASan/UBSan、Google PB跨语言golden、真实四槽碰撞、127B生产RX分批/歧义丢弃、TX生命周期、
+ARM map/stack/hash分别保留，以最终HANDOFF与manifest为准；本源码包未自行执行烧录或车辆服务动作。
+业务数值/坐标的下述说明继续适用；旧文本拼接/兼容说明仅为历史记录，不是v3接收路径。
 
 ## 业务接口
 

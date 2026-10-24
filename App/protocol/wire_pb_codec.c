@@ -17,7 +17,7 @@ typedef struct wire_pb_spec wire_pb_spec;
 typedef struct {
  const wire_pb_spec *child;
  const int64_t *allowed;
- uint32_t limit;
+ uint32_t limit,lower;
  uint8_t mode,bits,count,has_limit;
 } wire_pb_field;
 /* semantic: 0 ordinary, 1 probe residence, 2 coarse UTC closed interval. */
@@ -60,7 +60,7 @@ static int wire_pb_varint(const uint8_t *in,size_t n,size_t *at,uint64_t *value)
 }
 static int wire_pb_scan(const wire_pb_spec *spec,const uint8_t *in,size_t n,unsigned depth) {
  if(!spec || depth>1 || spec->count>63 || (!in && n))return 0;
- uint64_t seen=0,m2=0,delta=0;size_t at=0;
+ uint64_t seen=0,m2=0,delta=0,blob_length=0;size_t at=0;
  while(at<n) {
   uint64_t tag,value=0;
   if(!wire_pb_varint(in,n,&at,&tag) || tag<8 || tag>>3>spec->count)return 0;
@@ -69,14 +69,17 @@ static int wire_pb_scan(const wire_pb_spec *spec,const uint8_t *in,size_t n,unsi
   if(seen&bit)return 0;
   seen|=bit;
   const wire_pb_field *f=&spec->fields[number];
-  unsigned expected=f->mode==2?5:(f->mode==3||f->mode==4)?1:f->mode>=5&&f->mode<=7?2:0;
+  unsigned expected=f->mode==2?5:(f->mode==3||f->mode==4)?1:(f->mode>=5&&f->mode<=7)||f->mode==9?2:0;
   if((tag&7)!=expected)return 0;
   if(expected==0) {
    if(!wire_pb_varint(in,n,&at,&value))return 0;
    if(f->mode==8 && value>1)return 0;
    if(f->bits<64 && value>=(UINT64_C(1)<<f->bits))return 0;
-   if(f->has_limit && value>f->limit)return 0;
-   if(spec->semantic && number==2)delta=value;
+   if(f->has_limit && (value<f->lower || value>f->limit))return 0;
+   if(spec->semantic<=2 && spec->semantic && number==2)delta=value;
+   if(spec->semantic==3 && number==2)m2=value;
+   if(spec->semantic==3 && number==3)delta=value;
+   if(spec->semantic==4 && number==9)m2=value;
    int64_t logical=f->mode==1?(int64_t)(value>>1):(int64_t)value;
    if(f->mode==1 && (value&1))logical=-logical-1;
    if(f->count) {
@@ -87,13 +90,14 @@ static int wire_pb_scan(const wire_pb_spec *spec,const uint8_t *in,size_t n,unsi
    size_t width=expected==1?8:4;
    if(n-at<width)return 0;
    value=wire_pb_le(in+at,width);at+=width;
-   if(spec->semantic && number==1)m2=value;
+   if(spec->semantic<=2 && spec->semantic && number==1)m2=value;
    if(f->mode==2) { uint32_t b=(uint32_t)value;float v;memcpy(&v,&b,4);if(isinf(v)||(!f->bits && isnan(v)))return 0; }
    if(f->mode==3) { double v;memcpy(&v,&value,8);if(isinf(v)||(!f->bits && isnan(v)))return 0; }
   } else {
    if(!wire_pb_varint(in,n,&at,&value) || value>n-at)return 0;
    size_t length=(size_t)value;
    if(f->mode==5 && length!=f->bits)return 0;
+   if(f->mode==9) { if(length<f->limit || length>f->bits)return 0;blob_length=length; }
    if(f->mode==6) {
     if(!length || length>63)return 0;
     for(size_t i=0;i<length;++i)if(in[at+i]<32 || in[at+i]>126)return 0;
@@ -102,6 +106,8 @@ static int wire_pb_scan(const wire_pb_spec *spec,const uint8_t *in,size_t n,unsi
    at+=length;
   }
  }
+ if(spec->semantic==3 && (m2>delta || blob_length>delta-m2))return 0;
+ if(spec->semantic==4 && ((m2 && !blob_length) || (!m2 && blob_length)))return 0;
  return seen==((UINT64_C(1)<<spec->count)-1) && wire_pb_semantics(spec,m2,delta);
 }
 
@@ -114,322 +120,385 @@ static const int64_t allowed_5[]={0,1,2,3};
 static const int64_t allowed_6[]={1000000};
 static const int64_t allowed_7[]={-1,0,1,2};
 static const int64_t allowed_8[]={0,1,2,3,4};
+static const int64_t allowed_9[]={0,64};
+static const int64_t allowed_10[]={0,1,2,3,4,5,6};
+static const int64_t allowed_11[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13};
+static const int64_t allowed_12[]={10,11};
 static const wire_pb_spec spec_InputTime;
 static const wire_pb_field fields_InputTime[]={
-{NULL,NULL,0,0,16,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,allowed_0,0,0,8,11,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,64,0,0},
+{NULL,NULL,0,0,0,16,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,allowed_0,0,0,0,8,11,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,64,0,0},
 };
 static const wire_pb_spec spec_InputTime={fields_InputTime,12,0};
 static const wire_pb_field fields_HELLO[]={
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,5,12,0,0},
-{NULL,NULL,0,6,0,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,8,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,5,12,0,0},
+{NULL,NULL,0,0,6,0,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,8,0,0},
 };
 static const wire_pb_spec spec_HELLO={fields_HELLO,8,0};
 static const wire_pb_field fields_LOCALIZATION[]={
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,3,1,0,0},
-{NULL,NULL,0,3,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,allowed_2,0,0,8,8,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,allowed_1,0,0,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_3,0,0,8,3,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,8,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,3,1,0,0},
+{NULL,NULL,0,0,3,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_2,0,0,0,8,8,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_1,0,0,0,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_3,0,0,0,8,3,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,8,0,0},
 };
 static const wire_pb_spec spec_LOCALIZATION={fields_LOCALIZATION,23,0};
 static const wire_pb_field fields_HEADING_FUSION[]={
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,allowed_4,0,0,8,10,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_4,0,0,0,8,10,0},
 };
 static const wire_pb_spec spec_HEADING_FUSION={fields_HEADING_FUSION,10,0};
 static const wire_pb_field fields_WHEEL[]={
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,allowed_3,0,0,8,3,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,8,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_3,0,0,0,8,3,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,8,0,0},
 };
 static const wire_pb_spec spec_WHEEL={fields_WHEEL,24,0};
 static const wire_pb_field fields_NAV_DIAG[]={
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,3,1,0,0},
-{NULL,NULL,0,3,1,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,3,1,0,0},
+{NULL,NULL,0,0,3,1,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
 };
 static const wire_pb_spec spec_NAV_DIAG={fields_NAV_DIAG,48,0};
 static const wire_pb_field fields_RUNTIME_DIAG[]={
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,6,0,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,allowed_1,0,8,8,2,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,6,0,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
 };
 static const wire_pb_spec spec_RUNTIME_DIAG={fields_RUNTIME_DIAG,20,0};
 static const wire_pb_field fields_F9P_DIAG[]={
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,2,1,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,8,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,8,0,0},
 };
 static const wire_pb_spec spec_F9P_DIAG={fields_F9P_DIAG,16,0};
 static const wire_pb_field fields_RTK_DIAG[]={
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,allowed_5,0,0,8,4,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,allowed_5,0,0,8,4,0},
-{NULL,NULL,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,allowed_5,0,0,0,8,4,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,allowed_5,0,0,0,8,4,0},
+{NULL,NULL,0,0,0,32,0,0},
 };
 static const wire_pb_spec spec_RTK_DIAG={fields_RTK_DIAG,14,0};
 static const wire_pb_field fields_DUAL_GNSS[]={
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,1,32,0,0},
-{NULL,NULL,0,1,32,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,allowed_1,0,8,8,2,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,1,32,0,0},
+{NULL,NULL,0,0,1,32,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
 };
 static const wire_pb_spec spec_DUAL_GNSS={fields_DUAL_GNSS,12,0};
 static const wire_pb_field fields_TIME_DIAG[]={
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,0,8,2,0},
-{NULL,allowed_1,0,0,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,0,8,2,0},
+{NULL,allowed_1,0,0,0,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
 };
 static const wire_pb_spec spec_TIME_DIAG={fields_TIME_DIAG,21,0};
 static const wire_pb_field fields_CLOCK_REF[]={
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,16,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,NULL,0,4,0,0,0},
-{NULL,allowed_6,0,0,32,1,0},
-{NULL,NULL,0,1,64,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,1,32,0,0},
-{NULL,allowed_7,0,1,16,4,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,allowed_5,0,0,8,4,0},
-{NULL,allowed_8,0,0,8,5,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,NULL,0,1,32,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,16,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,4,0,0,0},
+{NULL,allowed_6,0,0,0,32,1,0},
+{NULL,NULL,0,0,1,64,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,1,32,0,0},
+{NULL,allowed_7,0,0,1,16,4,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,allowed_5,0,0,0,8,4,0},
+{NULL,allowed_8,0,0,0,8,5,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,1,32,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
 };
 static const wire_pb_spec spec_CLOCK_REF={fields_CLOCK_REF,30,0};
 static const wire_pb_field fields_TIMED_STATE[]={
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,3,1,0,0},
-{NULL,NULL,0,3,1,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,8,0,0},
-{NULL,NULL,0,0,64,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,NULL,0,0,32,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,4,0,0,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,allowed_1,0,8,8,2,0},
-{NULL,NULL,0,0,64,0,0},
-{&spec_InputTime,NULL,0,7,0,0,0},
-{&spec_InputTime,NULL,0,7,0,0,0},
-{&spec_InputTime,NULL,0,7,0,0,0},
-{&spec_InputTime,NULL,0,7,0,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,3,1,0,0},
+{NULL,NULL,0,0,3,1,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,4,0,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,0,64,0,0},
+{&spec_InputTime,NULL,0,0,7,0,0,0},
+{&spec_InputTime,NULL,0,0,7,0,0,0},
+{&spec_InputTime,NULL,0,0,7,0,0,0},
+{&spec_InputTime,NULL,0,0,7,0,0,0},
 };
 static const wire_pb_spec spec_TIMED_STATE={fields_TIMED_STATE,25,0};
 static const wire_pb_spec spec_PROBE_REQ={NULL,0,0};
 static const wire_pb_field fields_PROBE_REPLY[]={
-{NULL,NULL,0,5,16,0,0},
-{NULL,NULL,0,4,0,0,0},
-{NULL,NULL,200000,0,32,0,1},
+{NULL,NULL,0,0,5,16,0,0},
+{NULL,NULL,0,0,4,0,0,0},
+{NULL,NULL,200000,0,0,32,0,1},
 };
 static const wire_pb_spec spec_PROBE_REPLY={fields_PROBE_REPLY,3,1};
 static const wire_pb_field fields_COARSE_UTC_SEED[]={
-{NULL,NULL,0,5,16,0,0},
-{NULL,NULL,0,4,0,0,0},
-{NULL,NULL,999999999,0,32,0,1},
+{NULL,NULL,0,0,5,16,0,0},
+{NULL,NULL,0,0,4,0,0,0},
+{NULL,NULL,999999999,0,0,32,0,1},
 };
 static const wire_pb_spec spec_COARSE_UTC_SEED={fields_COARSE_UTC_SEED,3,2};
+static const wire_pb_field fields_GNSS_RELAY_OPEN[]={
+{NULL,NULL,0,0,5,16,0,0},
+{NULL,NULL,0,0,5,5,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+};
+static const wire_pb_spec spec_GNSS_RELAY_OPEN={fields_GNSS_RELAY_OPEN,3,0};
+static const wire_pb_field fields_GNSS_RTCM_FRAGMENT[]={
+{NULL,NULL,0,0,5,16,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,1028,0,0,16,0,1},
+{NULL,NULL,1029,6,0,16,0,1},
+{NULL,NULL,1000,1,0,16,0,1},
+{NULL,NULL,1,0,9,64,0,0},
+};
+static const wire_pb_spec spec_GNSS_RTCM_FRAGMENT={fields_GNSS_RTCM_FRAGMENT,6,3};
+static const wire_pb_field fields_GNSS_RELAY_ACK[]={
+{NULL,NULL,0,0,5,16,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,1029,0,0,16,0,1},
+{NULL,allowed_9,0,0,0,8,2,0},
+{NULL,allowed_10,0,0,0,8,7,0},
+{NULL,allowed_11,0,0,0,8,14,0},
+};
+static const wire_pb_spec spec_GNSS_RELAY_ACK={fields_GNSS_RELAY_ACK,6,0};
+static const wire_pb_field fields_GNSS_GGA[]={
+{NULL,NULL,0,0,5,16,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_12,0,0,0,16,2,0},
+{NULL,NULL,0,0,5,5,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,604799999,0,0,32,0,1},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,1500,0,0,16,0,1},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,NULL,0,0,9,128,0,0},
+};
+static const wire_pb_spec spec_GNSS_GGA={fields_GNSS_GGA,11,4};
+static const wire_pb_field fields_GNSS_RELAY_STATUS[]={
+{NULL,allowed_12,0,0,0,16,2,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,5,5,0,0},
+{NULL,allowed_3,0,0,0,8,3,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_3,0,0,0,8,3,0},
+{NULL,allowed_11,0,0,0,8,14,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+};
+static const wire_pb_spec spec_GNSS_RELAY_STATUS={fields_GNSS_RELAY_STATUS,14,0};
+static const wire_pb_field fields_GNSS_RELAY_CLOSE[]={
+{NULL,NULL,0,0,5,16,0,0},
+};
+static const wire_pb_spec spec_GNSS_RELAY_CLOSE={fields_GNSS_RELAY_CLOSE,1,0};
 int wire_pb_admit(uint8_t kind,const uint8_t *in,size_t n) {
  if(n>732)return 0;
  switch(kind) {
@@ -448,6 +517,12 @@ int wire_pb_admit(uint8_t kind,const uint8_t *in,size_t n) {
  case 240:return n<=0U && wire_pb_scan(&spec_PROBE_REQ,in,n,0);
  case 241:return n<=31U && wire_pb_scan(&spec_PROBE_REPLY,in,n,0);
  case 242:return n<=33U && wire_pb_scan(&spec_COARSE_UTC_SEED,in,n,0);
+ case 243:return n<=31U && wire_pb_scan(&spec_GNSS_RELAY_OPEN,in,n,0);
+ case 244:return n<=99U && wire_pb_scan(&spec_GNSS_RTCM_FRAGMENT,in,n,0);
+ case 245:return n<=33U && wire_pb_scan(&spec_GNSS_RELAY_ACK,in,n,0);
+ case 246:return n<=198U && wire_pb_scan(&spec_GNSS_GGA,in,n,0);
+ case 247:return n<=63U && wire_pb_scan(&spec_GNSS_RELAY_STATUS,in,n,0);
+ case 248:return n<=18U && wire_pb_scan(&spec_GNSS_RELAY_CLOSE,in,n,0);
  default:return 0;
  }
 }
@@ -1372,6 +1447,191 @@ static int decode_COARSE_UTC_SEED(const uint8_t *in,size_t n,uint8_t *out,size_t
  wire_pb_put(out+24,(uint64_t)p.interval_width_ns,4);
  *written=28;return 1;
 }
+static int encode_GNSS_RELAY_OPEN(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=25U || (!in && n) || (!out && cap))return 0;
+ h743_v3_GNSS_RELAY_OPEN p=h743_v3_GNSS_RELAY_OPEN_init_zero;
+ (void)in;
+ memcpy(p.relay_nonce,in+0,16);
+ memcpy(p.expected_uid,in+16,5);
+ p.target_epoch=wire_pb_le(in+21,4);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_GNSS_RELAY_OPEN_fields,&p) || !wire_pb_admit(243,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_GNSS_RELAY_OPEN(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<25U || (!out && cap))return 0;
+ h743_v3_GNSS_RELAY_OPEN p=h743_v3_GNSS_RELAY_OPEN_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_GNSS_RELAY_OPEN_fields,&p))return 0;
+ (void)out;
+ memcpy(out+0,p.relay_nonce,16);
+ memcpy(out+16,p.expected_uid,5);
+ wire_pb_put(out+21,(uint64_t)p.target_epoch,4);
+ *written=25;return 1;
+}
+static int encode_GNSS_RTCM_FRAGMENT(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=92U || (!in && n) || (!out && cap))return 0;
+ h743_v3_GNSS_RTCM_FRAGMENT p=h743_v3_GNSS_RTCM_FRAGMENT_init_zero;
+ (void)in;
+ memcpy(p.relay_nonce,in+0,16);
+ p.target_epoch=wire_pb_le(in+16,4);
+ p.offset=wire_pb_le(in+20,2);
+ p.total_length=wire_pb_le(in+22,2);
+ p.remaining_ttl_ms=wire_pb_le(in+24,2);
+ size_t length_26=(size_t)wire_pb_le(in+26,2);
+ if(length_26>64)return 0;
+ for(size_t i=length_26;i<64;++i)if(in[28+i])return 0;
+ p.data.size=(pb_size_t)length_26;memcpy(p.data.bytes,in+28,length_26);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_GNSS_RTCM_FRAGMENT_fields,&p) || !wire_pb_admit(244,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_GNSS_RTCM_FRAGMENT(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<92U || (!out && cap))return 0;
+ h743_v3_GNSS_RTCM_FRAGMENT p=h743_v3_GNSS_RTCM_FRAGMENT_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_GNSS_RTCM_FRAGMENT_fields,&p))return 0;
+ (void)out;
+ memcpy(out+0,p.relay_nonce,16);
+ wire_pb_put(out+16,(uint64_t)p.target_epoch,4);
+ wire_pb_put(out+20,(uint64_t)p.offset,2);
+ wire_pb_put(out+22,(uint64_t)p.total_length,2);
+ wire_pb_put(out+24,(uint64_t)p.remaining_ttl_ms,2);
+ wire_pb_put(out+26,p.data.size,2);memset(out+28,0,64);memcpy(out+28,p.data.bytes,p.data.size);
+ *written=92;return 1;
+}
+static int encode_GNSS_RELAY_ACK(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=25U || (!in && n) || (!out && cap))return 0;
+ h743_v3_GNSS_RELAY_ACK p=h743_v3_GNSS_RELAY_ACK_init_zero;
+ (void)in;
+ memcpy(p.relay_nonce,in+0,16);
+ p.target_epoch=wire_pb_le(in+16,4);
+ p.next_offset=wire_pb_le(in+20,2);
+ p.credit_bytes=wire_pb_le(in+22,1);
+ p.state=(h743_v3_Wire_relay_state)wire_pb_le(in+23,1);
+ p.reason=(h743_v3_Wire_relay_reason)wire_pb_le(in+24,1);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_GNSS_RELAY_ACK_fields,&p) || !wire_pb_admit(245,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_GNSS_RELAY_ACK(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<25U || (!out && cap))return 0;
+ h743_v3_GNSS_RELAY_ACK p=h743_v3_GNSS_RELAY_ACK_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_GNSS_RELAY_ACK_fields,&p))return 0;
+ (void)out;
+ memcpy(out+0,p.relay_nonce,16);
+ wire_pb_put(out+16,(uint64_t)p.target_epoch,4);
+ wire_pb_put(out+20,(uint64_t)p.next_offset,2);
+ wire_pb_put(out+22,(uint64_t)p.credit_bytes,1);
+ wire_pb_put(out+23,(uint64_t)p.state,1);
+ wire_pb_put(out+24,(uint64_t)p.reason,1);
+ *written=25;return 1;
+}
+static int encode_GNSS_GGA(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=180U || (!in && n) || (!out && cap))return 0;
+ h743_v3_GNSS_GGA p=h743_v3_GNSS_GGA_init_zero;
+ (void)in;
+ memcpy(p.relay_nonce,in+0,16);
+ p.target_epoch=wire_pb_le(in+16,4);
+ p.target_source_id=wire_pb_le(in+20,2);
+ memcpy(p.target_uid,in+22,5);
+ p.source_epoch=wire_pb_le(in+27,4);
+ p.configuration_sequence=wire_pb_le(in+31,4);
+ p.pvt_itow_ms=wire_pb_le(in+35,4);
+ p.pvt_received_tick_us=wire_pb_le(in+39,8);
+ p.pvt_receive_age_ms=wire_pb_le(in+47,2);
+ if(wire_pb_le(in+49,1)>1)return 0;
+ p.pvt_valid=wire_pb_le(in+49,1);
+ size_t length_50=(size_t)wire_pb_le(in+50,2);
+ if(length_50>128)return 0;
+ for(size_t i=length_50;i<128;++i)if(in[52+i])return 0;
+ p.gga.size=(pb_size_t)length_50;memcpy(p.gga.bytes,in+52,length_50);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_GNSS_GGA_fields,&p) || !wire_pb_admit(246,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_GNSS_GGA(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<180U || (!out && cap))return 0;
+ h743_v3_GNSS_GGA p=h743_v3_GNSS_GGA_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_GNSS_GGA_fields,&p))return 0;
+ (void)out;
+ memcpy(out+0,p.relay_nonce,16);
+ wire_pb_put(out+16,(uint64_t)p.target_epoch,4);
+ wire_pb_put(out+20,(uint64_t)p.target_source_id,2);
+ memcpy(out+22,p.target_uid,5);
+ wire_pb_put(out+27,(uint64_t)p.source_epoch,4);
+ wire_pb_put(out+31,(uint64_t)p.configuration_sequence,4);
+ wire_pb_put(out+35,(uint64_t)p.pvt_itow_ms,4);
+ wire_pb_put(out+39,(uint64_t)p.pvt_received_tick_us,8);
+ wire_pb_put(out+47,(uint64_t)p.pvt_receive_age_ms,2);
+ wire_pb_put(out+49,(uint64_t)p.pvt_valid,1);
+ wire_pb_put(out+50,p.gga.size,2);memset(out+52,0,128);memcpy(out+52,p.gga.bytes,p.gga.size);
+ *written=180;return 1;
+}
+static int encode_GNSS_RELAY_STATUS(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=40U || (!in && n) || (!out && cap))return 0;
+ h743_v3_GNSS_RELAY_STATUS p=h743_v3_GNSS_RELAY_STATUS_init_zero;
+ (void)in;
+ p.source_id=wire_pb_le(in+0,2);
+ p.source_epoch=wire_pb_le(in+2,4);
+ p.target_epoch=wire_pb_le(in+6,4);
+ memcpy(p.receiver_uid,in+10,5);
+ p.receiver_uart=wire_pb_le(in+15,1);
+ p.uart_baud=wire_pb_le(in+16,4);
+ p.proof_flags=wire_pb_le(in+20,1);
+ p.moving_rate=wire_pb_le(in+21,1);
+ p.configuration_sequence=wire_pb_le(in+22,4);
+ p.proof_age_ms=wire_pb_le(in+26,4);
+ p.role=(h743_v3_Wire_gnss_role)wire_pb_le(in+30,1);
+ p.reason=(h743_v3_Wire_relay_reason)wire_pb_le(in+31,1);
+ p.tx_completed_frames=wire_pb_le(in+32,4);
+ p.tx_failed_frames=wire_pb_le(in+36,4);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_GNSS_RELAY_STATUS_fields,&p) || !wire_pb_admit(247,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_GNSS_RELAY_STATUS(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<40U || (!out && cap))return 0;
+ h743_v3_GNSS_RELAY_STATUS p=h743_v3_GNSS_RELAY_STATUS_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_GNSS_RELAY_STATUS_fields,&p))return 0;
+ (void)out;
+ wire_pb_put(out+0,(uint64_t)p.source_id,2);
+ wire_pb_put(out+2,(uint64_t)p.source_epoch,4);
+ wire_pb_put(out+6,(uint64_t)p.target_epoch,4);
+ memcpy(out+10,p.receiver_uid,5);
+ wire_pb_put(out+15,(uint64_t)p.receiver_uart,1);
+ wire_pb_put(out+16,(uint64_t)p.uart_baud,4);
+ wire_pb_put(out+20,(uint64_t)p.proof_flags,1);
+ wire_pb_put(out+21,(uint64_t)p.moving_rate,1);
+ wire_pb_put(out+22,(uint64_t)p.configuration_sequence,4);
+ wire_pb_put(out+26,(uint64_t)p.proof_age_ms,4);
+ wire_pb_put(out+30,(uint64_t)p.role,1);
+ wire_pb_put(out+31,(uint64_t)p.reason,1);
+ wire_pb_put(out+32,(uint64_t)p.tx_completed_frames,4);
+ wire_pb_put(out+36,(uint64_t)p.tx_failed_frames,4);
+ *written=40;return 1;
+}
+static int encode_GNSS_RELAY_CLOSE(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=16U || (!in && n) || (!out && cap))return 0;
+ h743_v3_GNSS_RELAY_CLOSE p=h743_v3_GNSS_RELAY_CLOSE_init_zero;
+ (void)in;
+ memcpy(p.relay_nonce,in+0,16);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_GNSS_RELAY_CLOSE_fields,&p) || !wire_pb_admit(248,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_GNSS_RELAY_CLOSE(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<16U || (!out && cap))return 0;
+ h743_v3_GNSS_RELAY_CLOSE p=h743_v3_GNSS_RELAY_CLOSE_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_GNSS_RELAY_CLOSE_fields,&p))return 0;
+ (void)out;
+ memcpy(out+0,p.relay_nonce,16);
+ *written=16;return 1;
+}
 int wire_pb_encode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
  if(!written)return 0;
  if(cap>742)cap=742;
@@ -1391,6 +1651,12 @@ int wire_pb_encode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t c
  case 240:return encode_PROBE_REQ(in,n,out,cap,written);
  case 241:return encode_PROBE_REPLY(in,n,out,cap,written);
  case 242:return encode_COARSE_UTC_SEED(in,n,out,cap,written);
+ case 243:return encode_GNSS_RELAY_OPEN(in,n,out,cap,written);
+ case 244:return encode_GNSS_RTCM_FRAGMENT(in,n,out,cap,written);
+ case 245:return encode_GNSS_RELAY_ACK(in,n,out,cap,written);
+ case 246:return encode_GNSS_GGA(in,n,out,cap,written);
+ case 247:return encode_GNSS_RELAY_STATUS(in,n,out,cap,written);
+ case 248:return encode_GNSS_RELAY_CLOSE(in,n,out,cap,written);
  default:return 0;
  }}
 int wire_pb_decode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
@@ -1413,5 +1679,11 @@ int wire_pb_decode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t c
  case 240:return decode_PROBE_REQ(in,n,out,cap,written);
  case 241:return decode_PROBE_REPLY(in,n,out,cap,written);
  case 242:return decode_COARSE_UTC_SEED(in,n,out,cap,written);
+ case 243:return decode_GNSS_RELAY_OPEN(in,n,out,cap,written);
+ case 244:return decode_GNSS_RTCM_FRAGMENT(in,n,out,cap,written);
+ case 245:return decode_GNSS_RELAY_ACK(in,n,out,cap,written);
+ case 246:return decode_GNSS_GGA(in,n,out,cap,written);
+ case 247:return decode_GNSS_RELAY_STATUS(in,n,out,cap,written);
+ case 248:return decode_GNSS_RELAY_CLOSE(in,n,out,cap,written);
  default:return 0;
  }}

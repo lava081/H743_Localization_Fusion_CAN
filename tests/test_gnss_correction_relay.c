@@ -263,8 +263,11 @@ static void test_tx_failure_and_retention(void)
   assert(f.relay.stalled && f.relay.tx_owner==GNSS_RELAY_TX_RTCM);
   assert(f.relay.status.tx_failed==1 && !f.relay.open && !memcmp(snapshot,owned,n));
   assert(!gnss_relay_config_can_service(&f.relay));
-  gnss_relay_tx_complete(&f.relay,0,0);gnss_relay_service(&f.relay,++f.now,0);
+  gnss_relay_tx_complete(&f.relay,0,0);
+  gnss_relay_tx_complete(&f.relay,0,1); /* late TC cannot overwrite abort error */
+  gnss_relay_service(&f.relay,++f.now,0);
   assert(!f.relay.stalled && !f.relay.tx_owner && f.relay.status.tx_completed==0);
+  assert(gnss_relay_tx_complete(&f.relay,0,1)==GNSS_RELAY_TX_NONE);
   prove(&f,0,1);open_session(&f);queue(&f,p,n,1);
   f.relay.deadline_us=f.now+100;gnss_relay_service(&f.relay,++f.now,0);
   assert(f.relay.status.expired==1 && f.relay.status.tx_started==0);
@@ -331,6 +334,88 @@ static void test_expiry_clock_and_fixed_capacity(void)
   assert(sizeof(f.relay.frame)==1029 && sizeof(f.relay.control)==40);
   printf("relay_size=%zu receiver_size=%zu max_frame_uart_us=89323\n",sizeof(f.relay),sizeof(f.relay.receiver[0]));
 }
+static void test_counter_exhaustion(void)
+{
+  fixture_t f;uint8_t p[64];size_t n=frame(p,10);prove(&f,0,1);open_session(&f);
+  f.relay.status.fragments=UINT32_MAX;f.relay.status.duplicates=UINT32_MAX;
+  queue(&f,p,n,UINT32_MAX);
+  assert(f.relay.status.fragments==UINT32_MAX);
+  assert(fragment(&f,UINT32_MAX,0,(uint16_t)n,p,(uint8_t)n,1000)==GNSS_RELAY_DUPLICATE);
+  assert(f.relay.status.duplicates==UINT32_MAX);
+  gnss_relay_service(&f.relay,++f.now,0);gnss_relay_tx_complete(&f.relay,0,1);
+  gnss_relay_service(&f.relay,++f.now,0);
+  assert(fragment(&f,0,0,(uint16_t)n,p,(uint8_t)n,1000)==GNSS_RELAY_ORDER);
+  /* Proof sequence must never wrap and identify an old configuration proof. */
+  prove(&f,0,1);open_session(&f);f.relay.receiver[0].proof_sequence=UINT32_MAX;
+  f.relay.receiver[0].next_query_us=f.now;
+  gnss_relay_service(&f.relay,++f.now,0);
+  for(unsigned i=0;i<3;i++)reply(&f,0,1);
+  assert(f.relay.receiver[0].proof_sequence==UINT32_MAX);
+  assert(!f.relay.receiver[0].proof_valid && !f.relay.status.target_ready && !f.relay.open);
+  /* Near extended-counter exhaustion, deadlines saturate rather than wrap. */
+  init(&f);gnss_relay_observe(&f.relay,0,0xff,0xff,0,0,UINT64_MAX-10,1,2);
+  assert(f.relay.receiver[0].quiet_until_us==UINT64_MAX);
+}
+static void test_session_idle_lease(void)
+{
+  fixture_t f;uint8_t p[128],next_nonce[16];size_t n=frame(p,100);
+  memcpy(next_nonce,nonce,16);next_nonce[15]^=0x6d;
+  prove(&f,0,1);open_session(&f);
+  uint64_t opened=f.now;uint32_t epoch=f.relay.status.target_epoch;
+  f.now=opened+2000000;
+  assert(gnss_relay_open(&f.relay,nonce,moving,epoch,f.now)==GNSS_RELAY_OK);
+  assert(f.relay.session_progress_us==opened); /* duplicate OPEN is not keepalive */
+  assert(gnss_relay_status(&f.relay,opened+GNSS_RELAY_SESSION_IDLE_US-1).credit_bytes==64);
+  gnss_relay_status_t status=gnss_relay_status(&f.relay,opened+GNSS_RELAY_SESSION_IDLE_US);
+  assert(!f.relay.open && status.session_expired==1 && status.target_epoch>epoch);
+  assert(gnss_relay_open(&f.relay,next_nonce,moving,status.target_epoch,opened+GNSS_RELAY_SESSION_IDLE_US)==GNSS_RELAY_OK);
+  /* A new forward fragment refreshes; duplicate/wrong-session/wrong-offset
+   * and invalid complete CRC do not create progress. */
+  prove(&f,0,1);open_session(&f);opened=f.now;
+  f.now=opened+2000000;assert(fragment(&f,1,0,(uint16_t)n,p,64,1000)==GNSS_RELAY_OK);
+  uint64_t progress=f.relay.session_progress_us;
+  f.now+=500000;assert(fragment(&f,1,0,(uint16_t)n,p,64,1000)==GNSS_RELAY_DUPLICATE);
+  assert(fragment(&f,1,90,(uint16_t)n,p+90,16,1000)==GNSS_RELAY_ORDER);
+  assert(gnss_relay_fragment(&f.relay,next_nonce,epoch,1,64,(uint16_t)n,p+64,42,1000,f.now)==GNSS_RELAY_SESSION);
+  assert(f.relay.session_progress_us==progress);
+  f.now+=100;assert(fragment(&f,1,64,(uint16_t)n,p+64,42,1000)==GNSS_RELAY_OK);
+  progress=f.now;assert(f.relay.session_progress_us==progress);
+  gnss_relay_service(&f.relay,++f.now,0);assert(f.relay.status.state==GNSS_RELAY_SENDING);
+  /* Same OPEN while SENDING remains idempotent and cannot change watermark. */
+  assert(gnss_relay_open(&f.relay,nonce,moving,f.relay.status.target_epoch,f.now)==GNSS_RELAY_OK);
+  assert(f.relay.session_progress_us==progress && f.relay.last_frame_id==1);
+  gnss_relay_tx_complete(&f.relay,0,1);f.now+=1000;gnss_relay_service(&f.relay,f.now,0);
+  assert(f.relay.session_progress_us==f.now); /* genuine first TC refreshes once */
+  progress=f.now;gnss_relay_tx_complete(&f.relay,0,1);
+  gnss_relay_service(&f.relay,++f.now,0);assert(f.relay.session_progress_us==progress);
+  n=frame(p,10);p[n-1]^=1;f.now+=1000;
+  assert(fragment(&f,2,0,(uint16_t)n,p,(uint8_t)n,1000)==GNSS_RELAY_CRC);
+  assert(f.relay.session_progress_us==progress);
+  /* Every observation/API must expire before deciding whether old traffic is
+   * valid; a late old TC never revives the retired session or releases early. */
+  for(unsigned entry=0;entry<4;entry++) {
+    prove(&f,0,1);open_session(&f);epoch=f.relay.status.target_epoch;opened=f.now;
+    f.now=opened+GNSS_RELAY_SESSION_IDLE_US;
+    if(entry==0)gnss_relay_observe(&f.relay,0,1,3,0,0,f.now,1,1);
+    if(entry==1)assert(gnss_relay_open(&f.relay,nonce,moving,epoch,f.now)==GNSS_RELAY_EPOCH);
+    if(entry==2)assert(fragment(&f,1,0,6,p,6,1000)==GNSS_RELAY_SESSION);
+    if(entry==3)gnss_relay_service(&f.relay,f.now,1);
+    assert(!f.relay.open && f.relay.status.target_epoch>epoch && f.relay.status.session_expired==1);
+  }
+  prove(&f,0,1);open_session(&f);n=frame(p,10);queue(&f,p,n,7);
+  gnss_relay_service(&f.relay,++f.now,0);epoch=f.relay.status.frame_target_epoch;
+  const uint8_t *owned=f.owned;uint8_t original[64];memcpy(original,owned,n);
+  f.now=f.relay.session_progress_us+GNSS_RELAY_SESSION_IDLE_US;
+  gnss_relay_status(&f.relay,f.now);
+  assert(!f.relay.open && f.relay.status.state==GNSS_RELAY_SENDING && !memcmp(owned,original,n));
+  assert(f.relay.status.frame_target_epoch==epoch && f.relay.status.target_epoch>epoch);
+  assert(gnss_relay_open(&f.relay,next_nonce,moving,f.relay.status.target_epoch,f.now)==GNSS_RELAY_BUSY);
+  progress=f.relay.session_progress_us;gnss_relay_tx_complete(&f.relay,0,1);
+  gnss_relay_service(&f.relay,f.now,1);
+  assert(!f.relay.open && f.relay.session_progress_us==progress);
+  assert(f.relay.status.frame_target_epoch==epoch && !memcmp(f.relay.status.frame_nonce,nonce,16));
+  assert(gnss_relay_open(&f.relay,next_nonce,moving,f.relay.status.target_epoch,f.now)==GNSS_RELAY_OK);
+}
 static uint32_t random_state=0x19b82a61U;
 static uint32_t random32(void)
 {random_state^=random_state<<13;random_state^=random_state>>17;random_state^=random_state<<5;return random_state;}
@@ -376,5 +461,5 @@ int main(void)
   test_session_epoch();test_shared_config();test_tx_failure_and_retention();test_gga();
   test_open_replay_and_immutable_tc();
   test_expiry_clock_and_fixed_capacity();test_all_rtcm_lengths_and_bounded_random();
-  puts("11 production relay groups passed");return 0;
+  test_counter_exhaustion();test_session_idle_lease();puts("13 production relay groups passed");return 0;
 }

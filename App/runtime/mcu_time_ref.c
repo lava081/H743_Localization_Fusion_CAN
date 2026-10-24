@@ -134,7 +134,8 @@ int mcu_time_ref_coarse_seed(mcu_time_ref_t *s,uint64_t now,uint64_t m2,
       (s->seed_seen && m2<=s->seed_highwater_us) || s->pending || s->tai_valid)return 0;
   int64_t upper=lower+(int64_t)width;
   int64_t second=lower/NS_PER_SECOND;
-  if(second!=upper/NS_PER_SECOND)return 0;
+  /* GNSS time references have no supported UTC domain before GPS epoch. */
+  if(second<INT64_C(315964800) || second!=upper/NS_PER_SECOND)return 0;
   second+=(int64_t)s->tai_minus_utc_s;
   /* Both previous and next TAI anchors must fit, be positive and integer. */
   if(second<=0 || second>INT64_MAX/NS_PER_SECOND-1)return 0;

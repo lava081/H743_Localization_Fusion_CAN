@@ -9,11 +9,17 @@ int runtime_due(uint32_t now, uint32_t *next, uint32_t period, uint32_t *skipped
 uint16_t runtime_dma_position(uint32_t remaining, uint16_t capacity);
 uint32_t runtime_dma_total(uint32_t turns, uint32_t remaining, uint16_t capacity, int transfer_complete_pending);
 
-/* Exact production USART1 RX batch plan. A >=2ms unobserved poll gap is
- * ambiguous at1M/256B and is discarded even if modulo DMA looks plausible.
- * A long partial frame spanning healthy <=1ms polls is not an idle timeout. */
-uint32_t runtime_rx_batch(uint32_t produced,uint32_t *consumed,uint32_t now_ms,
-  uint32_t *previous_poll_ms,uint8_t *seen,uint16_t capacity,uint16_t budget,
+/* Exact production USART1 RX batch plan. Sample the same TIM2 monotonic clock
+ * before and after the DMA observation, never a quantized HAL millisecond
+ * loop timestamp. current_after - previous_before conservatively encloses
+ * the complete interval between observations; save current_before.
+ * A >=2000us unobserved gap remains ambiguous at1M/256B and is discarded even
+ * if modulo DMA looks plausible, including count0 after a hidden full wrap.
+ * A long partial frame spanning healthy polls is not an idle timeout. */
+#define RUNTIME_RX_MAX_POLL_GAP_US UINT64_C(2000)
+int runtime_rx_copy_valid(uint32_t produced_after,uint32_t copy_start,uint16_t capacity);
+uint32_t runtime_rx_batch(uint32_t produced,uint32_t *consumed,uint64_t before_us,
+  uint64_t after_us,uint64_t *previous_poll_us,uint8_t *seen,uint16_t capacity,uint16_t budget,
   uint32_t *overruns,uint32_t *budget_hits);
 #define RUNTIME_TX_SLOTS 4U
 #define RUNTIME_TX_MAX_BYTES 1280U

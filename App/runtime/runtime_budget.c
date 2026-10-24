@@ -135,15 +135,19 @@ void runtime_report_attempt(runtime_report_tracker_t *t,uint32_t now,uint64_t se
   if(accepted){t->accepted=1;t->accepted_sequence=sequence;}
 }
 
-uint32_t runtime_rx_batch(uint32_t produced,uint32_t *consumed,uint32_t now,
-  uint32_t *previous,uint8_t *seen,uint16_t capacity,uint16_t budget,
+uint32_t runtime_rx_batch(uint32_t produced,uint32_t *consumed,uint64_t before,
+  uint64_t after,uint64_t *previous,uint8_t *seen,uint16_t capacity,uint16_t budget,
   uint32_t *overruns,uint32_t *budget_hits)
 {
   uint32_t count=produced-*consumed;
-  if(count>=capacity || (*seen && (uint32_t)(now-*previous)>=2U)) {
+  if(count>=capacity || after<before || after-before>=RUNTIME_RX_MAX_POLL_GAP_US || (*seen &&
+     (before<*previous || after-*previous>=RUNTIME_RX_MAX_POLL_GAP_US))) {
     *consumed=produced;count=0;(*overruns)++;
   }
-  *seen=1;*previous=now;
+  *seen=1;*previous=before;
   if(count>budget){count=budget;(*budget_hits)++;}
   return count;
 }
+
+int runtime_rx_copy_valid(uint32_t after,uint32_t start,uint16_t capacity)
+{return capacity && (uint32_t)(after-start)<capacity;}

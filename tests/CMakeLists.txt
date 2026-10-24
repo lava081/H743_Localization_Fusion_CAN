@@ -91,3 +91,12 @@ host_test(test_time_queue test_time_queue.c ${APP}/runtime/runtime_budget.c ${AP
 host_test(test_probe_v3 test_probe_v3.c ${APP}/runtime/wire_session.c ${APP}/protocol/wire_v3.c)
 
 host_test(test_gnss_correction_relay test_gnss_correction_relay.c ${APP}/runtime/gnss_correction_relay.c ${APP}/runtime/gnss_time_config.c)
+
+host_test(test_gnss_tx_guard test_gnss_tx_guard.c ${APP}/runtime/gnss_tx_guard.c ${APP}/runtime/gnss_correction_relay.c ${APP}/runtime/gnss_time_config.c)
+
+host_test(test_host_relay_wire test_host_relay_wire.c ${APP}/runtime/gnss_relay_wire.c ${APP}/runtime/gnss_correction_relay.c ${APP}/runtime/wire_session.c ${APP}/runtime/runtime_budget.c ${APP}/protocol/wire_v3.c)
+
+# Compile the actual startup RNG state machine; only its MMIO/tick port is mocked.
+host_test(test_boot_nonce test_boot_nonce.c ../Core/Src/boot_nonce.c)
+target_compile_definitions(test_boot_nonce PRIVATE BOOT_NONCE_HOST_TEST)
+target_include_directories(test_boot_nonce BEFORE PRIVATE boot_nonce_stubs)

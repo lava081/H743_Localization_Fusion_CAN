@@ -48,7 +48,8 @@ void mcu_time_ref_init(mcu_time_ref_t *,uint32_t counter_epoch);
 void mcu_time_ref_support(mcu_time_ref_t *,uint64_t now_tick_us,const mcu_time_ref_support_t *);
 /* Caller binds m2 to an actually transmitted probe reply, current boot/host
  * session and single-use request ledger before calling. UTC endpoints form a
- * closed interval; both must name one second. TTL is measured from m2, never
+ * closed interval; both must name one second at/after UTC GPS epoch
+ * (315964800 seconds). TTL is measured from m2, never
  * from a retransmission. Returns 1 if accepted pending or consumed. */
 int mcu_time_ref_coarse_seed(mcu_time_ref_t *,uint64_t now_tick_us,uint64_t m2_tick_us,
   int64_t utc_lower_ns,uint64_t utc_width_ns,uint32_t counter_epoch,

@@ -5,9 +5,11 @@
 #include <math.h>
 #include <string.h>
 #include <limits.h>
+typedef struct { uint16_t size; uint8_t bytes[64]; } wire_blob64_t;
+typedef struct { uint16_t size; uint8_t bytes[128]; } wire_blob128_t;
 #include "wire_pb_codec.h"
-#define WIRE_SCHEMA_SHA256 "bf9d5ce9f861c59b82fe1caaff3b5193fa9ff867a90197ca3d63cf285d9d7e80"
-#define WIRE_PROTO_SHA256 "6c0bbb53c5fcde13c098ecf5c4740f457197020d48c9432a0a90fd5fc38537ac"
+#define WIRE_SCHEMA_SHA256 "a3f3a53cd7da417be8307085bff2e75ec9086c27673d884bde731c2c86df2d44"
+#define WIRE_PROTO_SHA256 "67e70e5507f43278252f226af867b3828c93befaecc5b6893de3c9b2b11917f1"
 _Static_assert(sizeof(float)==4 && sizeof(double)==8, "IEEE float width");
 static inline int wire_schema_ascii_valid(const uint8_t *p,size_t n) {
  size_t i=0;
@@ -71,6 +73,30 @@ static inline double wire_schema_get_f64(const uint8_t *p) { uint64_t u=wire_v3_
 #define WIRE_ENUM_CLOCK_STATE_LOCKED 2U
 #define WIRE_ENUM_CLOCK_STATE_HOLDOVER 3U
 #define WIRE_ENUM_CLOCK_STATE_FAULT 4U
+#define WIRE_ENUM_RELAY_STATE_IDLE 0U
+#define WIRE_ENUM_RELAY_STATE_ASSEMBLING 1U
+#define WIRE_ENUM_RELAY_STATE_UART_QUEUED 2U
+#define WIRE_ENUM_RELAY_STATE_UART_SENDING 3U
+#define WIRE_ENUM_RELAY_STATE_UART_COMPLETE 4U
+#define WIRE_ENUM_RELAY_STATE_REJECTED 5U
+#define WIRE_ENUM_RELAY_STATE_CLOSED 6U
+#define WIRE_ENUM_RELAY_REASON_OK 0U
+#define WIRE_ENUM_RELAY_REASON_NOT_READY 1U
+#define WIRE_ENUM_RELAY_REASON_BUSY 2U
+#define WIRE_ENUM_RELAY_REASON_SESSION 3U
+#define WIRE_ENUM_RELAY_REASON_EPOCH 4U
+#define WIRE_ENUM_RELAY_REASON_LENGTH 5U
+#define WIRE_ENUM_RELAY_REASON_ORDER 6U
+#define WIRE_ENUM_RELAY_REASON_EXPIRED 7U
+#define WIRE_ENUM_RELAY_REASON_CRC 8U
+#define WIRE_ENUM_RELAY_REASON_TX_ERROR 9U
+#define WIRE_ENUM_RELAY_REASON_CLOCK 10U
+#define WIRE_ENUM_RELAY_REASON_IDENTITY 11U
+#define WIRE_ENUM_RELAY_REASON_DUPLICATE 12U
+#define WIRE_ENUM_RELAY_REASON_TX_STALLED 13U
+#define WIRE_ENUM_GNSS_ROLE_UNKNOWN 0U
+#define WIRE_ENUM_GNSS_ROLE_MOVING_BASE 1U
+#define WIRE_ENUM_GNSS_ROLE_ROVER 2U
 #define WIRE_KIND_HELLO 1U
 #define WIRE_PAYLOAD_HELLO_BYTES 105U
 #define WIRE_CANONICAL_HELLO_BYTES 91U
@@ -1597,6 +1623,321 @@ static inline int wire_schema_decode_coarse_utc_seed(const uint8_t *in,size_t n,
  if(!wire_pb_decode(242,in,n,canonical,sizeof(canonical),&result))return 0;
  return wire_canonical_decode_coarse_utc_seed(canonical,result,p);
 }
+#define WIRE_KIND_GNSS_RELAY_OPEN 243U
+#define WIRE_PAYLOAD_GNSS_RELAY_OPEN_BYTES 31U
+#define WIRE_CANONICAL_GNSS_RELAY_OPEN_BYTES 25U
+typedef struct {
+ uint8_t relay_nonce[16];
+ uint8_t expected_uid[5];
+ uint32_t target_epoch;
+} wire_payload_gnss_relay_open_t;
+static inline int wire_schema_valid_gnss_relay_open(const wire_payload_gnss_relay_open_t *p) {
+ if(!p)return 0;
+ return 1;
+}
+static inline size_t wire_canonical_encode_gnss_relay_open(uint8_t *out,size_t cap,const wire_payload_gnss_relay_open_t *p) {
+ if(!out || cap<25U || !wire_schema_valid_gnss_relay_open(p))return 0;
+ memcpy(out+0,p->relay_nonce,16);
+ memcpy(out+16,p->expected_uid,5);
+ wire_v3_write_u32(out+21,(uint32_t)p->target_epoch);
+ return 25U;
+}
+static inline int wire_canonical_decode_gnss_relay_open(const uint8_t *in,size_t n,wire_payload_gnss_relay_open_t *p) {
+ if(!p || n!=25U || !in)return 0;
+ memcpy(p->relay_nonce,in+0,16);
+ memcpy(p->expected_uid,in+16,5);
+ p->target_epoch=wire_v3_read_u32(in+21);
+ return wire_schema_valid_gnss_relay_open(p);
+}
+static inline size_t wire_schema_encode_gnss_relay_open(uint8_t *out,size_t cap,const wire_payload_gnss_relay_open_t *p) {
+ uint8_t canonical[25]; size_t result=0;
+ if(!wire_schema_valid_gnss_relay_open(p))return 0;
+ (void)wire_canonical_encode_gnss_relay_open(canonical,sizeof(canonical),p);
+ if(!wire_pb_encode(243,canonical,25,out,cap,&result))return 0;
+ return result;
+}
+static inline int wire_schema_decode_gnss_relay_open(const uint8_t *in,size_t n,wire_payload_gnss_relay_open_t *p) {
+ uint8_t canonical[25]; size_t result=0;
+ if(!wire_pb_decode(243,in,n,canonical,sizeof(canonical),&result))return 0;
+ return wire_canonical_decode_gnss_relay_open(canonical,result,p);
+}
+#define WIRE_KIND_GNSS_RTCM_FRAGMENT 244U
+#define WIRE_PAYLOAD_GNSS_RTCM_FRAGMENT_BYTES 99U
+#define WIRE_CANONICAL_GNSS_RTCM_FRAGMENT_BYTES 92U
+typedef struct {
+ uint8_t relay_nonce[16];
+ uint32_t target_epoch;
+ uint16_t offset;
+ uint16_t total_length;
+ uint16_t remaining_ttl_ms;
+ wire_blob64_t data;
+} wire_payload_gnss_rtcm_fragment_t;
+static inline int wire_schema_valid_gnss_rtcm_fragment(const wire_payload_gnss_rtcm_fragment_t *p) {
+ if(!p)return 0;
+ if(p->offset>1028U)return 0;
+ if(p->total_length<6 || p->total_length>1029)return 0;
+ if(p->remaining_ttl_ms<1 || p->remaining_ttl_ms>1000)return 0;
+ if(p->data.size>64U)return 0;
+ if(p->data.size<1U)return 0;
+ return 1;
+}
+static inline size_t wire_canonical_encode_gnss_rtcm_fragment(uint8_t *out,size_t cap,const wire_payload_gnss_rtcm_fragment_t *p) {
+ if(!out || cap<92U || !wire_schema_valid_gnss_rtcm_fragment(p))return 0;
+ memcpy(out+0,p->relay_nonce,16);
+ wire_v3_write_u32(out+16,(uint32_t)p->target_epoch);
+ wire_v3_write_u16(out+20,(uint16_t)p->offset);
+ wire_v3_write_u16(out+22,(uint16_t)p->total_length);
+ wire_v3_write_u16(out+24,(uint16_t)p->remaining_ttl_ms);
+ wire_v3_write_u16(out+26,p->data.size); memset(out+28,0,64); memcpy(out+28,p->data.bytes,p->data.size);
+ return 92U;
+}
+static inline int wire_canonical_decode_gnss_rtcm_fragment(const uint8_t *in,size_t n,wire_payload_gnss_rtcm_fragment_t *p) {
+ if(!p || n!=92U || !in)return 0;
+ memcpy(p->relay_nonce,in+0,16);
+ p->target_epoch=wire_v3_read_u32(in+16);
+ p->offset=wire_v3_read_u16(in+20);
+ p->total_length=wire_v3_read_u16(in+22);
+ p->remaining_ttl_ms=wire_v3_read_u16(in+24);
+ p->data.size=wire_v3_read_u16(in+26); memcpy(p->data.bytes,in+28,64);
+ return wire_schema_valid_gnss_rtcm_fragment(p);
+}
+static inline size_t wire_schema_encode_gnss_rtcm_fragment(uint8_t *out,size_t cap,const wire_payload_gnss_rtcm_fragment_t *p) {
+ uint8_t canonical[92]; size_t result=0;
+ if(!wire_schema_valid_gnss_rtcm_fragment(p))return 0;
+ (void)wire_canonical_encode_gnss_rtcm_fragment(canonical,sizeof(canonical),p);
+ if(!wire_pb_encode(244,canonical,92,out,cap,&result))return 0;
+ return result;
+}
+static inline int wire_schema_decode_gnss_rtcm_fragment(const uint8_t *in,size_t n,wire_payload_gnss_rtcm_fragment_t *p) {
+ uint8_t canonical[92]; size_t result=0;
+ if(!wire_pb_decode(244,in,n,canonical,sizeof(canonical),&result))return 0;
+ return wire_canonical_decode_gnss_rtcm_fragment(canonical,result,p);
+}
+#define WIRE_KIND_GNSS_RELAY_ACK 245U
+#define WIRE_PAYLOAD_GNSS_RELAY_ACK_BYTES 33U
+#define WIRE_CANONICAL_GNSS_RELAY_ACK_BYTES 25U
+typedef struct {
+ uint8_t relay_nonce[16];
+ uint32_t target_epoch;
+ uint16_t next_offset;
+ uint8_t credit_bytes;
+ uint8_t state;
+ uint8_t reason;
+} wire_payload_gnss_relay_ack_t;
+static inline int wire_schema_valid_gnss_relay_ack(const wire_payload_gnss_relay_ack_t *p) {
+ if(!p)return 0;
+ if(p->next_offset>1029U)return 0;
+ if(p->credit_bytes!=0U && p->credit_bytes!=64U)return 0;
+ if(p->state!=0U && p->state!=1U && p->state!=2U && p->state!=3U && p->state!=4U && p->state!=5U && p->state!=6U)return 0;
+ if(p->reason!=0U && p->reason!=1U && p->reason!=2U && p->reason!=3U && p->reason!=4U && p->reason!=5U && p->reason!=6U && p->reason!=7U && p->reason!=8U && p->reason!=9U && p->reason!=10U && p->reason!=11U && p->reason!=12U && p->reason!=13U)return 0;
+ return 1;
+}
+static inline size_t wire_canonical_encode_gnss_relay_ack(uint8_t *out,size_t cap,const wire_payload_gnss_relay_ack_t *p) {
+ if(!out || cap<25U || !wire_schema_valid_gnss_relay_ack(p))return 0;
+ memcpy(out+0,p->relay_nonce,16);
+ wire_v3_write_u32(out+16,(uint32_t)p->target_epoch);
+ wire_v3_write_u16(out+20,(uint16_t)p->next_offset);
+ out[22]=p->credit_bytes;
+ out[23]=p->state;
+ out[24]=p->reason;
+ return 25U;
+}
+static inline int wire_canonical_decode_gnss_relay_ack(const uint8_t *in,size_t n,wire_payload_gnss_relay_ack_t *p) {
+ if(!p || n!=25U || !in)return 0;
+ memcpy(p->relay_nonce,in+0,16);
+ p->target_epoch=wire_v3_read_u32(in+16);
+ p->next_offset=wire_v3_read_u16(in+20);
+ p->credit_bytes=in[22];
+ p->state=in[23];
+ p->reason=in[24];
+ return wire_schema_valid_gnss_relay_ack(p);
+}
+static inline size_t wire_schema_encode_gnss_relay_ack(uint8_t *out,size_t cap,const wire_payload_gnss_relay_ack_t *p) {
+ uint8_t canonical[25]; size_t result=0;
+ if(!wire_schema_valid_gnss_relay_ack(p))return 0;
+ (void)wire_canonical_encode_gnss_relay_ack(canonical,sizeof(canonical),p);
+ if(!wire_pb_encode(245,canonical,25,out,cap,&result))return 0;
+ return result;
+}
+static inline int wire_schema_decode_gnss_relay_ack(const uint8_t *in,size_t n,wire_payload_gnss_relay_ack_t *p) {
+ uint8_t canonical[25]; size_t result=0;
+ if(!wire_pb_decode(245,in,n,canonical,sizeof(canonical),&result))return 0;
+ return wire_canonical_decode_gnss_relay_ack(canonical,result,p);
+}
+#define WIRE_KIND_GNSS_GGA 246U
+#define WIRE_PAYLOAD_GNSS_GGA_BYTES 198U
+#define WIRE_CANONICAL_GNSS_GGA_BYTES 180U
+typedef struct {
+ uint8_t relay_nonce[16];
+ uint32_t target_epoch;
+ uint16_t target_source_id;
+ uint8_t target_uid[5];
+ uint32_t source_epoch;
+ uint32_t configuration_sequence;
+ uint32_t pvt_itow_ms;
+ uint64_t pvt_received_tick_us;
+ uint16_t pvt_receive_age_ms;
+ uint8_t pvt_valid;
+ wire_blob128_t gga;
+} wire_payload_gnss_gga_t;
+static inline int wire_schema_valid_gnss_gga(const wire_payload_gnss_gga_t *p) {
+ if(!p)return 0;
+ if(p->target_source_id!=10U && p->target_source_id!=11U)return 0;
+ if(p->pvt_itow_ms>604799999U)return 0;
+ if(p->pvt_receive_age_ms>1500U)return 0;
+ if(p->pvt_valid!=0U && p->pvt_valid!=1U)return 0;
+ if(p->gga.size>128U)return 0;
+ return 1;
+}
+static inline size_t wire_canonical_encode_gnss_gga(uint8_t *out,size_t cap,const wire_payload_gnss_gga_t *p) {
+ if(!out || cap<180U || !wire_schema_valid_gnss_gga(p))return 0;
+ memcpy(out+0,p->relay_nonce,16);
+ wire_v3_write_u32(out+16,(uint32_t)p->target_epoch);
+ wire_v3_write_u16(out+20,(uint16_t)p->target_source_id);
+ memcpy(out+22,p->target_uid,5);
+ wire_v3_write_u32(out+27,(uint32_t)p->source_epoch);
+ wire_v3_write_u32(out+31,(uint32_t)p->configuration_sequence);
+ wire_v3_write_u32(out+35,(uint32_t)p->pvt_itow_ms);
+ wire_v3_write_u64(out+39,(uint64_t)p->pvt_received_tick_us);
+ wire_v3_write_u16(out+47,(uint16_t)p->pvt_receive_age_ms);
+ out[49]=p->pvt_valid;
+ wire_v3_write_u16(out+50,p->gga.size); memset(out+52,0,128); memcpy(out+52,p->gga.bytes,p->gga.size);
+ return 180U;
+}
+static inline int wire_canonical_decode_gnss_gga(const uint8_t *in,size_t n,wire_payload_gnss_gga_t *p) {
+ if(!p || n!=180U || !in)return 0;
+ memcpy(p->relay_nonce,in+0,16);
+ p->target_epoch=wire_v3_read_u32(in+16);
+ p->target_source_id=wire_v3_read_u16(in+20);
+ memcpy(p->target_uid,in+22,5);
+ p->source_epoch=wire_v3_read_u32(in+27);
+ p->configuration_sequence=wire_v3_read_u32(in+31);
+ p->pvt_itow_ms=wire_v3_read_u32(in+35);
+ p->pvt_received_tick_us=wire_v3_read_u64(in+39);
+ p->pvt_receive_age_ms=wire_v3_read_u16(in+47);
+ p->pvt_valid=in[49];
+ p->gga.size=wire_v3_read_u16(in+50); memcpy(p->gga.bytes,in+52,128);
+ return wire_schema_valid_gnss_gga(p);
+}
+static inline size_t wire_schema_encode_gnss_gga(uint8_t *out,size_t cap,const wire_payload_gnss_gga_t *p) {
+ uint8_t canonical[180]; size_t result=0;
+ if(!wire_schema_valid_gnss_gga(p))return 0;
+ (void)wire_canonical_encode_gnss_gga(canonical,sizeof(canonical),p);
+ if(!wire_pb_encode(246,canonical,180,out,cap,&result))return 0;
+ return result;
+}
+static inline int wire_schema_decode_gnss_gga(const uint8_t *in,size_t n,wire_payload_gnss_gga_t *p) {
+ uint8_t canonical[180]; size_t result=0;
+ if(!wire_pb_decode(246,in,n,canonical,sizeof(canonical),&result))return 0;
+ return wire_canonical_decode_gnss_gga(canonical,result,p);
+}
+#define WIRE_KIND_GNSS_RELAY_STATUS 247U
+#define WIRE_PAYLOAD_GNSS_RELAY_STATUS_BYTES 63U
+#define WIRE_CANONICAL_GNSS_RELAY_STATUS_BYTES 40U
+typedef struct {
+ uint16_t source_id;
+ uint32_t source_epoch;
+ uint32_t target_epoch;
+ uint8_t receiver_uid[5];
+ uint8_t receiver_uart;
+ uint32_t uart_baud;
+ uint8_t proof_flags;
+ uint8_t moving_rate;
+ uint32_t configuration_sequence;
+ uint32_t proof_age_ms;
+ uint8_t role;
+ uint8_t reason;
+ uint32_t tx_completed_frames;
+ uint32_t tx_failed_frames;
+} wire_payload_gnss_relay_status_t;
+static inline int wire_schema_valid_gnss_relay_status(const wire_payload_gnss_relay_status_t *p) {
+ if(!p)return 0;
+ if(p->source_id!=10U && p->source_id!=11U)return 0;
+ if(p->receiver_uart!=0U && p->receiver_uart!=1U && p->receiver_uart!=2U)return 0;
+ if(p->role!=0U && p->role!=1U && p->role!=2U)return 0;
+ if(p->reason!=0U && p->reason!=1U && p->reason!=2U && p->reason!=3U && p->reason!=4U && p->reason!=5U && p->reason!=6U && p->reason!=7U && p->reason!=8U && p->reason!=9U && p->reason!=10U && p->reason!=11U && p->reason!=12U && p->reason!=13U)return 0;
+ return 1;
+}
+static inline size_t wire_canonical_encode_gnss_relay_status(uint8_t *out,size_t cap,const wire_payload_gnss_relay_status_t *p) {
+ if(!out || cap<40U || !wire_schema_valid_gnss_relay_status(p))return 0;
+ wire_v3_write_u16(out+0,(uint16_t)p->source_id);
+ wire_v3_write_u32(out+2,(uint32_t)p->source_epoch);
+ wire_v3_write_u32(out+6,(uint32_t)p->target_epoch);
+ memcpy(out+10,p->receiver_uid,5);
+ out[15]=p->receiver_uart;
+ wire_v3_write_u32(out+16,(uint32_t)p->uart_baud);
+ out[20]=p->proof_flags;
+ out[21]=p->moving_rate;
+ wire_v3_write_u32(out+22,(uint32_t)p->configuration_sequence);
+ wire_v3_write_u32(out+26,(uint32_t)p->proof_age_ms);
+ out[30]=p->role;
+ out[31]=p->reason;
+ wire_v3_write_u32(out+32,(uint32_t)p->tx_completed_frames);
+ wire_v3_write_u32(out+36,(uint32_t)p->tx_failed_frames);
+ return 40U;
+}
+static inline int wire_canonical_decode_gnss_relay_status(const uint8_t *in,size_t n,wire_payload_gnss_relay_status_t *p) {
+ if(!p || n!=40U || !in)return 0;
+ p->source_id=wire_v3_read_u16(in+0);
+ p->source_epoch=wire_v3_read_u32(in+2);
+ p->target_epoch=wire_v3_read_u32(in+6);
+ memcpy(p->receiver_uid,in+10,5);
+ p->receiver_uart=in[15];
+ p->uart_baud=wire_v3_read_u32(in+16);
+ p->proof_flags=in[20];
+ p->moving_rate=in[21];
+ p->configuration_sequence=wire_v3_read_u32(in+22);
+ p->proof_age_ms=wire_v3_read_u32(in+26);
+ p->role=in[30];
+ p->reason=in[31];
+ p->tx_completed_frames=wire_v3_read_u32(in+32);
+ p->tx_failed_frames=wire_v3_read_u32(in+36);
+ return wire_schema_valid_gnss_relay_status(p);
+}
+static inline size_t wire_schema_encode_gnss_relay_status(uint8_t *out,size_t cap,const wire_payload_gnss_relay_status_t *p) {
+ uint8_t canonical[40]; size_t result=0;
+ if(!wire_schema_valid_gnss_relay_status(p))return 0;
+ (void)wire_canonical_encode_gnss_relay_status(canonical,sizeof(canonical),p);
+ if(!wire_pb_encode(247,canonical,40,out,cap,&result))return 0;
+ return result;
+}
+static inline int wire_schema_decode_gnss_relay_status(const uint8_t *in,size_t n,wire_payload_gnss_relay_status_t *p) {
+ uint8_t canonical[40]; size_t result=0;
+ if(!wire_pb_decode(247,in,n,canonical,sizeof(canonical),&result))return 0;
+ return wire_canonical_decode_gnss_relay_status(canonical,result,p);
+}
+#define WIRE_KIND_GNSS_RELAY_CLOSE 248U
+#define WIRE_PAYLOAD_GNSS_RELAY_CLOSE_BYTES 18U
+#define WIRE_CANONICAL_GNSS_RELAY_CLOSE_BYTES 16U
+typedef struct {
+ uint8_t relay_nonce[16];
+} wire_payload_gnss_relay_close_t;
+static inline int wire_schema_valid_gnss_relay_close(const wire_payload_gnss_relay_close_t *p) {
+ if(!p)return 0;
+ return 1;
+}
+static inline size_t wire_canonical_encode_gnss_relay_close(uint8_t *out,size_t cap,const wire_payload_gnss_relay_close_t *p) {
+ if(!out || cap<16U || !wire_schema_valid_gnss_relay_close(p))return 0;
+ memcpy(out+0,p->relay_nonce,16);
+ return 16U;
+}
+static inline int wire_canonical_decode_gnss_relay_close(const uint8_t *in,size_t n,wire_payload_gnss_relay_close_t *p) {
+ if(!p || n!=16U || !in)return 0;
+ memcpy(p->relay_nonce,in+0,16);
+ return wire_schema_valid_gnss_relay_close(p);
+}
+static inline size_t wire_schema_encode_gnss_relay_close(uint8_t *out,size_t cap,const wire_payload_gnss_relay_close_t *p) {
+ uint8_t canonical[16]; size_t result=0;
+ if(!wire_schema_valid_gnss_relay_close(p))return 0;
+ (void)wire_canonical_encode_gnss_relay_close(canonical,sizeof(canonical),p);
+ if(!wire_pb_encode(248,canonical,16,out,cap,&result))return 0;
+ return result;
+}
+static inline int wire_schema_decode_gnss_relay_close(const uint8_t *in,size_t n,wire_payload_gnss_relay_close_t *p) {
+ uint8_t canonical[16]; size_t result=0;
+ if(!wire_pb_decode(248,in,n,canonical,sizeof(canonical),&result))return 0;
+ return wire_canonical_decode_gnss_relay_close(canonical,result,p);
+}
 static inline uint16_t wire_schema_payload_size(uint8_t kind) { switch(kind) {
  case WIRE_KIND_HELLO: return WIRE_PAYLOAD_HELLO_BYTES;
  case WIRE_KIND_LOCALIZATION: return WIRE_PAYLOAD_LOCALIZATION_BYTES;
@@ -1614,5 +1955,11 @@ static inline uint16_t wire_schema_payload_size(uint8_t kind) { switch(kind) {
  case WIRE_KIND_PROBE_REQ: return WIRE_PAYLOAD_PROBE_REQ_BYTES;
  case WIRE_KIND_PROBE_REPLY: return WIRE_PAYLOAD_PROBE_REPLY_BYTES;
  case WIRE_KIND_COARSE_UTC_SEED: return WIRE_PAYLOAD_COARSE_UTC_SEED_BYTES;
+ case WIRE_KIND_GNSS_RELAY_OPEN: return WIRE_PAYLOAD_GNSS_RELAY_OPEN_BYTES;
+ case WIRE_KIND_GNSS_RTCM_FRAGMENT: return WIRE_PAYLOAD_GNSS_RTCM_FRAGMENT_BYTES;
+ case WIRE_KIND_GNSS_RELAY_ACK: return WIRE_PAYLOAD_GNSS_RELAY_ACK_BYTES;
+ case WIRE_KIND_GNSS_GGA: return WIRE_PAYLOAD_GNSS_GGA_BYTES;
+ case WIRE_KIND_GNSS_RELAY_STATUS: return WIRE_PAYLOAD_GNSS_RELAY_STATUS_BYTES;
+ case WIRE_KIND_GNSS_RELAY_CLOSE: return WIRE_PAYLOAD_GNSS_RELAY_CLOSE_BYTES;
  default:return UINT16_MAX; } }
 #endif
