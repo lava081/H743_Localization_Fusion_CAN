@@ -19,7 +19,7 @@ typedef struct {
 typedef struct {
   bool frame_seen, byte_seen, pvt_seen, rel_seen, invalid_fix_seen;
   uint32_t last_byte_ms, pvt_itow, rel_itow, invalid_fix_itow;
-  bool epoch_resynced;
+  bool epoch_resynced, pvt_time_resolved;
   uint8_t resync_samples;
   uint32_t resync_first_itow, resync_first_ms, resync_itow, resync_ms;
 } receiver_t;
@@ -115,6 +115,24 @@ static bool fix_epoch_allowed(const receiver_t *r, uint32_t itow)
 {
   return !r->invalid_fix_seen || epoch_order(itow, r->invalid_fix_itow) > 0;
 }
+/* Independently accepted PVT bounds a RELPOS phase recovery. A delayed
+ * RELPOS (including a no-solution frame) may move its receipt anchor later;
+ * the next real epoch must not be locked out forever by that transport delay.
+ * This proof never changes the RELPOS order watermark or the 500 ms margin.
+ * Candidate/rejected PVT, stale PVT and another receiver cannot supply proof. */
+static bool relpos_pvt_proves_epoch(const receiver_t *r,
+                                    const zed_f9p_stats_t *t,
+                                    uint32_t itow, uint32_t now)
+{
+  uint32_t age = now - t->last_pvt_ms;
+  if (!r->pvt_seen || !r->pvt_time_resolved || !t->pvt_valid ||
+      age > ZED_F9P_DATA_MAX_AGE_MS) return false;
+  if (epoch_order(itow, r->pvt_itow) < 0)
+    return (uint64_t)epoch_delta(r->pvt_itow, itow) + age <=
+        ZED_F9P_DATA_MAX_AGE_MS;
+  return (uint64_t)epoch_delta(itow, r->pvt_itow) <=
+      (uint64_t)age + EPOCH_TIMING_MARGIN_MS;
+}
 static bool pvt_discontinuity(const receiver_t *r, const zed_f9p_stats_t *t,
                               uint32_t itow, uint32_t now)
 {
@@ -204,6 +222,7 @@ static void parse_pvt(f9p_id_t id, const uint8_t *p, uint32_t now)
   if (!fix_ok) note_invalid_fix(id, itow);
   if (!accept_epoch(itow, &r->pvt_seen, &r->pvt_itow, t)) return;
   t->last_pvt_ms = now;
+  r->pvt_time_resolved = (p[11] & 7U) == 7U;
   t->fix_type = p[20];
   t->num_sv = p[23];
   t->lon_e7 = lon;
@@ -287,7 +306,8 @@ static void parse_relpos(f9p_id_t id, const uint8_t *p, uint32_t now)
       ((!r->rel_seen && !epoch_near(itow, r->pvt_itow)) ||
        (r->rel_seen && epoch_order(itow, r->rel_itow) > 0 &&
         (uint64_t)epoch_delta(itow, r->rel_itow) >
-            (uint64_t)(uint32_t)(now - t->last_relposned_ms) + EPOCH_TIMING_MARGIN_MS))) {
+            (uint64_t)(uint32_t)(now - t->last_relposned_ms) + EPOCH_TIMING_MARGIN_MS &&
+        !relpos_pvt_proves_epoch(r, t, itow, now)))) {
     t->out_of_order_epochs++;
     t->raw_relpos_reject_reason|=ZED_RELPOS_REJECT_TIMING;
     return;

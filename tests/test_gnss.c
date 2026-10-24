@@ -431,6 +431,111 @@ static void test_epoch_resync_tick_wrap_and_stream_reset(void)
   assert(zed_f9p_stats(F9P_A)->epoch_resyncs == 0U);
   assert(!zed_f9p_stats(F9P_A)->pvt_valid);
 }
+/* Constructed UBX replay of the field failure class: an invalid delayed
+ * epoch followed 145 ms later by the next valid 1 Hz epoch. The field's 1 Hz
+ * report does not expose every UBX arrival, so these subsecond times are a
+ * regression scenario, not claimed measurements from the receiver. */
+static uint32_t tow_add(uint32_t base, uint32_t delta)
+{
+  return (base + delta) % WEEK_MS;
+}
+static void phase_recovery_seed(uint32_t base, uint32_t start)
+{
+  uint8_t p[92], rel[64];
+  zed_f9p_init(); pvt_payload(p, 18000U); p[21] = 0U;
+  emit(F9P_B, 1, 7, p, sizeof(p), start, false);
+  for (uint32_t i = 0U; i < 3U; i++) {
+    resolved_pvt(p, tow_add(base, i * 1000U));
+    emit(F9P_B, 1, 7, p, sizeof(p), start + 2000U + i * 1000U, false);
+  }
+  rel_payload(rel, tow_add(base, 2000U));
+  emit(F9P_B, 1, 0x3c, rel, sizeof(rel), start + 4001U, false);
+  assert(zed_f9p_stats(F9P_B)->epoch_resyncs == 1U);
+  assert(zed_f9p_heading_is_fresh(F9P_B, start + 4001U));
+  rel_payload(rel, tow_add(base, 3000U));
+  put32(rel + 20, 0U); rel[35] = 0U; put32(rel + 60, 11U);
+  emit(F9P_B, 1, 0x3c, rel, sizeof(rel), start + 6000U, false);
+  assert(!zed_f9p_heading_is_fresh(F9P_B, start + 6000U));
+}
+static void test_relpos_phase_recovery(void)
+{
+  uint8_t p[92], rel[64];
+  for (unsigned wrap = 0U; wrap < 4U; wrap++) {
+    uint32_t base = (wrap & 1U) ? WEEK_MS - 4000U : 546296000U;
+    uint32_t start = (wrap & 2U) ? UINT32_MAX - 5000U : 0U;
+    phase_recovery_seed(base, start);
+    const zed_f9p_stats_t *s = zed_f9p_stats(F9P_B);
+    resolved_pvt(p, tow_add(base, 4000U));
+    emit(F9P_B, 1, 7, p, sizeof(p), start + 6001U, false);
+    rel_payload(rel, tow_add(base, 4000U));
+    emit(F9P_B, 1, 0x3c, rel, sizeof(rel), start + 6145U, false);
+    assert(s->raw_relpos_reject_reason == 0U);
+    assert(zed_f9p_heading_is_fresh(F9P_B, start + 6145U));
+    assert(s->relpos_last_valid_count == 2U);
+    uint64_t seq = zed_f9p_latest(F9P_B)->source_sequence;
+    /* Frozen and reversed UBX cannot renew receipt/last-valid freshness. */
+    for (uint32_t i = 0U; i < 4U; i++) {
+      rel_payload(rel, tow_add(base, i & 1U ? 3000U : 4000U));
+      emit(F9P_B, 1, 0x3c, rel, sizeof(rel), start + 7000U + i * 1000U, false);
+      assert(s->relpos_last_valid_count == 2U);
+      assert(s->last_valid_tick_ms == start + 6145U);
+      assert(zed_f9p_latest(F9P_B)->source_sequence == seq);
+    }
+    assert(!zed_f9p_heading_is_fresh(F9P_B, start + 10000U));
+  }
+  for (unsigned mode = 0U; mode < 9U; mode++) {
+    const uint32_t base = 546296000U;
+    phase_recovery_seed(base, 0U);
+    const zed_f9p_stats_t *s = zed_f9p_stats(F9P_B);
+    resolved_pvt(p, base + 4000U);
+    if (mode == 2U) p[21] = 0U; /* accepted no-fix */
+    if (mode == 3U) p[11] = 3U; /* accepted unresolved time */
+    if (mode == 4U) put32(p, base + 100000U); /* rejected candidate */
+    if (mode == 6U) put32(p, base + 3000U); /* PVT cannot prove future epoch */
+    if (mode != 1U) emit(mode == 5U ? F9P_A : F9P_B, 1, 7, p, sizeof(p),
+                         6001U, mode == 7U);
+    if (mode == 8U) zed_f9p_reset_stream(F9P_B);
+    rel_payload(rel, base + 4000U);
+    emit(F9P_B, 1, 0x3c, rel, sizeof(rel), 6145U, false);
+    if (mode == 0U) assert(s->heading_valid && s->relpos_last_valid_count == 2U);
+    else {
+      assert(!s->heading_valid && s->relpos_last_valid_count == 1U);
+      assert(s->last_valid_tick_ms == 4001U);
+      assert(s->raw_relpos_reject_reason & ZED_RELPOS_REJECT_TIMING);
+    }
+  }
+  /* Past-side proof consumes one shared age budget, not 1500 ms twice.
+   * PVT and RELPOS are asynchronous; just inside the total bound works. */
+  for (unsigned edge = 0U; edge < 2U; edge++) {
+    const uint32_t base = 546296000U;
+    phase_recovery_seed(base, 0U);
+    resolved_pvt(p, base + 4000U); emit(F9P_B, 1, 7, p, sizeof(p), 6001U, false);
+    resolved_pvt(p, base + 5000U); emit(F9P_B, 1, 7, p, sizeof(p), 7001U, false);
+    rel_payload(rel, base + 3500U); put32(rel + 60, 11U);
+    emit(F9P_B, 1, 0x3c, rel, sizeof(rel), 8000U, false);
+    rel_payload(rel, base + (edge ? 4645U : 4500U));
+    emit(F9P_B, 1, 0x3c, rel, sizeof(rel), 8145U, false);
+    assert(zed_f9p_stats(F9P_B)->heading_valid == (edge != 0U));
+    assert(zed_f9p_stats(F9P_B)->relpos_last_valid_count == (edge ? 2U : 1U));
+  }
+  /* PVT may precede RELPOS; its MCU extrapolation proves a new epoch ahead. */
+  phase_recovery_seed(546296000U, 0U);
+  resolved_pvt(p, 546300000U); emit(F9P_B, 1, 7, p, sizeof(p), 6001U, false);
+  rel_payload(rel, 546299500U); put32(rel + 60, 11U);
+  emit(F9P_B, 1, 0x3c, rel, sizeof(rel), 7000U, false);
+  rel_payload(rel, 546300500U);
+  emit(F9P_B, 1, 0x3c, rel, sizeof(rel), 7145U, false);
+  assert(zed_f9p_stats(F9P_B)->heading_valid);
+  /* A fresh PVT proof does not promote a real no-moving-base solution. */
+  phase_recovery_seed(546296000U, 0U);
+  resolved_pvt(p, 546300000U); emit(F9P_B, 1, 7, p, sizeof(p), 6001U, false);
+  rel_payload(rel, 546300000U); put32(rel + 60, 11U);
+  put32(rel + 20, 0U); rel[35] = 0U;
+  emit(F9P_B, 1, 0x3c, rel, sizeof(rel), 6145U, false);
+  assert(!zed_f9p_stats(F9P_B)->heading_valid);
+  assert(zed_f9p_stats(F9P_B)->raw_relpos_reject_reason ==
+         (ZED_RELPOS_REJECT_FLAGS | ZED_RELPOS_REJECT_BASELINE));
+}
 static void test_vehicle_baseline_guard(void)
 {
   const uint32_t lengths[]={2399U,2400U,3000U,4300U,4301U,21000U};
@@ -504,6 +609,7 @@ int main(void)
   test_vehicle_mounting_half_turn();
   test_vehicle_baseline_guard();
   test_epoch_reacquisition();
+  test_relpos_phase_recovery();
   test_epoch_resync_rejects_unconfirmed_input();
   test_epoch_resync_tick_wrap_and_stream_reset();
   test_one_hz_receiver_continuity();
