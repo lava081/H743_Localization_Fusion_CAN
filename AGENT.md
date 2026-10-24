@@ -1,5 +1,7 @@
 # H743 惯导工程代理约束
 
+产物用途及目录约定见[构建、安装、日志与发布产物层级](../docs/artifact-layout.md)。
+
 本文件适用于本工程全部源码、测试、工具与文档。修改前同时阅读 README.md、
 docs/INS_REQUIREMENTS.md 和涉及接口的 docs/PROTOCOL.md；保留已有未提交工作。
 
@@ -59,8 +61,11 @@ ROS和网页共享车辆航向，禁止再在网页或ROS重复补偿。此前0�
 - 烧录前核对探针/MCU UID、读保护和完整 Flash 备份，保留可回滚镜像；烧录后
   逐字节读回，核对运行构建 ID、原生主机接收、网页及录制的同一航向/质量语义。
   不覆盖无关扇区/启动选项，不依赖回收站、历史归档路径或在线运行时编译。
-- 本工程不在主项目 Git 内；交付源码快照、差异补丁和测试/部署证据。当前主机
-  工程资料放 /home/nvidia/yinxicar_zla_validation_ws/project_workspace/ 独立任务目录。
+- 本工程与主 ROS 工程已纳入同一个 Intelligent-Autonomous-Vehicle Git 仓库；
+  实机统一根目录为 /home/nvidia/Intelligent-Autonomous-Vehicle，两个项目分别位于
+  H743_Localization_Fusion_CAN_Final/ 与 yinxicar-tree-support-main/。机器专有资源、
+  私密配置与测试/部署证据放根目录 .runtime/（证据为 .runtime/evidence/），不得提交凭据。
+  烧录采用 README 的整片应用流程，保留源码快照、差异和验证证据。
 - 区分源码实现、离线验证、在线生效与实车动态/代表性负载验收。短时静止数据、
   hAcc、均值频率或主机 mock 都不能证明整车厘米级精度或硬实时最坏时延。
 

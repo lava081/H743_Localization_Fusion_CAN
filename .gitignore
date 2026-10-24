@@ -1,12 +1,7 @@
 # Local-only files, non-flashable build intermediates, and the STM32 HAL library.
-# Keep only the Jetson 9 firmware BIN, HEX, and ELF images from the build tree.
+# Historical firmware snapshots are versioned under docs/releases/<id>/artifacts.
+# Generated build, install and log output stays in the nested ignored roots.
 /Drivers/STM32H7xx_HAL_Driver/
-/build_gnss_static_stability/*
-!/build_gnss_static_stability/firmware/
-/build_gnss_static_stability/firmware/*
-!/build_gnss_static_stability/firmware/H743_Localization_Fusion_CAN_Final.bin
-!/build_gnss_static_stability/firmware/H743_Localization_Fusion_CAN_Final.hex
-!/build_gnss_static_stability/firmware/H743_Localization_Fusion_CAN_Final.elf
 __pycache__/
 *.pyc
 *.o
@@ -16,6 +11,7 @@ __pycache__/
 *.map
 /logs/
 /build/
+/install/
 /scripts/
 /analysis/
 /build_validity_diag/
@@ -255,7 +251,6 @@ __pycache__/
 *.py[cod]
 /build-*/
 /build_*/
-!/build_gnss_static_stability/
 /log/
 /log-*/
 /log_*/

@@ -1,5 +1,7 @@
 # H743 车辆 GNSS / IMU / 轮速融合定位
 
+产物用途及目录约定见[构建、安装、日志与发布产物层级](../docs/artifact-layout.md)。
+
 GPS 解码、轮速选择、航向融合、ENU 预测、失锁 DR、异常恢复和质量判断均在 H743 内完成。主机接收 20Hz 业务帧及低频诊断，不重复进行融合积分。
 
 当前未部署候选使用标准 Google Protobuf v3 payload（统一 COBS/CRC32C/session envelope），替代全部 USART1 文本与启动日志；
@@ -133,13 +135,12 @@ python3 tests/test_host_contract.py --replay build/validation/host/test_navigati
 本机简化入口（离线候选，尚未做实板整片擦除验收；不要为更换流程重烧已正确的镜像）：
 
 ```sh
-python3 /home/nvidia/yinxicar_zla_validation_ws/project_workspace/time_alignment_20261023/release-dryrun/h743_flash_application.py \
-  --contract /path/to/reviewed-whole-flash-contract.json \
-  --contract-sha256 <合同SHA256> --output /path/to/new-publication --execute
+python3 /home/nvidia/Intelligent-Autonomous-Vehicle/tools/h743/h743_flash_application.py \
+  --contract /home/nvidia/Intelligent-Autonomous-Vehicle/.runtime/contracts/reviewed-whole-flash-contract.json \
+  --contract-sha256 <合同SHA256> --output /home/nvidia/Intelligent-Autonomous-Vehicle/.runtime/evidence/new-publication --execute
 ```
 
-省略 `--execute` 仅校验离线合同，不接触设备。合同模板为同目录
-`whole-application-contract.TEMPLATE.json`；须绑定选定 BIN、配套主机 ABI、实际身份、
+省略 `--execute` 仅校验离线合同，不接触设备。合同模板为统一仓库 `tools/h743/whole-application-contract.TEMPLATE.json`；须绑定选定 BIN、配套主机 ABI、实际身份、
 EraseChip 审核及当前现场门控，模板本身不能直接烧录。入口复用同目录固定 SHA 的
 `h743_flash_publisher_sector.py` 中已审身份/只读/复位 backend，**不调用其扇区擦除或补丁路径**。
 
@@ -164,7 +165,7 @@ PR=4、RLR=2000、SR=0，不能把暂停冻结当作停用运行看门狗。
 
 前轮80齿/160脉冲和650mm外直径的编译期换算修复见
 [轮速几何修复](docs/WHEEL_SCALE_20261020.md)。正式构建须追加
-`WHEEL_PROFILE=/home/nvidia/yinxicar_zla_validation_ws/src/yinxicar-tree-support/deployment/hosts/sd9/profile.json`；
+`WHEEL_PROFILE=/home/nvidia/Intelligent-Autonomous-Vehicle/.runtime/config/sd9/profile-source.json`；
 它只在构建时从已保存的轮胎半径生成外直径常量，修改配置后须重编译/烧录。
 
 USART1主机输出已按2026-10-23用户授权改为1,000,000 baud、8N1（GNSS/IMU仍115200），

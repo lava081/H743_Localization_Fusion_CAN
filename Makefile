@@ -1,4 +1,8 @@
 PROJECT := H743_Localization_Fusion_CAN_Final
+# BUILD is an output root, not a variant suffix. Put explicit configurations
+# under it (for example BUILD=build/firmware or BUILD=build/validation).
+# Host tests remain in $(BUILD)/host and $(BUILD)/host-sanitize. This keeps
+# normal, sanitizer and firmware outputs out of parallel build-* directories.
 BUILD ?= build
 # Explicit build-time source; empty keeps the standalone/test geometry default.
 WHEEL_PROFILE ?=
