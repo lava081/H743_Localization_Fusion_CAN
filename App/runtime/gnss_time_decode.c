@@ -3,7 +3,9 @@
 #include <limits.h>
 #include <string.h>
 /* UBXDOC-963802114-13124 R01 / HPG1.51 / PROT27.50:
- * NAV-TIMEGPS pp165-166, TIMELS pp166-167, TIM-TP pp211-212. */
+ * NAV-TIMEGPS pp165-166, TIMELS pp166-167, TIM-TP pp211-212.
+ * qErrInvalid and TpNotLocked are independent TIM-TP flags: HPG1.50
+ * UBXDOC-963802114-12815 R01 section3.19.2 p209. */
 static gnss_time_decode_t states[2];
 static mcu_time_ref_t *reference;
 static int32_t signed32(const uint8_t *p)
@@ -110,7 +112,8 @@ void gnss_time_decode_observe(f9p_id_t id,uint8_t cls,uint8_t msg,const uint8_t 
     if((flags&0x21U) || (flags&0xc0U) || (ref&15U)!=0 || tow>=604800000U || tow%1000 || wire_v3_read_u32(p+4)) {
       s->have_tp=0;reject(id,MCU_TIME_REASON_NO_LABEL);return;
     }
-    if(flags&0x10U)s->support_valid=0;
+    /* TIM-TP qErrInvalid (bit4) qualifies only qErr, not integer time.
+     * tpNotLocked (bit5) remains rejected above; total error stays unknown. */
     int64_t label,previous;
     if(!mcu_time_ref_gps_tai(wire_v3_read_u16(p+12),tow,0,&label)) {
       s->support_valid=0;s->rejected++;return;
@@ -128,7 +131,7 @@ void gnss_time_decode_observe(f9p_id_t id,uint8_t cls,uint8_t msg,const uint8_t 
   if(s->gps_valid && s->leap_offset_valid && s->pvt_utc_valid &&
       s->pvt_tow_ms==s->tow_ms && s->ls_valid && s->ls_event_valid &&
       !s->leap_state && s->current_ls==s->gps_minus_utc && s->have_tp &&
-      !(s->tp_payload[14]&0x10U) && fresh(rx,s->gps_received_us) &&
+      fresh(rx,s->gps_received_us) &&
       fresh(rx,s->pvt_received_us) && fresh(rx,s->leap_received_us) && fresh(rx,s->tp_received_us)) {
     int64_t delta=s->gps_tai_ns-(int64_t)(s->gps_minus_utc+19)*INT64_C(1000000000)-s->pvt_utc_ns;
     if(delta>=-200000 && delta<=200000) {

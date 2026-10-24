@@ -63,6 +63,11 @@ CLOCK_REF的state变化（包括同epoch的FAULT→ACQUIRING）及真实source/�
 真实整秒seed建立TAI/UTC映射后，当前生产投影输出ESTIMATE(1)，总误差与rate未知标志仍保持未知；
 无合格映射输出UNKNOWN(0)。PPS、整数锁定、qErr或名义TP5不构成物理总误差证据；当前投影无已审计
 总误差证明输入，故不输出TOTAL_BOUND(3)，也不伪造uncertainty/rate bound标志。
+TIM-TP flags的bit4 qErrInvalid只撤销qErr数值资格，与bit5 TpNotLocked独立；
+qErr未知不撤同源UTC/lock cohort的整数秒支持，TpNotLocked仍立即拒绝并撤销授时资格。
+依据为[u-blox F9 HPG1.50接口说明](https://content.u-blox.com/sites/default/files/documents/u-blox-F9-HPG-1.50_InterfaceDescription_UBXDOC-963802114-12815.pdf)
+UBXDOC-963802114-12815 R01 §3.19.2 p209；TIMEPULSE0的同源A/1Hz/TP5证据仍须合格，
+raw_qerr保留但qerr_valid=false，总物理误差界仍未知。
 IMU只有packet-validation时间；ADC为采样区间估算；CAN为合法报文接收；均不冒充已验证原始采样。
 ADC样本计数64位并跨uint32回绕；区间末端不超过真实DMA接收；时间域断裂立即撤旧引用。
 已知GNSS测量历元用64条/最大500ms运动历史补偿，越界、未来和未观测缺口拒绝，
@@ -117,7 +122,11 @@ GGA取目标原始PVT及其iTOW/接收时刻/source/configuration_sequence；无
 
 64B单片stop-and-wait信用，单1029B槽、增量CRC24Q；完整长度/CRC合格才开始GNSS UART IT，不插入UBX拆断RTCM。
 GNSS配置、发现、RTCM共用单TX writer；已有在途RTCM串行化1029B@115200名义89.323ms（不含IRQ暂停），
-配置仅等待其结束后才开始计TX期限，融合/传感器读入不等待。RX错误不等于TX终止，不能释放HAL仍读的buffer；
+配置仅等待其结束后才开始计TX期限，融合/传感器读入不等待。
+只读discovery poll真实TC后，等待其RX响应期间允许独立完整RTCM使用TX；
+下一UBX query仍等待当前响应结束，且已有真实TX/config_busy/stalled门控保留。
+无响应时不占用空闲TX，不改变500ms响应、原1s RTCM TTL、3s审计和6s proof截止；
+审计query仍先于下一RTCM，不能用连续改正流量饿死身份审计。RX错误不等于TX终止，不能释放HAL仍读的buffer；
 超时仅有界请求非阻塞abort，真实TC/AbortTransmitCplt才释放，纯IT同步abort回调亦受pending门控。
 ACK UART_COMPLETE仅真实TC，不等同接收器已接受改正、Fixed或融合采纳；保留首fragment不可变nonce/epoch/id，
 counter/boot变化不得把旧TC重贴新boot。ACK走普通队列，probe是唯一urgent，队满保持一条latest ACK有界重试。

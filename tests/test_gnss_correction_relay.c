@@ -488,6 +488,59 @@ static void test_audit_timeout_preserves_only_unexpired_proof(void)
   gnss_relay_observe(&f.relay,source,0x27,3,bad,sizeof(bad),f.now,1,1);
   assert(!f.relay.receiver[source].proof_valid && !f.relay.status.target_ready);
 }
+static void test_rtcm_during_discovery_response(void)
+{
+  for(unsigned target=0;target<2;target++)for(unsigned source=0;source<2;source++)
+  for(unsigned malformed=0;malformed<2;malformed++) {
+    fixture_t f;uint8_t p[1029],answer[9]={1};size_t n=frame(p,1023);
+    prove(&f,target,1);open_session(&f);queue(&f,p,n,1);
+    uint64_t deadline=f.relay.deadline_us,verified=f.relay.receiver[source].verified_us;
+    f.relay.discovery_source=(uint8_t)source;f.relay.receiver[source].next_query_us=f.now;
+    unsigned calls=f.calls;gnss_relay_service(&f.relay,++f.now,0);
+    assert(f.relay.tx_owner==GNSS_RELAY_TX_DISCOVERY && f.source==source);
+    assert(f.relay.status.state==GNSS_RELAY_QUEUED && f.calls==calls+1);
+    /* No TX overlap before real poll TC, even on the other physical UART. */
+    gnss_relay_service(&f.relay,++f.now,0);assert(f.calls==calls+1);
+    assert(gnss_relay_tx_complete(&f.relay,(uint8_t)source,1)==GNSS_RELAY_TX_DISCOVERY);
+    gnss_relay_service(&f.relay,++f.now,1);assert(f.calls==calls+1);
+    assert(f.relay.receiver[source].awaiting);
+    gnss_relay_service(&f.relay,++f.now,0);
+    assert(f.relay.tx_owner==GNSS_RELAY_TX_RTCM && f.source==target);
+    assert(f.calls==calls+2 && !memcmp(f.last,p,n) && f.owned==f.relay.frame);
+    assert(f.relay.deadline_us==deadline && f.relay.receiver[source].verified_us==verified);
+    if(malformed) {
+      answer[0]=0; /* malformed poll RX revokes proof; physical TX still owns frame */
+      gnss_relay_observe(&f.relay,(uint8_t)source,0x27,3,answer,9,++f.now,1,1);
+      assert(!f.relay.status.target_ready && !f.relay.open);
+      assert(f.relay.tx_owner==GNSS_RELAY_TX_RTCM && f.relay.status.state==GNSS_RELAY_SENDING);
+      assert(f.owned==f.relay.frame && !memcmp(f.owned,p,n));
+      gnss_relay_service(&f.relay,++f.now,0);assert(f.calls==calls+2);
+      assert(gnss_relay_tx_complete(&f.relay,(uint8_t)target,1)==GNSS_RELAY_TX_RTCM);
+      gnss_relay_service(&f.relay,++f.now,1);
+      assert(f.relay.tx_owner==GNSS_RELAY_TX_NONE && !f.relay.open);
+      continue;
+    }
+    /* A valid RX reply while RTCM owns TX advances only the read-only audit. */
+    memcpy(answer+4,source==target?moving:rover,5);
+    gnss_relay_observe(&f.relay,(uint8_t)source,0x27,3,answer,9,++f.now,1,1);
+    assert(!f.relay.receiver[source].awaiting && f.relay.receiver[source].stage==1);
+    gnss_relay_service(&f.relay,++f.now,0);assert(f.calls==calls+2);
+    assert(gnss_relay_tx_complete(&f.relay,(uint8_t)target,1)==GNSS_RELAY_TX_RTCM);
+    f.now+=90000;gnss_relay_service(&f.relay,f.now,0);
+    assert(f.relay.status.tx_completed==1 && f.relay.status.completed_frame_id==1);
+    assert(f.relay.tx_owner==GNSS_RELAY_TX_DISCOVERY); /* audit keeps priority */
+  }
+  /* Pending RX cannot extend the identity proof or permit a stale target TX. */
+  fixture_t f;uint8_t p[20];size_t n=frame(p,5);prove(&f,0,1);open_session(&f);
+  uint64_t verified=f.relay.receiver[0].verified_us;
+  f.now=verified+GNSS_RELAY_PROOF_TTL_US-100;
+  f.relay.session_progress_us=f.now; /* independent fresh relay lease */
+  queue(&f,p,n,1);
+  f.relay.receiver[0].awaiting=1;f.relay.receiver[0].query_us=f.now;
+  unsigned calls=f.calls;f.now=verified+GNSS_RELAY_PROOF_TTL_US+1;
+  gnss_relay_service(&f.relay,f.now,0);
+  assert(!f.relay.status.target_ready && f.relay.status.tx_started==0 && f.calls==calls);
+}
 int main(void)
 {
   test_identity();test_discovery_validation();test_complete_and_crc();test_fragment_faults();
@@ -495,5 +548,5 @@ int main(void)
   test_open_replay_and_immutable_tc();
   test_expiry_clock_and_fixed_capacity();test_all_rtcm_lengths_and_bounded_random();
   test_counter_exhaustion();test_session_idle_lease();
-  test_audit_timeout_preserves_only_unexpired_proof();puts("14 production relay groups passed");return 0;
+  test_audit_timeout_preserves_only_unexpired_proof();test_rtcm_during_discovery_response();puts("15 production relay groups passed");return 0;
 }

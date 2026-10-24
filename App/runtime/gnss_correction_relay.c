@@ -323,10 +323,11 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
     }
   }
   target_refresh(r,now);expire_slot(r,now);
-  if(config_busy || r->tx_owner!=GNSS_RELAY_TX_NONE || r->stalled ||
-      r->receiver[0].awaiting || r->receiver[1].awaiting)return;
+  if(config_busy || r->tx_owner!=GNSS_RELAY_TX_NONE || r->stalled)return;
   /* At most one query or one RTCM frame may start per invocation. */
-  for(unsigned n=0;n<2;n++) {
+  /* A completed read-only poll may await its RX response while an independent
+   * RTCM frame uses TX. Keep one UBX query and one physical TX at a time. */
+  for(unsigned n=0;n<2 && !r->receiver[0].awaiting && !r->receiver[1].awaiting;n++) {
     unsigned i=(r->discovery_source+n)%2;gnss_relay_receiver_t *s=&r->receiver[i];
     if(!s->seen || now<s->next_query_us)continue;
     uint16_t len=query(r,s);r->tx_owner=GNSS_RELAY_TX_DISCOVERY;r->tx_source=(uint8_t)i;

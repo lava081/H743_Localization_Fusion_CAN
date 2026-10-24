@@ -1,5 +1,6 @@
 #include "gnss_time_decode.h"
 #include "wire_v3.h"
+#include "telemetry_v3.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -42,7 +43,7 @@ static mcu_time_ref_support_t read_proof(void)
   assert(proof.source_epoch==1 && proof.tai_minus_utc_s==37 && proof.leap_state==0);
   return proof;
 }
-static void scenario(mcu_time_ref_t *ref,int want_seed)
+static void scenario(mcu_time_ref_t *ref,int want_seed,uint8_t tp_flags)
 {
   mcu_time_ref_init(ref,1);zed_f9p_init();gnss_time_decode_init();gnss_time_decode_bind(ref);
   zed_f9p_set_clock(clock_read);zed_f9p_set_observer(gnss_time_decode_observe);
@@ -50,7 +51,7 @@ static void scenario(mcu_time_ref_t *ref,int want_seed)
   uint8_t gps[16],tp[16],ls[24],pvt[92];
   for(unsigned pulse=0;pulse<6;++pulse) {
     clock_now=(uint64_t)pulse*1000000+100000;
-    tp_payload(tp,(pulse+1)*1000,2);feed(F9P_A,0x0d,1,tp,16); /* TP before GPS. */
+    tp_payload(tp,(pulse+1)*1000,tp_flags);feed(F9P_A,0x0d,1,tp,16); /* TP before GPS. */
     clock_now+=1000;ls_payload(ls,pulse*1000);feed(F9P_A,1,0x26,ls,24);
     clock_now+=1000;gps_payload(gps,pulse*1000);feed(F9P_A,1,0x20,gps,16);
     clock_now+=1000;pvt_payload(pvt,pulse);feed(F9P_A,1,7,pvt,92);
@@ -77,10 +78,10 @@ static void scenario(mcu_time_ref_t *ref,int want_seed)
 }
 int main(void)
 {
-  mcu_time_ref_t ref;scenario(&ref,0);
+  mcu_time_ref_t ref;scenario(&ref,0,2);
   assert(ref.state==MCU_TIME_ACQUIRING && !ref.tai_valid && !ref.integer_contract_verified);
   /* Config/UTC cohorts and repeated phase agreement never invent a D or seed. */
-  scenario(&ref,1);assert(!ref.uncertainty_known && !ref.rate_bound_known);
+  scenario(&ref,1,2);assert(!ref.uncertainty_known && !ref.rate_bound_known);
   uint8_t gps[16],tp[16],pvt[92],ls[24];gps_payload(gps,5800);
   uint64_t received=gnss_time_decode_latest(F9P_A)->gps_received_us;
   uint64_t deadline=gnss_time_decode_latest(F9P_A)->support_expires_us;
@@ -116,12 +117,18 @@ int main(void)
   assert(gnss_time_decode_support(F9P_A,deadline-1,&proof));
   assert(!gnss_time_decode_support(F9P_A,deadline,&proof));
   clock_now=7030000;gps_payload(gps,7000);feed(F9P_A,1,0x20,gps,16);
-  tp_payload(tp,8000,0x12);feed(F9P_A,0x0d,1,tp,16);
-  assert(ref.tai_valid && !ref.qerr_valid && ref.anchor_tai_ns==TAI_BASE+7*NS);
-  assert(!gnss_time_decode_support(F9P_A,clock_now,&proof));
+  tp_payload(tp,8000,0x12);wire_v3_write_u32(tp+8,UINT32_MAX-6U);
+  feed(F9P_A,0x0d,1,tp,16);
+  assert(ref.tai_valid && !ref.qerr_valid && ref.raw_qerr_ps==-7 && ref.anchor_tai_ns==TAI_BASE+7*NS);
+  /* qErrInvalid does not revoke integer support or supply a total bound. */
+  assert(gnss_time_decode_support(F9P_A,clock_now,&proof));
+  pvt_payload(pvt,7);feed(F9P_A,1,7,pvt,92);
+  ls_payload(ls,7000);feed(F9P_A,1,0x26,ls,24);
+  assert(gnss_time_decode_support(F9P_A,clock_now,&proof));
   proof.counter_epoch=1;proof.config_epoch=22;
   mcu_time_ref_support(&ref,clock_now,&proof);
-  assert(!ref.tai_valid && !ref.integer_contract_verified);
+  assert(ref.tai_valid && ref.integer_contract_verified && !ref.qerr_valid);
+  assert(!ref.uncertainty_known && !ref.rate_bound_known);
   int64_t tai;assert(gnss_time_decode_measurement(F9P_A,7000,clock_now,&tai));
   assert(!gnss_time_decode_measurement(F9P_A,6000,clock_now,&tai));
   assert(!gnss_time_decode_measurement(F9P_A,7000,clock_now+2000001,&tai));
@@ -145,6 +152,17 @@ int main(void)
   assert(!gnss_time_decode_support(F9P_A,clock_now,&proof));
   zed_f9p_reset_stream(F9P_A);
   assert(!ref.tai_valid && !gnss_time_decode_latest(F9P_A)->gps_valid);
+  /* Actual deployed TIM-TP flags0x1a: GPS grid, UTC available, RAIM active,
+   * qErrInvalid. Healthy lock + independent seed must still establish TAI. */
+  scenario(&ref,0,0x1a);assert(!ref.tai_valid);
+  scenario(&ref,1,0x1a);
+  assert(ref.tai_valid && ref.utc_valid && !ref.qerr_valid);
+  wire_payload_clock_ref_t output;telemetry_v3_clock_ref(&output,&ref);
+  assert(output.qualification==1 && output.tai_valid && !output.qerr_valid);
+  assert(!output.uncertainty_known && !output.rate_bound_known);
+  assert(!ref.uncertainty_known && !ref.rate_bound_known);
+  tp_payload(tp,7000,0x3a);clock_now=6100000;feed(F9P_A,0x0d,1,tp,16);
+  assert(!ref.tai_valid && !ref.integer_contract_verified);
   puts("GNSS time: real UBX parser, TP/GPS ordering, 9Hz TIMEGPS with stable cohort deadlines, no implicit seed, coarse seed, delayed absolute labels, duplicate/unlocked/leap/calendar and source gates passed");
   return 0;
 }
