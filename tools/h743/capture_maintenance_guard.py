@@ -79,7 +79,8 @@ def descriptor(path):
     return {'path': str(path), 'sha256': sha(data), 'bytes': len(data)}
 
 
-def load_stage(abi_path, trusted_sha, profile_path):
+def load_stage(abi_path, trusted_sha, profile_path, names=(CONTROL, H743)):
+    """Bind only the roles owned by this stage; default retains strict single ABI."""
     raw = regular(abi_path)
     require(re.fullmatch('[0-9a-f]{64}', trusted_sha or '') and sha(raw) == trusted_sha,
             'ABI trusted SHA differs')
@@ -100,7 +101,7 @@ def load_stage(abi_path, trusted_sha, profile_path):
             len(profile_raw) == plan.get('expected_bytes'), 'profile differs from ABI')
     require(stat.S_IMODE(Path(profile_path).stat().st_mode) == 0o600, 'profile must be mode 0600')
     expected = {}
-    for name in (CONTROL, H743):
+    for name in names:
         path = root / 'install' / name
         require(path.resolve() == path and path.is_file(), 'native path is not canonical')
         row = inventory[name]
@@ -109,6 +110,96 @@ def load_stage(abi_path, trusted_sha, profile_path):
                 'native differs from trusted ABI inventory')
         expected[name] = {'exe': str(path), 'sha256': sha(data)}
     return read_json(profile_raw), expected
+
+
+def split_compatibility(abi_path, trusted_sha):
+    """Bound host wire decoder and ROS layouts, not a fusion/firmware acceptance."""
+    raw = regular(abi_path)
+    require(sha(raw) == trusted_sha, 'ABI changed during role binding')
+    abi = read_json(raw)
+    root = Path(abi_path).parent
+    inventory_path = root / 'install-manifest.json'
+    require(Path(abi['install_manifest']['path']) == inventory_path, 'inventory escaped stage')
+    inventory_raw = regular(inventory_path)
+    require(sha(inventory_raw) == abi['install_manifest']['sha256'], 'inventory changed during role binding')
+    inventory = read_json(inventory_raw)
+    source_path = root / 'source-manifest.json'
+    source_raw = regular(source_path)
+    source = read_json(source_raw)
+    if 'source_manifest' in abi:
+        require(Path(abi['source_manifest']['path']) == source_path and
+                sha(source_raw) == abi['source_manifest']['sha256'], 'source descriptor differs')
+    source_inputs = {key: source.get(field) for key, field in (
+        ('files', 'files'), ('ntrip_public', 'ntrip_public_configuration'),
+        ('runtime_public', 'runtime_public_configuration'),
+        ('private_configuration', 'private_configuration_evidence'),
+        ('external_python_sources', 'external_python_sources'),
+        ('external_native_artifacts', 'external_native_artifacts'),
+        ('direct_gnss_enabled', 'retired_usb_gnss_enabled'))}
+    source_digest = sha(json.dumps(source_inputs, sort_keys=True, separators=(',', ':')).encode())
+    require(source.get('schema') == 1 and source_digest == source.get('source_sha256') ==
+            abi['source_sha256'], 'source freeze differs from ABI')
+    proto_path = root / 'source/protocol/h743/v3/h743.proto'
+    proto_sha = sha(regular(proto_path))
+    require(proto_sha == source['files']['protocol/h743/v3/h743.proto'],
+            'public proto differs from source freeze')
+    if 'public_protocol' in abi:
+        require(Path(abi['public_protocol']['path']) == proto_path and
+                abi['public_protocol']['sha256'] == proto_sha, 'public proto descriptor differs')
+    protocol = abi['imports']['h743_localization_node.protocol']
+    protocol_path = root / 'install/lib/python3.10/site-packages/h743_localization_node/protocol.py'
+    require(Path(protocol['path']) == protocol_path, 'host protocol escaped stage')
+    require(sha(regular(protocol_path)) == protocol['sha256'] ==
+            inventory[str(protocol_path.relative_to(root / 'install'))]['sha256'],
+            'host protocol differs from ABI/inventory')
+    required_types = ('h743_localization_msgs__Localization', 'h743_localization_msgs__VehicleSpeed',
+                      'h743_localization_msgs__WheelSpeed', 'vehicle_time_msgs__ClockMap',
+                      'vehicle_time_msgs__MeasurementTime')
+    types = abi['types']
+    require(all(name in types for name in required_types), 'required ROS layout absent')
+    layouts = {}
+    for name, row in types.items():
+        require(isinstance(row['fields'], dict) and row['fields'] and
+                isinstance(row['constants'], dict), 'invalid ROS layout')
+        generated = row['generated']
+        # The original full-stage gate stores path + sibling sha256; nested
+        # component gates store a descriptor. Both remain inventory-bound.
+        if isinstance(generated, str):
+            generated = {'path': generated, 'sha256': row['sha256']}
+        path = Path(generated['path'])
+        require(path.is_relative_to(root / 'install'), 'generated type escaped stage')
+        actual = sha(regular(path))
+        require(actual == generated['sha256'] ==
+                inventory[str(path.relative_to(root / 'install'))]['sha256'],
+                'generated type differs from ABI/inventory')
+        layouts[name] = {'fields': row['fields'], 'constants': row['constants']}
+    return {'host_protocol_sha256': protocol['sha256'], 'public_proto_sha256': proto_sha,
+            'source_manifest': descriptor(source_path), 'ros_layouts': layouts}
+
+
+def load_roles(abi_path, trusted_sha, profile_path, ins_abi=None, ins_sha=None):
+    require((ins_abi is None) == (ins_sha is None), 'INS ABI path and SHA must be paired')
+    profile, expected = load_stage(abi_path, trusted_sha, profile_path,
+                                   (CONTROL,) if ins_abi is not None else (CONTROL, H743))
+    bindings = {'mode': 'single_abi', 'control_abi': descriptor(abi_path),
+                'ins_abi': descriptor(abi_path), 'profile': descriptor(profile_path),
+                'native_artifacts': expected.copy()}
+    if ins_abi is not None:
+        ins_profile, ins_expected = load_stage(ins_abi, ins_sha, profile_path, (H743,))
+        require(ins_profile == profile, 'INS/current profile differs')
+        base_compat = split_compatibility(abi_path, trusted_sha)
+        ins_compat = split_compatibility(ins_abi, ins_sha)
+        require(ins_compat['ros_layouts'] == base_compat['ros_layouts'],
+                'INS ROS field layout differs')
+        expected.update(ins_expected)
+        bindings.update(mode='split_abi', ins_abi=descriptor(ins_abi),
+                        native_artifacts=expected.copy(),
+                        compatibility={'control_source': {k: v for k, v in base_compat.items() if k != 'ros_layouts'},
+                                       'ins_source': {k: v for k, v in ins_compat.items() if k != 'ros_layouts'},
+                                       'ros_layout_sha256': sha(json.dumps(base_compat['ros_layouts'],
+                                                                          sort_keys=True).encode()),
+                                       'scope': 'maintenance health only; no fusion or firmware acceptance'})
+    return profile, expected, bindings
 
 
 def decode(can_id, payload):
@@ -380,6 +471,8 @@ def main(argv=None):
     parser.add_argument('--profile', type=Path, required=True)
     parser.add_argument('--abi', type=Path, required=True)
     parser.add_argument('--abi-sha256', required=True)
+    parser.add_argument('--ins-abi', type=Path)
+    parser.add_argument('--ins-abi-sha256')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--paused-pid', type=int)
     parser.add_argument('--collection-url', default='http://127.0.0.1:4911/api/state')
@@ -388,7 +481,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     require(args.execute_observe and args.operator_maintains_parking and os.geteuid() == 0,
             'explicit root observation and operator-maintained parking required')
-    profile, expected = load_stage(args.abi, args.abi_sha256, args.profile)
+    profile, expected, bindings = load_roles(args.abi, args.abi_sha256, args.profile,
+                                             args.ins_abi, args.ins_abi_sha256)
     require(args.output.is_absolute() and args.output.resolve() == args.output,
             'canonical output directory required')
     args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -407,15 +501,17 @@ def main(argv=None):
     validate_clock(first, last)
     validate_process_pair(process_before, process_after)
     # Detect changed trust inputs during the observation without printing them.
-    _, expected_after = load_stage(args.abi, args.abi_sha256, args.profile)
-    require(expected_after == expected, 'trusted native artifacts changed')
+    _, expected_after, bindings_after = load_roles(args.abi, args.abi_sha256, args.profile,
+                                                    args.ins_abi, args.ins_abi_sha256)
+    require(expected_after == expected and bindings_after == bindings, 'trusted native artifacts changed')
     observed = last[0]
     evidence = {'schema': 'h743-normal-stationary-passive-safety-v1', 'observed_at_unix': observed,
                 **can_observation, 'invalid_frames_or_checksums': 0,
                 'status_before': status_before, 'status_after': status_after,
                 'collection_before': idle_before, 'collection_after': idle_after,
                 'process_before': process_before, 'process_after': process_after,
-                'abi': descriptor(args.abi), 'profile': descriptor(args.profile),
+                'abi': bindings['control_abi'], 'profile': bindings['profile'],
+                'abi_bindings': bindings,
                 'traction_disabled_observed': True, 'steering_disabled_or_zero_hold': True,
                 'maximum_abs_feedback_rpm': 0, 'drive_enabled': False,
                 'angle_observation_tolerance_raw_lsb': 2, 'angle_lsb_degrees': .1,
@@ -428,6 +524,7 @@ def main(argv=None):
              'parked': True, 'drive_disabled': True, 'localization_interruption_authorized': True,
              'single_can_sender_verified': True, 'h743_serial_reader_stopped': True,
              'root_reviewed': True, 'control_healthy': True,
+             'abi_bindings': bindings,
              'passive_safety_evidence': descriptor(evidence_path),
              'control_health_evidence': descriptor(evidence_path)}
     guard_path = args.output / 'fresh-flash-guard.json'

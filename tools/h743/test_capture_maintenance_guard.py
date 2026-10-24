@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
@@ -269,6 +270,143 @@ class FilesAndProcessTest(unittest.TestCase):
         with patch.object(guard, 'process_snapshot') as observe:
             with self.assertRaises(guard.Reject): guard.main(args[:-2])
             observe.assert_not_called()
+
+    def make_split(self):
+        abi, _, profile = self.make_stage()
+        root = abi.parent
+        manifest = root / 'install-manifest.json'
+        inventory = json.loads(manifest.read_bytes())
+        protocol = root / 'install/lib/python3.10/site-packages/h743_localization_node/protocol.py'
+        protocol.parent.mkdir(parents=True); protocol.write_bytes(b'host decoder')
+        generated = root / 'install/types.py'; generated.write_bytes(b'generated ROS types')
+        for path in (protocol, generated):
+            inventory[str(path.relative_to(root / 'install'))] = guard.descriptor(path)
+        manifest.write_text(json.dumps(inventory))
+        proto = root / 'source/protocol/h743/v3/h743.proto'
+        proto.parent.mkdir(parents=True); proto.write_bytes(b'public proto')
+        inputs = dict(files={'protocol/h743/v3/h743.proto': guard.sha(proto.read_bytes())},
+                      ntrip_public=None, runtime_public=None, private_configuration=None,
+                      external_python_sources=None, external_native_artifacts=None, direct_gnss_enabled=None)
+        source_sha = guard.sha(json.dumps(inputs, sort_keys=True, separators=(',', ':')).encode())
+        source = dict(schema=1, source_sha256=source_sha, files=inputs['files'])
+        (root / 'source-manifest.json').write_text(json.dumps(source))
+        value = json.loads(abi.read_bytes())
+        value.update(install_manifest=guard.descriptor(manifest), source_sha256=source_sha,
+                     imports={'h743_localization_node.protocol': guard.descriptor(protocol)},
+                     types={name: {'fields': {'value': 'uint64'}, 'constants': {},
+                                   'generated': guard.descriptor(generated)} for name in (
+                         'h743_localization_msgs__Localization', 'h743_localization_msgs__VehicleSpeed',
+                         'h743_localization_msgs__WheelSpeed', 'vehicle_time_msgs__ClockMap',
+                         'vehicle_time_msgs__MeasurementTime')})
+        abi.write_text(json.dumps(value))
+        ins = root / 'component'
+        ins.mkdir()
+        for name in ('install', 'source'):
+            shutil.copytree(root / name, ins / name)
+        for name in ('ABI-PASS.json', 'install-manifest.json', 'private-profile-plan.json', 'source-manifest.json'):
+            (ins / name).write_text((root / name).read_text().replace(str(root), str(ins)))
+        child = ins / 'ABI-PASS.json'
+        value = json.loads(child.read_bytes())
+        value['install_manifest'] = guard.descriptor(ins / 'install-manifest.json')
+        child.write_text(json.dumps(value))
+        return abi, child, profile
+
+    def split(self, abi, ins, profile):
+        return guard.load_roles(abi, guard.sha(abi.read_bytes()), profile,
+                                ins, guard.sha(ins.read_bytes()))
+
+    def test_split_binds_independent_exact_native_paths_and_sources(self):
+        abi, ins, profile = self.make_split()
+        _, expected, bindings = self.split(abi, ins, profile)
+        self.assertEqual(expected[guard.CONTROL]['exe'], str(abi.parent / 'install' / guard.CONTROL))
+        self.assertEqual(expected[guard.H743]['exe'], str(ins.parent / 'install' / guard.H743))
+        self.assertEqual(bindings['mode'], 'split_abi')
+        self.assertEqual(bindings['ins_abi'], guard.descriptor(ins))
+        # Same bytes at the base path cannot identify the split owner.
+        p = self.make_process(20, guard.H743, reader=True)
+        with self.assertRaises(guard.Reject):
+            guard.process_snapshot(expected, '/dev/null', 'vehicle-bringup.service', 20, self.proc)
+        (p / 'exe').unlink(); (p / 'exe').symlink_to(expected[guard.H743]['exe'])
+        guard.process_snapshot(expected, '/dev/null', 'vehicle-bringup.service', 20, self.proc)
+
+    def test_split_cli_records_both_abis_and_rechecks_before_evidence(self):
+        abi, ins, profile = self.make_split()
+        args = ['--profile', str(profile), '--abi', str(abi), '--abi-sha256', guard.sha(abi.read_bytes()),
+                '--ins-abi', str(ins), '--ins-abi-sha256', guard.sha(ins.read_bytes()),
+                '--output', str(self.root / 'split-output'), '--execute-observe', '--operator-maintains-parking']
+        with patch.object(guard.os, 'geteuid', return_value=0), \
+             patch.object(guard, 'process_snapshot', return_value=self.snapshot()), \
+             patch.object(guard, 'tcp_status', return_value={'healthy': True}), \
+             patch.object(guard, 'idle_http', return_value={'recording_state': 'completed'}), \
+             patch.object(guard, 'observe_can', return_value={'frames': {}, 'sample_seconds': 3.}), \
+             patch('builtins.print'):
+            guard.main(args)
+            output = self.root / 'split-output'
+            evidence = json.loads((output / 'fresh-passive-safety.json').read_bytes())
+            result = json.loads((output / 'fresh-flash-guard.json').read_bytes())
+            self.assertEqual(result['schema'], 'h743-flash-maintenance-guard-v2')
+            self.assertEqual(evidence['abi_bindings'], result['abi_bindings'])
+            self.assertEqual(evidence['abi_bindings']['control_abi'], guard.descriptor(abi))
+            self.assertEqual(evidence['abi_bindings']['ins_abi'], guard.descriptor(ins))
+            args[args.index('--output') + 1] = str(self.root / 'changed-output')
+            def change_during_observation(_):
+                ins.write_bytes(ins.read_bytes() + b' ')
+                return {'frames': {}, 'sample_seconds': 3.}
+            with patch.object(guard, 'observe_can', side_effect=change_during_observation):
+                with self.assertRaises(guard.Reject): guard.main(args)
+            self.assertFalse((self.root / 'changed-output' / 'fresh-flash-guard.json').exists())
+
+    def test_split_rechecks_actual_protocol_generated_and_native_bytes(self):
+        abi, ins, profile = self.make_split()
+        for relative in ('source/protocol/h743/v3/h743.proto',
+                         'install/lib/python3.10/site-packages/h743_localization_node/protocol.py',
+                         'install/types.py', 'install/' + guard.H743):
+            with self.subTest(relative=relative):
+                path = ins.parent / relative; original = path.read_bytes()
+                path.write_bytes(original + b'changed')
+                with self.assertRaises(guard.Reject): self.split(abi, ins, profile)
+                path.write_bytes(original)
+        # Historical base ABI uses a path string with a sibling hash.
+        value = json.loads(abi.read_bytes())
+        for row in value['types'].values():
+            row['sha256'] = row['generated']['sha256']; row['generated'] = row['generated']['path']
+        abi.write_text(json.dumps(value))
+        self.split(abi, ins, profile)
+
+    def test_split_rejects_partial_flags_before_observation(self):
+        abi, trusted, profile = self.make_stage()
+        args = ['--profile', str(profile), '--abi', str(abi), '--abi-sha256', trusted,
+                '--output', str(self.root / 'unused'), '--execute-observe', '--operator-maintains-parking']
+        for flag, value in (('--ins-abi', str(abi)), ('--ins-abi-sha256', trusted)):
+            with patch.object(guard.os, 'geteuid', return_value=0), \
+                 patch.object(guard, 'process_snapshot') as observe:
+                with self.assertRaises(guard.Reject): guard.main(args + [flag, value])
+                observe.assert_not_called()
+
+    def test_split_rejects_unfinalized_missing_layout_and_hash_mismatch(self):
+        abi, ins, profile = self.make_split()
+        original = ins.read_bytes()
+        for cause in ('finalized', 'missing_fields', 'different_fields', 'profile', 'native_hash', 'source'):
+            with self.subTest(cause=cause):
+                value = json.loads(original)
+                if cause == 'finalized': value['finalized'] = False
+                elif cause == 'missing_fields': del value['types']['vehicle_time_msgs__MeasurementTime']['fields']
+                elif cause == 'different_fields': value['types']['vehicle_time_msgs__MeasurementTime']['fields'] = {'other': 'uint8'}
+                elif cause == 'profile': value['private_profile_plan']['sha256'] = '0' * 64
+                elif cause == 'native_hash': value['install_manifest']['sha256'] = '0' * 64
+                else: value['source_sha256'] = '0' * 64
+                ins.write_text(json.dumps(value))
+                with self.assertRaises((guard.Reject, KeyError)): self.split(abi, ins, profile)
+        ins.write_bytes(original)
+        with self.assertRaises(guard.Reject):
+            guard.load_roles(abi, guard.sha(abi.read_bytes()), profile, ins, '0' * 64)
+        # A correctly rebound plan for a different profile still fails current-profile validation.
+        plan = ins.parent / 'private-profile-plan.json'
+        value = json.loads(plan.read_bytes()); value['expected_sha256'] = '0' * 64
+        plan.write_text(json.dumps(value))
+        value = json.loads(original); value['private_profile_plan'] = guard.descriptor(plan)
+        ins.write_text(json.dumps(value))
+        with self.assertRaises(guard.Reject): self.split(abi, ins, profile)
 
     def test_bounded_inputs_and_new_output_only(self):
         fifo = self.root / 'fifo'; os.mkfifo(fifo)

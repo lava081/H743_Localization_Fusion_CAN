@@ -8,6 +8,21 @@ python3 H743_Localization_Fusion_CAN_Final/tools/h743/h743_flash_application.py 
 
 省略 `--execute` 只做离线检查；真实执行应由现场维护协调者在车辆停稳、驱动禁用、唯一串口读取者已停止且配套代码审核通过后添加 `--execute`。`h743_flash_publisher_sector.py` 是固定 SHA 的共享 backend，原文保留以维持已审核依赖；整片入口不会调用其中的扇区擦除或扇区补丁路径。
 
+在正常健康维护中，先由现场唯一协调者确认停稳、驱动禁用，并暂停当前 H743 串口 owner 的全部线程。`capture_maintenance_guard.py` 只观测，不负责暂停进程。若 control 与当前 INS 来自不同安装 stage，显式指定两套已完成且通过的 ABI：
+
+```sh
+python3 H743_Localization_Fusion_CAN_Final/tools/h743/capture_maintenance_guard.py \
+  --profile /absolute/private/current-profile.json \
+  --abi /absolute/current-control-stage/ABI-PASS.json --abi-sha256 <当前control_ABI_SHA256> \
+  --ins-abi /absolute/current-selected-ins-role/ABI-PASS.json --ins-abi-sha256 <当前INS_ABI_SHA256> \
+  --paused-pid <当前串口owner_PID> --output /absolute/new-maintenance-observation \
+  --execute-observe --operator-maintains-parking
+```
+
+`--ins-abi` 与 `--ins-abi-sha256` 必须成对；路径和哈希取自实际已选择且正在运行的 INS role，不能固定使用历史组件目录。两套 ABI 必须绑定同一当前私密 profile；control 和暂停的 INS 分别核对精确安装路径、库存及实际 ELF 哈希，观察前后再次核对。各自的源码、协议文件和 ROS 类型文件独立校验，ROS 字段及常量布局须一致。这只证明本次维护健康条件，不证明新旧 UART 协议相同或融合验收通过。control 与 INS 同 stage 时省略这两个参数，保留原单 ABI 严格模式。
+
+将新生成的 `fresh-flash-guard.json` 描述符绑定到本次合同 `fresh_guard`。维护 guard 中的 INS ABI 指向当前暂停的 owner；合同 `abi_pass`、`stage_source_manifest`、`public_proto` 和 `firmware_bin` 指向本次待部署的目标组合，两个来源可以不同，必须分别按实际哈希绑定。先完成合同离线检查，再由现场协调者执行一次全片擦除、一次指定 BIN 写入及一次完整 2 MiB `BIN + FF` 读回校验；不读取旧 Flash 作备份，不自动重刷、回滚或重复擦写。失败由 root 保留现场并处置。随后恢复所选目标 INS role，并用目标 ABI 与同一合同/发布日志采集新鲜只读收据。
+
 合同和私密运行配置放在统一仓库根目录的 `.runtime/` 下，不纳入版本控制。pyOCD 位于 `.runtime/vendor/pyocd/`，其余工具链按当次合同指定；合同必须绑定实际库文件哈希、所选固件及配套 ROS 安装信息。操作说明同时见 [H743 工程 README](../../README.md)。
 
 以下命令从统一仓库根目录执行。离线回归不会探测 USB 或操作实车设备：
