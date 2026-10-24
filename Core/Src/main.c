@@ -20,6 +20,7 @@
 #include "gnss_correction_relay.h"
 #include "gnss_relay_wire.h"
 #include "gnss_tx_guard.h"
+#include "uart_rx_recovery.h"
 #include "fusion_debug.h"
 #include "chassis_can.h"
 #include "physical_wheel_speed.h"
@@ -52,6 +53,9 @@ static volatile uint32_t rx_turns[3];
 static uint32_t rx_consumed[3], rx_poll_ms[3];
 static uint8_t rx_seen[3];
 static volatile uint8_t uart_recovery_pending;
+static uart_rx_recovery_t sensor_rx_recovery[3];
+enum { RX_ABORT_IDLE, RX_ABORT_DMA_WAIT, RX_ABORT_DMA_DONE, RX_ABORT_UART_WAIT };
+static volatile uint8_t sensor_rx_abort_phase[3];
 volatile uint32_t g_boot_fault_code=0U; volatile uint32_t g_boot_hal_status=0U; volatile uint32_t g_boot_dma_error=0U; FDCAN_HandleTypeDef hfdcan1,hfdcan2; TIM_HandleTypeDef htim3; IWDG_HandleTypeDef hiwdg1;
 static PhysicalWheelSpeed physical_wheels; static WheelSpeedData wheel_speed;
 typedef struct{volatile uint32_t total,last_ms,period_ms,raw_fall,raw_rise,reject_width,reject_debounce,duplicate_irq;uint32_t previous_total;uint8_t stable_high,last_level,high_samples,low_samples;}wheel_counter_t;
@@ -419,7 +423,7 @@ static uint16_t UART_CopyChunk(unsigned index, UART_HandleTypeDef *u, const uint
 static void IMU_Consume(uint32_t now)
 {
   uint32_t began=HAL_GetTick();
-  if (!(uart_recovery_pending & 1U)) {
+  if (!uart_rx_recovery_blocked(&sensor_rx_recovery[0])) {
     uint8_t scratch[128];
     uint16_t count=UART_CopyChunk(0U,&huart6,imu_dma,sizeof(imu_dma),scratch,sizeof(scratch),now);
     uint16_t i=0U;
@@ -449,7 +453,7 @@ static void F9P_Consume(f9p_id_t id, uint32_t now)
   UART_HandleTypeDef *u=id==F9P_A?&huart2:&huart3;
   uint8_t *buffer=id==F9P_A?f9p_a_dma:f9p_b_dma;
   unsigned index=id==F9P_A?1U:2U;
-  if(uart_recovery_pending&(1U<<index))return;
+  if(uart_rx_recovery_blocked(&sensor_rx_recovery[index]))return;
   uint32_t began=HAL_GetTick();
   uint8_t scratch[256];
   uint16_t count=UART_CopyChunk(index,u,buffer,sizeof(f9p_a_dma),scratch,sizeof(scratch),now);
@@ -530,46 +534,107 @@ void HAL_UART_ErrorCallback(UART_HandleTypeDef *u)
   if(mask) {
     uint32_t key=__get_PRIMASK();__disable_irq();
     uart_recovery_pending|=mask;
+    unsigned index=mask==1U?0U:(mask==2U?1U:2U);
+    uart_rx_recovery_request(&sensor_rx_recovery[index],u->ErrorCode);
     if(!key)__enable_irq();
   }
 }
+static UART_HandleTypeDef *Sensor_UART(unsigned index)
+{return index==0U?&huart6:(index==1U?&huart2:&huart3);}
+static void Sensor_Rx_Discontinue(void *context)
+{
+  unsigned index=(unsigned)(uintptr_t)context;
+  if(!index) {usart6_dma_pos=0;yb_mra02_context_init(&imu1_context);}
+  else {
+    f9p_id_t id=index==1U?F9P_A:F9P_B;
+    ((zed_f9p_stats_t *)zed_f9p_stats(id))->uart_error_count++;
+    zed_f9p_reset_stream(id);
+  }
+}
+static void Sensor_Rx_DmaAbortComplete(DMA_HandleTypeDef *dma)
+{
+  UART_HandleTypeDef *u=(UART_HandleTypeDef *)dma->Parent;
+  unsigned index=u==&huart6?0U:(u==&huart2?1U:2U);
+  if((u==&huart6 || u==&huart2 || u==&huart3) && u->hdmarx==dma &&
+      sensor_rx_abort_phase[index]==RX_ABORT_DMA_WAIT)
+    sensor_rx_abort_phase[index]=RX_ABORT_DMA_DONE;
+}
+static int Sensor_Rx_Abort(void *context)
+{
+  unsigned index=(unsigned)(uintptr_t)context;
+  UART_HandleTypeDef *u=Sensor_UART(index);
+  if(sensor_rx_abort_phase[index]!=RX_ABORT_IDLE)return HAL_BUSY;
+  /* Preserve an abort already owned by the HAL error path. Its callback may
+   * still publish the error; replacing it would lose that ownership. */
+  if(u->hdmarx && HAL_DMA_GetState(u->hdmarx)==HAL_DMA_STATE_ABORT)return HAL_BUSY;
+  /* HAL's RX abort skips DMA when DMAR is already clear. Stop that orphan
+   * through its own nonblocking RX DMA API first; never touch TX or HAL locks. */
+  if(!(u->Instance->CR3 & USART_CR3_DMAR) && u->hdmarx &&
+      HAL_DMA_GetState(u->hdmarx)==HAL_DMA_STATE_BUSY) {
+    sensor_rx_abort_phase[index]=RX_ABORT_DMA_WAIT;
+    u->hdmarx->XferAbortCallback=Sensor_Rx_DmaAbortComplete;
+    int status=(int)HAL_DMA_Abort_IT(u->hdmarx);
+    if(status!=HAL_OK && sensor_rx_abort_phase[index]==RX_ABORT_DMA_WAIT)
+      sensor_rx_abort_phase[index]=RX_ABORT_IDLE;
+    return sensor_rx_abort_phase[index]==RX_ABORT_DMA_DONE?HAL_OK:status;
+  }
+  sensor_rx_abort_phase[index]=RX_ABORT_UART_WAIT;
+  int status=(int)HAL_UART_AbortReceive_IT(u);
+  if(status!=HAL_OK && sensor_rx_abort_phase[index]==RX_ABORT_UART_WAIT)
+    sensor_rx_abort_phase[index]=RX_ABORT_IDLE;
+  return status;
+}
+static void Sensor_Rx_AbortPoll(unsigned index)
+{
+  if(sensor_rx_abort_phase[index]!=RX_ABORT_DMA_DONE)return;
+  UART_HandleTypeDef *u=Sensor_UART(index);
+  /* A genuine DMA completion must also prove quiescence before handing the
+   * UART state back to its HAL. ISR callbacks only publish the phase scalar. */
+  if(HAL_DMA_GetState(u->hdmarx)!=HAL_DMA_STATE_READY ||
+      u->hdmarx->Lock!=HAL_UNLOCKED || (((DMA_Stream_TypeDef *)u->hdmarx->Instance)->CR & DMA_SxCR_EN))return;
+  sensor_rx_abort_phase[index]=RX_ABORT_UART_WAIT;
+  /* This repository's HAL always returns HAL_OK and either calls back now or
+   * arranges the RX DMA callback. Keep a pending operation pending. */
+  (void)HAL_UART_AbortReceive_IT(u);
+}
+static int Sensor_Rx_Ready(void *context)
+{
+  UART_HandleTypeDef *u=Sensor_UART((unsigned)(uintptr_t)context);
+  return u->RxState==HAL_UART_STATE_READY && u->hdmarx &&
+    HAL_DMA_GetState(u->hdmarx)==HAL_DMA_STATE_READY && u->hdmarx->Lock==HAL_UNLOCKED &&
+    !(((DMA_Stream_TypeDef *)u->hdmarx->Instance)->CR & DMA_SxCR_EN) &&
+    !(u->Instance->CR3 & USART_CR3_DMAR);
+}
+static int Sensor_Rx_Start(void *context)
+{
+  unsigned index=(unsigned)(uintptr_t)context;UART_HandleTypeDef *u=Sensor_UART(index);
+  uint8_t *buffer=index==0U?imu_dma:(index==1U?f9p_a_dma:f9p_b_dma);
+  uint16_t size=index==0U?sizeof(imu_dma):sizeof(f9p_a_dma);
+  /* Prior DMA is proven quiescent. Reset consumer counters before a new DMA
+   * may produce bytes, without invalidating the source again on every retry. */
+  rx_turns[index]=rx_consumed[index]=0;rx_seen[index]=0;
+  __HAL_UART_CLEAR_FLAG(u,UART_CLEAR_OREF|UART_CLEAR_NEF|UART_CLEAR_PEF|UART_CLEAR_FEF);
+  int status=(int)HAL_UART_Receive_DMA(u,buffer,size);
+  if(status==HAL_OK && index)
+    ((zed_f9p_stats_t *)zed_f9p_stats(index==1U?F9P_A:F9P_B))->dma_restart_count++;
+  return status;
+}
 static void UART_Recover(void)
 {
-  static uint32_t retry_at;
   uint32_t now=HAL_GetTick();
-  if ((int32_t)(now-retry_at)<0) {
-    if (uart_recovery_pending & 1U) yb_mra02_context_init(&imu1_context);
-    if (uart_recovery_pending & 2U) zed_f9p_reset_stream(F9P_A);
-    if (uart_recovery_pending & 4U) zed_f9p_reset_stream(F9P_B);
-    return;
-  }
-  uint32_t key=__get_PRIMASK(); __disable_irq();
-  uint8_t pending=uart_recovery_pending; uart_recovery_pending=0U;
-  if (!key) __enable_irq();
-  for (unsigned i=0U; i<3U; ++i) {
-    uint8_t mask=(uint8_t)(1U<<i);
-    if (!(pending & mask)) continue;
-    UART_HandleTypeDef *u=i==0U?&huart6:(i==1U?&huart2:&huart3);
-    uint8_t *buffer=i==0U?imu_dma:(i==1U?f9p_a_dma:f9p_b_dma);
-    uint16_t size=i==0U?sizeof(imu_dma):sizeof(f9p_a_dma);
-    (void)HAL_UART_DMAStop(u);
-    rx_turns[i]=rx_consumed[i]=0U; rx_seen[i]=0U;
-    if (i==0U) { usart6_dma_pos=0U; yb_mra02_context_init(&imu1_context); }
-    else {
-      f9p_id_t id=i==1U?F9P_A:F9P_B;
-      zed_f9p_stats_t *stats=(zed_f9p_stats_t *)zed_f9p_stats(id);
-      stats->uart_error_count++;
-      zed_f9p_reset_stream(id);
-    }
-    __HAL_UART_CLEAR_FLAG(u,UART_CLEAR_OREF|UART_CLEAR_NEF|UART_CLEAR_PEF|UART_CLEAR_FEF);
-    if (HAL_UART_Receive_DMA(u,buffer,size)==HAL_OK) {
-      if (i) ((zed_f9p_stats_t *)zed_f9p_stats(i==1U?F9P_A:F9P_B))->dma_restart_count++;
-    } else {
-      /* Retry once per 100 ms, sensor remains invalid. */
-      retry_at=now+100U;
-      key=__get_PRIMASK(); __disable_irq(); uart_recovery_pending|=mask;
-      if (!key) __enable_irq();
-    }
+  for(unsigned index=0;index<3;index++) {
+    Sensor_Rx_AbortPoll(index);
+    uart_rx_recovery_t *r=&sensor_rx_recovery[index];
+    uint32_t key=__get_PRIMASK();__disable_irq();
+    uint8_t requested=r->requested,completed=r->completed;r->requested=r->completed=0;
+    if(!key)__enable_irq();
+    const uart_rx_recovery_ops_t ops={Sensor_Rx_Discontinue,Sensor_Rx_Abort,
+      Sensor_Rx_Ready,Sensor_Rx_Start,(void *)(uintptr_t)index};
+    uart_rx_recovery_service(r,now,requested,completed,&ops);
+    key=__get_PRIMASK();__disable_irq();
+    if(uart_rx_recovery_blocked(r))uart_recovery_pending|=(uint8_t)(1U<<index);
+    else uart_recovery_pending&=(uint8_t)~(1U<<index);
+    if(!key)__enable_irq();
   }
 }
 void Error_Handler(void){__disable_irq();for(;;){}}
@@ -703,6 +768,12 @@ void HAL_UART_AbortReceiveCpltCallback(UART_HandleTypeDef *u)
 {
   if(u==&huart1) {
     uart1_rx_ready=0;uart1_rx_error=0;uart1_rx_aborting=0;
+  } else if(u==&huart6 || u==&huart2 || u==&huart3) {
+    unsigned index=u==&huart6?0U:(u==&huart2?1U:2U);
+    if(sensor_rx_abort_phase[index]==RX_ABORT_UART_WAIT) {
+      sensor_rx_abort_phase[index]=RX_ABORT_IDLE;
+      uart_rx_recovery_complete(&sensor_rx_recovery[index]);
+    } else sensor_rx_recovery[index].unexpected_callbacks++;
   }
 }
 

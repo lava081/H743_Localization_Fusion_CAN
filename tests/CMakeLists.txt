@@ -100,3 +100,21 @@ host_test(test_host_relay_wire test_host_relay_wire.c ${APP}/runtime/gnss_relay_
 host_test(test_boot_nonce test_boot_nonce.c ../Core/Src/boot_nonce.c)
 target_compile_definitions(test_boot_nonce PRIVATE BOOT_NONCE_HOST_TEST)
 target_include_directories(test_boot_nonce BEFORE PRIVATE boot_nonce_stubs)
+
+# Exercise repository HAL functions verbatim with a mocked DMA/MMIO boundary.
+set(RX_GENERATED ${CMAKE_CURRENT_BINARY_DIR}/uart_rx_generated)
+add_custom_command(OUTPUT ${RX_GENERATED}/production_uart_rx.inc ${RX_GENERATED}/production_rx_adapter.inc
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/extract_uart_rx_hal.py
+    --uart ${CMAKE_CURRENT_SOURCE_DIR}/../Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_uart.c
+    --main ${CMAKE_CURRENT_SOURCE_DIR}/../Core/Src/main.c --output ${RX_GENERATED}
+  DEPENDS extract_uart_rx_hal.py ../Core/Src/main.c ../Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_uart.c)
+host_test(test_uart_rx_recovery test_uart_rx_recovery.c ${APP}/runtime/uart_rx_recovery.c
+  ${RX_GENERATED}/production_uart_rx.inc ${RX_GENERATED}/production_rx_adapter.inc)
+target_include_directories(test_uart_rx_recovery PRIVATE uart_rx_stubs ${RX_GENERATED})
+# HAL MMIO addresses are 32 bits on target; host DMA mock never dereferences them.
+target_compile_options(test_uart_rx_recovery PRIVATE -Wno-pointer-to-int-cast)
+
+host_test(test_gnss_epoch_confirmation test_gnss_epoch_confirmation.c
+  ${APP}/fusion/fusion_pipeline.c ${APP}/fusion/fusion_timing.c ${APP}/fusion/fusion_gyro_calibration.c
+  ${APP}/fusion/fusion_aiding.c ${APP}/fusion/fusion_dr.c ${APP}/fusion/fusion_output.c
+  ${APP}/runtime/fusion_debug.c)

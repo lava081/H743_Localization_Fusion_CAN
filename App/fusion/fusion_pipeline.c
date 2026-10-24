@@ -22,11 +22,13 @@ static double timing_motion_east,timing_motion_north,timing_gyro_deg;
 static uint64_t pose_sequence;
 static uint32_t origin_epoch;
 static fusion_input_time_t last_gnss_input;
+static void invalidate_gnss_observations(void);
 void fusion_pipeline_set_time_interfaces(fusion_evaluation_clock_fn_t eval,fusion_gnss_measurement_fn_t gnss)
 {evaluation_clock=eval;gnss_measurement_clock=gnss;}
 void fusion_pipeline_invalidate_timing(void)
 {
   fusion_history_init(&timing_history);
+  invalidate_gnss_observations();
   memset(&last_gnss_input,0,sizeof(last_gnss_input));
   memset(&pose.timing,0,sizeof(pose.timing));
 }
@@ -76,6 +78,30 @@ typedef struct {
   float east, north;
 } reference_upgrade_t;
 static reference_upgrade_t upgrades[2];
+/* Receiver health is distinct from whether an already inspected epoch can
+ * still be transported through the bounded motion history at this instant. */
+typedef struct {
+  uint32_t source_epoch,timestamp_ms,itow_ms;
+  uint64_t sequence,order_sequence;
+  uint32_t order_timestamp_ms,order_itow_ms;
+  uint8_t seen,healthy;
+} gnss_observation_t;
+static gnss_observation_t observations[2];
+static uint32_t timing_counter_epoch;
+static uint8_t timing_domain_seen;
+static void invalidate_gnss_source(unsigned i)
+{
+  upgrades[i].count=0U;aid_pending[i]=preserved_reject[i]=0U;
+  if(recovering && recovery_source==i)nav.recovery_count=0U;
+}
+static void invalidate_gnss_observations(void)
+{
+  nav.recovery_count=0U;
+  memset(upgrades,0,sizeof(upgrades));
+  memset(aid_pending,0,sizeof(aid_pending));
+  for(unsigned i=0;i<2;i++)observations[i].healthy=0U;
+}
+
 static uint32_t static_candidate_ms, moving_candidate_ms, drift_last_ms;
 static uint8_t static_candidate, moving_candidate, stationary, static_hold, static_degraded;
 static uint8_t drift_reject_count, integrity_reference_valid;
@@ -545,27 +571,64 @@ static uint8_t update_gnss(uint32_t now, uint8_t raw_a_ok, uint8_t raw_b_ok, uin
 {
   gnss_sample_t transported[2]={out.gnss_a,out.gnss_b};
   uint64_t measurement_ticks[2]={0,0};uint8_t measurement_valid[2]={0,0};
-  uint8_t raw_ok[2]={raw_a_ok,raw_b_ok};
-  /* A missing history interval stays missing during initialization/recovery.
-   * Do not fall back to arrival-time coordinates when a known device epoch
-   * is too old or crosses an unobserved-motion gap. Fresh bounded history can
-   * resume independently of the navigation-continuity recovery latch. */
-  {
-    for(unsigned i=0;i<2;++i)if(raw_ok[i]) {
-      double de=0,dn=0,dg=0;
-      int timed=delayed_delta(i,transported[i].itow_ms,&measurement_ticks[i],&de,&dn,&dg);
-      if(timed>0 && transported[i].receive_time_valid &&
-          measurement_ticks[i]>transported[i].receive_tick_us)timed=-1;
-      if(timed<0) {raw_ok[i]=0;nav.rejected_gnss++;continue;}
-      if(timed>0) {
-        double latitude=nav.origin_valid?nav.origin_latitude_deg:transported[i].latitude_deg;
-        double longitude=nav.origin_valid?nav.origin_longitude_deg:transported[i].longitude_deg;
-        double e,n;Fusion_Dr_Wgs84ToEnu(latitude,longitude,
-          transported[i].latitude_deg,transported[i].longitude_deg,&e,&n);
-        Fusion_Dr_EnuToWgs84(latitude,longitude,e+de,n+dn,
-          &transported[i].latitude_deg,&transported[i].longitude_deg);
-        measurement_valid[i]=1;
+  uint8_t raw_ok[2]={raw_a_ok,raw_b_ok},inspect[2]={0,0};
+  for(unsigned i=0;i<2;i++) {
+    const gnss_sample_t *g=&transported[i];gnss_observation_t *o=&observations[i];
+    uint8_t cached=(uint8_t)(o->seen && o->source_epoch==g->source_epoch &&
+        o->sequence==g->source_sequence && o->timestamp_ms==g->timestamp_ms && o->itow_ms==g->itow_ms);
+    uint8_t examined=(uint8_t)(cached && have_examined[i] && examined_ms[i]==g->timestamp_ms);
+    if(!cached) {
+      uint8_t changed=(uint8_t)(o->seen && o->source_epoch!=g->source_epoch);
+      uint8_t ordered=(uint8_t)(!g->source_sequence || g->itow_ms<604800000U);
+      if(o->seen && !changed) {
+        if(o->order_sequence) {
+          uint32_t delta=(g->itow_ms+604800000U-o->order_itow_ms)%604800000U;
+          ordered=(uint8_t)(g->itow_ms<604800000U &&
+              g->source_sequence>o->order_sequence && delta && delta<302400000U);
+        } else ordered=(uint8_t)(ordered && (int32_t)(g->timestamp_ms-o->order_timestamp_ms)>0);
       }
+      if(changed)have_examined[i]=0U;
+      if(changed || !ordered) {
+        invalidate_gnss_source(i);
+        if(have_anchor && accepted_id==i)start_recovery();
+      }
+      o->source_epoch=g->source_epoch;o->timestamp_ms=g->timestamp_ms;
+      o->itow_ms=g->itow_ms;o->sequence=g->source_sequence;o->seen=1U;o->healthy=0U;
+      if(ordered) {
+        o->order_sequence=g->source_sequence;o->order_timestamp_ms=g->timestamp_ms;
+        o->order_itow_ms=g->itow_ms;
+      }
+      if(!ordered) {nav.rejected_gnss++;raw_ok[i]=0U;continue;}
+    }
+    if(!raw_ok[i]) {o->healthy=0U;invalidate_gnss_source(i);continue;}
+    if(cached && !o->healthy) {raw_ok[i]=0U;continue;}
+    /* No correction or confirmation is derived twice from an inspected
+     * independent observation. Its source remains fresh by the original
+     * receiver health rule, even after its interpolation window expires. */
+    if(examined && !aid_pending[i])continue;
+    double de=0,dn=0,dg=0;
+    int timed=delayed_delta(i,g->itow_ms,&measurement_ticks[i],&de,&dn,&dg);
+    if(timed>0 && g->receive_time_valid && measurement_ticks[i]>g->receive_tick_us)timed=-1;
+    if(pose.timing.evaluation_time_valid && g->receive_time_valid &&
+        g->receive_tick_us>pose.timing.evaluation_tick_us)timed=-1;
+    if(timed<0) {
+      aid_pending[i]=0U;
+      if(!examined) {
+        /* A genuinely new/uninspected unusable epoch invalidates this
+         * receiver's confirmation. A cached pending epoch merely expires;
+         * it cannot be reused as a correction or manufacture another fix. */
+        o->healthy=0U;raw_ok[i]=0U;invalidate_gnss_source(i);nav.rejected_gnss++;
+      }
+      continue;
+    }
+    o->healthy=1U;inspect[i]=1U;
+    if(timed>0) {
+      double latitude=nav.origin_valid?nav.origin_latitude_deg:g->latitude_deg;
+      double longitude=nav.origin_valid?nav.origin_longitude_deg:g->longitude_deg;
+      double e,n;Fusion_Dr_Wgs84ToEnu(latitude,longitude,g->latitude_deg,g->longitude_deg,&e,&n);
+      Fusion_Dr_EnuToWgs84(latitude,longitude,e+de,n+dn,
+        &transported[i].latitude_deg,&transported[i].longitude_deg);
+      measurement_valid[i]=1;
     }
   }
   raw_a_ok=raw_ok[0];raw_b_ok=raw_ok[1];
@@ -595,8 +658,8 @@ static uint8_t update_gnss(uint32_t now, uint8_t raw_a_ok, uint8_t raw_b_ok, uin
     if (have_anchor) start_recovery();
     return 0U;
   }
-  if (have_anchor && !raw_ok[accepted_id]) start_recovery();
-  uint8_t current_ok=(uint8_t)(have_anchor && raw_ok[accepted_id] && !recovering &&
+  if (have_anchor && (!raw_ok[accepted_id] || (pose.timing.evaluation_time_valid && !nav.continuous))) start_recovery();
+  uint8_t current_ok=(uint8_t)(have_anchor && (!pose.timing.evaluation_time_valid || nav.continuous) && raw_ok[accepted_id] && !recovering &&
       (uint32_t)(now-last_aiding_ms)<=FUSION_GNSS_MAX_AGE_MS);
   /* A deliberate weak-aid interval is not an outage. Recovery confirmation is
    * required after invalid input/integrity loss, not between scheduled aids. */
@@ -615,6 +678,7 @@ static uint8_t update_gnss(uint32_t now, uint8_t raw_a_ok, uint8_t raw_b_ok, uin
         continue;
       }
     }
+    if(!inspect[selected])continue;
     aid_pending[selected]=preserved_reject[selected]=0U;
     examined_ms[selected]=g->timestamp_ms;have_examined[selected]=1U;
     double e=0.0,n=0.0;
@@ -730,6 +794,7 @@ static uint8_t update_gnss(uint32_t now, uint8_t raw_a_ok, uint8_t raw_b_ok, uin
 void fusion_pipeline_init(void)
 {
   fusion_history_init(&timing_history);evaluation_clock=0;gnss_measurement_clock=0;
+  memset(observations,0,sizeof(observations));timing_domain_seen=0;timing_counter_epoch=0;
   timing_motion_east=timing_motion_north=timing_gyro_deg=0;pose_sequence=0;origin_epoch++;
   memset(&last_gnss_input,0,sizeof(last_gnss_input));
   memset(&out, 0, sizeof(out));
@@ -773,6 +838,14 @@ void fusion_pipeline_step_100hz(uint32_t now)
 {
   pose.timing=(fusion_timing_snapshot_t){0};
   if(evaluation_clock)evaluation_clock(&pose.timing);
+  if(pose.timing.evaluation_time_valid) {
+    if(timing_domain_seen && timing_counter_epoch!=pose.timing.counter_epoch) {
+      fusion_history_init(&timing_history);invalidate_gnss_observations();
+      memset(&last_gnss_input,0,sizeof(last_gnss_input));
+      if(have_anchor)start_recovery();
+    }
+    timing_counter_epoch=pose.timing.counter_epoch;timing_domain_seen=1U;
+  }
   pose.timing.pose_sequence=++pose_sequence;
   uint32_t elapsed_ms = now - last_step_ms;
   uint32_t debug_mask;
@@ -866,7 +939,10 @@ void fusion_pipeline_step_100hz(uint32_t now)
         Fusion_Dr_Integrate(&integrity_east,&integrity_north,
             0.5F*(previous_east_speed+ve),0.5F*(previous_north_speed+vn),dt);
     } else {
-      /* Never resume after unobserved motion using the old anchor. */
+      /* Never resume after unobserved motion using the old anchor or carry
+       * recovery/quality confirmation across this actual motion gap. This
+       * is distinct from merely aging an inspected GNSS interpolation. */
+      if(pose.timing.evaluation_time_valid)invalidate_gnss_observations();
       nav.continuous = 0U;
     }
   }
