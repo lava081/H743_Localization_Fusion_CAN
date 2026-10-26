@@ -30,7 +30,7 @@ enum { GNSS_AUDIT_UNKNOWN=0, GNSS_AUDIT_WAITING=1, GNSS_AUDIT_READBACK=2,
 #define GNSS_RELAY_CONTROL_TX_US UINT64_C(30000)
 #define GNSS_RELAY_SOURCE_QUIET_US UINT64_C(2000000)
 enum { GNSS_RELAY_TX_NONE=0, GNSS_RELAY_TX_CONFIG=1,
-  GNSS_RELAY_TX_DISCOVERY=2, GNSS_RELAY_TX_RTCM=3 };
+  GNSS_RELAY_TX_DISCOVERY=2, GNSS_RELAY_TX_RTCM=3, GNSS_RELAY_TX_OBSERVE=4 };
 enum { GNSS_RELAY_IDLE=0, GNSS_RELAY_ASSEMBLING=1,
   GNSS_RELAY_QUEUED=2, GNSS_RELAY_SENDING=3, GNSS_RELAY_COMPLETE=4 };
 enum { GNSS_RELAY_OK=0, GNSS_RELAY_NOT_READY=1, GNSS_RELAY_BUSY=2,
@@ -71,6 +71,34 @@ typedef struct {
   uint32_t session_rejected,epoch_rejected,discovery_queries,discovery_rejected;
   uint32_t session_expired;
 } gnss_relay_status_t;
+/* Fixed, root-approved temporary B-only RXM-RTCM RAM observation. Not wire
+ * telemetry, not navigation/time evidence. Statistics survive window close. */
+#define GNSS_RTCM_OBSERVE_DELAY_US UINT64_C(180000000)
+#define GNSS_RTCM_OBSERVE_WINDOW_US UINT64_C(120000000)
+enum { GNSS_RTCM_OBS_DISABLED=0,GNSS_RTCM_OBS_ARMED=1,
+  GNSS_RTCM_OBS_BASELINE=2,GNSS_RTCM_OBS_ENABLE=3,GNSS_RTCM_OBS_VERIFY_ON=4,GNSS_RTCM_OBS_ACTIVE=5,
+  GNSS_RTCM_OBS_DISABLE=6,GNSS_RTCM_OBS_VERIFY_OFF=7,
+  GNSS_RTCM_OBS_DONE=8,GNSS_RTCM_OBS_FAILED=9 };
+enum { GNSS_RTCM_OBS_REASON_NONE=0,GNSS_RTCM_OBS_REASON_TIMEOUT=1,
+  GNSS_RTCM_OBS_REASON_NAK=2,GNSS_RTCM_OBS_REASON_READBACK=3,
+  GNSS_RTCM_OBS_REASON_TX=4,GNSS_RTCM_OBS_REASON_IDENTITY=5,
+  GNSS_RTCM_OBS_REASON_CLOCK=6,GNSS_RTCM_OBS_REASON_PROOF=7 };
+typedef struct {
+  uint64_t first_received_us,last_received_us;
+  uint32_t seen,used,not_used,unknown,station_changes;
+  uint16_t msg_type,sub_type,ref_station,first_ref_station;
+} gnss_rtcm_observe_slot_t;
+typedef struct {
+  gnss_rtcm_observe_slot_t slots[9];
+  uint64_t ready_since_us,started_us,deadline_us,sent_us,finished_us,restore_until_us,
+    first_received_us,last_received_us,other_first_received_us,other_last_received_us;
+  uint32_t source_epoch,failures,restore_failures,crc_failed,malformed,
+    counter_overflows,other_count,other_used,other_not_used,other_unknown,total_received;
+  uint16_t other_msg_type,other_sub_type,other_ref_station;
+  uint8_t uid[5],state,reason,awaiting,may_be_enabled,restore_attempted,baseline_verified,startup_recovered,startup_nonzero_seen,initial_value;
+  uint8_t tx[17];
+} gnss_rtcm_observation_t;
+_Static_assert(sizeof(gnss_rtcm_observation_t)<=640U,"bounded RTCM observation RAM");
 typedef struct {
   gnss_relay_receiver_t receiver[2]; gnss_relay_status_t status;
   gnss_relay_send_fn send; void *user;
@@ -83,7 +111,10 @@ typedef struct {
   uint64_t deadline_us,last_service_us,tx_started_us,session_progress_us;
   volatile uint8_t tx_owner,tx_source,tx_result;
   uint8_t stalled,discovery_source,epoch_exhausted,tx_audit,audit_source;
+  gnss_rtcm_observation_t rtcm_observation;
 } gnss_correction_relay_t;
+/* One-shot arm only; no immediate I/O and cannot rearm a completed window. */
+void gnss_relay_rtcm_observation_arm(gnss_correction_relay_t *);
 void gnss_relay_init(gnss_correction_relay_t *,gnss_relay_send_fn,void *,
   const uint8_t moving_uid[5],const uint8_t rover_uid[5],uint64_t now_us);
 /* Only call gnss_time_config_service when this is true. It may wait behind an

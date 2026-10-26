@@ -291,6 +291,8 @@ int main(void)
   static const uint8_t moving_uid[5]={0x5d,0x4c,0xf2,0x49,0x58};
   static const uint8_t rover_uid[5]={0x59,0x4c,0x2a,0xcf,0x1c};
   gnss_relay_init(&gnss_correction_relay,Gnss_Relay_Send,0,moving_uid,rover_uid,pps_pa15_clock_us());
+  /* Fixed temporary B-only observation: 180s ready delay, 120s RAM window. */
+  gnss_relay_rtcm_observation_arm(&gnss_correction_relay);
   gnss_time_config_init(&gnss_time_configuration,Gnss_Config_Send,0,pps_pa15_clock_us());
   gnss_tx_guard_init(&gnss_tx_guard,&gnss_correction_relay,&gnss_time_configuration,Gnss_Tx_Abort,0);
   zed_f9p_set_observer(Gnss_Time_Observer);

@@ -583,8 +583,140 @@ static void test_sequenced_host_liveness(void)
   assert(gnss_relay_keepalive(&f.relay,nonce,moving,epoch,1,renewed+200)==GNSS_RELAY_ORDER);
   assert(f.relay.last_heartbeat_id==UINT32_MAX && f.relay.session_progress_us==renewed+100);
 }
+static void obs_idle(fixture_t *f)
+{
+  /* Test fixture supplies fresh existing production identity/config proof;
+   * no discovery response is forged as observation evidence. */
+  f->relay.receiver[0].verified_us=f->now;f->relay.receiver[1].verified_us=f->now;
+  f->relay.receiver[0].next_query_us=f->now+1000000000;
+  f->relay.receiver[1].next_query_us=f->now+1000000000;
+  f->relay.receiver[0].audit_next_us=f->now+1000000000;
+  f->relay.receiver[1].audit_next_us=f->now+1000000000;
+}
+static void obs_service(fixture_t *f)
+{obs_idle(f);gnss_relay_service(&f->relay,f->now,0);}
+static void obs_setup(fixture_t *f)
+{
+  prove(f,0,1);
+  /* Existing prove fixture's B receiver UART2 must fail this exact UART1
+   * key allowlist; use a separately verified UART1 configuration here. */
+  f->relay.receiver[1].receiver_uart=1;f->relay.receiver[1].ubx_input=1;
+  f->relay.receiver[1].ubx_output=1;
+  gnss_relay_rtcm_observation_arm(&f->relay);obs_service(f);
+  assert(f->relay.rtcm_observation.state==GNSS_RTCM_OBS_BASELINE);
+  assert(f->source==1 && f->length==16 && f->last[3]==0x8b);
+}
+static void obs_finish_tx(fixture_t *f)
+{
+  assert(f->relay.tx_owner==GNSS_RELAY_TX_OBSERVE);
+  assert(gnss_relay_tx_complete(&f->relay,1,1)==GNSS_RELAY_TX_OBSERVE);
+  obs_service(f);
+}
+static void obs_value(fixture_t *f,uint8_t value)
+{
+  uint8_t p[9]={1,0,0,0,0x69,2,0x91,0x20,0};p[8]=value;
+  gnss_relay_observe(&f->relay,1,6,0x8b,p,9,f->now,1,1);
+}
+static void obs_ack(fixture_t *f,uint8_t ack)
+{uint8_t p[2]={6,0x8a};gnss_relay_observe(&f->relay,1,5,ack,p,2,f->now,1,1);}
+static void obs_start(fixture_t *f)
+{
+  obs_setup(f);obs_finish_tx(f);obs_value(f,0);obs_service(f);
+  assert(f->relay.rtcm_observation.baseline_verified);
+  f->now+=GNSS_RTCM_OBSERVE_DELAY_US-1;obs_service(f);
+  assert(f->relay.rtcm_observation.state==GNSS_RTCM_OBS_ARMED);
+  f->now++;obs_service(f);
+  assert(f->source==1 && f->length==17 && f->last[3]==0x8a);
+  assert(f->last[6]==0 && f->last[7]==1 && !f->last[8] && !f->last[9]);
+  assert(f->last[10]==0x69 && f->last[11]==2 && f->last[12]==0x91 && f->last[13]==0x20 && f->last[14]==1);
+  assert(!gnss_relay_config_can_service(&f->relay));
+  obs_finish_tx(f);obs_ack(f,1);obs_service(f);
+  assert(f->length==16 && f->last[3]==0x8b);obs_finish_tx(f);obs_value(f,1);obs_service(f);
+  assert(f->relay.rtcm_observation.state==GNSS_RTCM_OBS_ACTIVE);
+}
+static void obs_end(fixture_t *f)
+{
+  assert(f->relay.rtcm_observation.state==GNSS_RTCM_OBS_DISABLE);
+  assert(f->source==1 && f->length==17 && f->last[14]==0);
+  obs_finish_tx(f);obs_ack(f,1);obs_service(f);obs_finish_tx(f);obs_value(f,0);obs_service(f);
+  assert(!f->relay.rtcm_observation.may_be_enabled);
+}
+static void obs_rx(fixture_t *f,uint8_t flags,uint16_t type,uint16_t station,uint16_t sub)
+{
+  uint8_t p[8]={2,flags,(uint8_t)sub,(uint8_t)(sub>>8),(uint8_t)station,(uint8_t)(station>>8),(uint8_t)type,(uint8_t)(type>>8)};
+  gnss_relay_observe(&f->relay,1,2,0x32,p,8,f->now,1,1);
+}
+static void test_rtcm_observation(void)
+{
+  fixture_t f;unsigned before;obs_start(&f);gnss_rtcm_observation_t *o=&f.relay.rtcm_observation;
+  assert(sizeof(*o)<=640 && sizeof(o->slots)/sizeof(o->slots[0])==9);
+  obs_rx(&f,4,1074,0,0);obs_rx(&f,2,1074,0,0);obs_rx(&f,0,1074,0,0);
+  assert(o->slots[2].seen==3 && o->slots[2].used==1 && o->slots[2].not_used==1 && o->slots[2].unknown==1);
+  assert(o->slots[2].first_received_us==f.now && o->slots[2].last_received_us==f.now);
+  obs_rx(&f,1,65535,65535,65535);assert(o->crc_failed==1 && !o->other_count);
+  obs_rx(&f,6,1074,0,0);obs_rx(&f,0xf8,1074,0,0);assert(o->malformed==2);
+  obs_rx(&f,4,4072,0,0);assert(o->slots[8].used==1);
+  obs_rx(&f,4,4072,0,1);assert(o->other_count==1 && o->other_sub_type==1 && o->other_used==1 && o->other_first_received_us==f.now);
+  obs_rx(&f,4,1074,42,0);assert(o->slots[2].station_changes==1 && o->slots[2].seen==4 && o->slots[2].used==2 && o->slots[2].unknown==1 && o->slots[2].first_ref_station==0 && o->slots[2].ref_station==42);
+  o->slots[2].seen=UINT32_MAX;obs_rx(&f,4,1074,42,0);assert(o->slots[2].seen==UINT32_MAX && o->counter_overflows==1);
+  uint32_t evidence=f.relay.receiver[1].proof_sequence;
+  assert(evidence && f.relay.receiver[1].verified_us<=f.now);
+  f.now=o->deadline_us-1;obs_service(&f);assert(o->state==GNSS_RTCM_OBS_ACTIVE);
+  f.now++;obs_service(&f);uint32_t received=o->total_received;obs_rx(&f,4,1074,42,0);assert(o->total_received==received);obs_end(&f);
+  assert(o->state==GNSS_RTCM_OBS_DONE && o->finished_us==f.now && o->slots[8].used==1);
+  unsigned calls=f.calls;gnss_relay_rtcm_observation_arm(&f.relay);obs_service(&f);assert(f.calls==calls);
+  /* A-source frames, invalid timestamps, malformed payloads cannot contribute. */
+  obs_start(&f);o=&f.relay.rtcm_observation;uint8_t p[8]={2,4,0,0,0,0,0x32,4};
+  gnss_relay_observe(&f.relay,0,2,0x32,p,8,f.now,1,1);
+  gnss_relay_observe(&f.relay,1,2,0x32,p,8,f.now,0,1);
+  gnss_relay_observe(&f.relay,1,2,0x32,p,7,f.now,1,1);assert(!o->slots[2].seen && o->malformed==1);
+  /* Enable timeout performs one restore; a restore NAK stays unresolved. */
+  obs_setup(&f);obs_finish_tx(&f);obs_value(&f,0);f.now+=GNSS_RTCM_OBSERVE_DELAY_US;obs_service(&f);
+  obs_finish_tx(&f);f.now+=GNSS_RELAY_RESPONSE_US+1;obs_service(&f);
+  assert(f.relay.rtcm_observation.reason==GNSS_RTCM_OBS_REASON_TIMEOUT);
+  obs_end(&f);assert(f.relay.rtcm_observation.state==GNSS_RTCM_OBS_FAILED && !f.relay.rtcm_observation.restore_failures);
+  obs_start(&f);o=&f.relay.rtcm_observation;f.now=o->deadline_us;obs_service(&f);obs_finish_tx(&f);obs_ack(&f,0);obs_service(&f);
+  assert(o->state==GNSS_RTCM_OBS_FAILED && o->may_be_enabled && o->restore_failures==1);
+  /* MCU reset may leave receiver RAM enabled: verify, restore first, then delay. */
+  obs_setup(&f);obs_finish_tx(&f);obs_value(&f,1);obs_service(&f);obs_end(&f);
+  assert(f.relay.rtcm_observation.state==GNSS_RTCM_OBS_ARMED && f.relay.rtcm_observation.startup_recovered && f.relay.rtcm_observation.baseline_verified);
+  /* Losing A ready proof aborts the observation but cannot block B restore. */
+  obs_start(&f);o=&f.relay.rtcm_observation;
+  f.relay.receiver[0].proof_valid=0;obs_service(&f);
+  assert(o->state==GNSS_RTCM_OBS_DISABLE && o->reason==GNSS_RTCM_OBS_REASON_PROOF);
+  obs_end(&f);assert(o->state==GNSS_RTCM_OBS_FAILED && !o->may_be_enabled);
+  /* Unexpected pre-existing output rate is evidence, not owned config: no write. */
+  obs_setup(&f);obs_finish_tx(&f);before=f.calls;obs_value(&f,2);obs_service(&f);
+  assert(f.relay.rtcm_observation.state==GNSS_RTCM_OBS_FAILED && f.relay.rtcm_observation.initial_value==2 && f.calls==before);
+  /* Source reset cannot send cleanup to a new generation/device. */
+  obs_start(&f);o=&f.relay.rtcm_observation;before=f.calls;
+  gnss_relay_observe(&f.relay,1,0xff,0xff,0,0,f.now,1,2);obs_service(&f);
+  assert(o->state==GNSS_RTCM_OBS_FAILED && o->may_be_enabled && o->restore_failures==1 && f.calls==before);
+  /* Only the exact B ACK can advance, and readback must prove requested value. */
+  obs_setup(&f);obs_finish_tx(&f);obs_value(&f,0);f.now+=GNSS_RTCM_OBSERVE_DELAY_US;obs_service(&f);obs_finish_tx(&f);
+  {uint8_t ack[2]={6,0x8a};gnss_relay_observe(&f.relay,0,5,1,ack,2,f.now,1,1);}
+  assert(f.relay.rtcm_observation.state==GNSS_RTCM_OBS_ENABLE && f.relay.rtcm_observation.awaiting);
+  obs_ack(&f,1);obs_service(&f);obs_finish_tx(&f);obs_value(&f,0);obs_service(&f);
+  assert(f.relay.rtcm_observation.reason==GNSS_RTCM_OBS_REASON_READBACK);obs_end(&f);
+  assert(f.relay.rtcm_observation.state==GNSS_RTCM_OBS_FAILED);
+  /* A restore readback of 1 is not success, with no repeated write loop. */
+  obs_start(&f);o=&f.relay.rtcm_observation;f.now=o->deadline_us;obs_service(&f);obs_finish_tx(&f);obs_ack(&f,1);obs_service(&f);obs_finish_tx(&f);obs_value(&f,1);obs_service(&f);
+  assert(o->state==GNSS_RTCM_OBS_FAILED && o->may_be_enabled && o->restore_failures==1);
+  before=f.calls;obs_service(&f);assert(f.calls==before);
+  /* A late one-key readback cannot revoke an unrelated current proof. */
+  f.relay.receiver[1].awaiting=1;f.relay.receiver[1].stage=2;f.relay.receiver[1].query_us=f.now;
+  uint32_t proofs=f.relay.receiver[1].proof_sequence;obs_value(&f,0);
+  assert(f.relay.receiver[1].proof_valid && f.relay.receiver[1].awaiting && f.relay.receiver[1].proof_sequence==proofs);
+  /* Wrong B port or role/UID never launches even a baseline read. */
+  prove(&f,0,1);gnss_relay_rtcm_observation_arm(&f.relay);before=f.calls;obs_service(&f);
+  assert(f.calls==before && f.relay.rtcm_observation.state==GNSS_RTCM_OBS_ARMED);
+  f.relay.receiver[1].receiver_uart=1;memcpy(f.relay.receiver[1].uid,moving,5);obs_service(&f);assert(f.calls==before);
+  puts("B-only RTCM observation lifecycle, restoration and bounded parser passed");
+}
+
 int main(void)
 {
+  test_rtcm_observation();
   test_identity();test_discovery_validation();test_complete_and_crc();test_fragment_faults();
   test_session_epoch();test_shared_config();test_tx_failure_and_retention();test_gga();
   test_open_replay_and_immutable_tc();

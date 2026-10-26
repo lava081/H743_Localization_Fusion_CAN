@@ -24,6 +24,175 @@ static void count(uint32_t *value)
 { if(*value<UINT32_MAX)(*value)++; }
 static uint64_t after(uint64_t now,uint64_t duration)
 { return now>UINT64_MAX-duration?UINT64_MAX:now+duration; }
+/* Exact allowlist: B/source1, known rover UID, receiver UART1, one RAM key.
+ * No public arbitrary sender. Reply waits never own the physical TX buffer. */
+#define RTCM_OBSERVE_KEY UINT32_C(0x20910269)
+static int observation_identity(const gnss_correction_relay_t *r)
+{
+  const gnss_rtcm_observation_t *o=&r->rtcm_observation;
+  const gnss_relay_receiver_t *s=&r->receiver[1];
+  return s->seen && s->source_epoch==o->source_epoch && same(s->uid,o->uid,5) &&
+    same(s->uid,r->expected_rover_uid,5) && !same(s->uid,r->expected_moving_uid,5);
+}
+static int observation_rover_ready(const gnss_correction_relay_t *r,uint64_t now)
+{
+  const gnss_relay_receiver_t *s=&r->receiver[1];
+  return s->seen && s->proof_valid && fresh(now,s->verified_us,GNSS_RELAY_PROOF_TTL_US) &&
+    same(s->uid,r->expected_rover_uid,5) && !same(s->uid,r->expected_moving_uid,5) &&
+    s->receiver_uart==1 && s->baud==115200 && s->moving_rate==0 &&
+    s->ubx_input && s->ubx_output;
+}
+static int observation_ready(const gnss_correction_relay_t *r,uint64_t now)
+{ return observation_rover_ready(r,now) && r->status.target_ready && r->status.target_source==0; }
+static void observation_fail(gnss_correction_relay_t *r,uint64_t now,uint8_t reason)
+{
+  gnss_rtcm_observation_t *o=&r->rtcm_observation;
+  count(&o->failures);o->reason=reason;o->awaiting=0;
+  if(o->may_be_enabled && !o->restore_attempted && observation_identity(r)) {
+    o->state=GNSS_RTCM_OBS_DISABLE;o->restore_until_us=after(now,UINT64_C(6000000));
+  } else {
+    if(o->may_be_enabled)count(&o->restore_failures);
+    o->state=GNSS_RTCM_OBS_FAILED;o->finished_us=now;
+  }
+}
+void gnss_relay_rtcm_observation_arm(gnss_correction_relay_t *r)
+{
+  if(!r || r->rtcm_observation.state!=GNSS_RTCM_OBS_DISABLED)return;
+  gnss_rtcm_observation_t *o=&r->rtcm_observation;
+  static const uint16_t types[9]={1005,1033,1074,1084,1094,1114,1124,1230,4072};
+  for(unsigned i=0;i<9;i++)o->slots[i].msg_type=types[i];
+  o->state=GNSS_RTCM_OBS_ARMED;
+}
+static void observation_count(gnss_rtcm_observation_t *o,uint32_t *v)
+{
+  if(*v==UINT32_MAX)count(&o->counter_overflows);else (*v)++;
+}
+static void observation_rxm(gnss_correction_relay_t *r,const uint8_t *p,uint16_t n,uint64_t now)
+{
+  gnss_rtcm_observation_t *o=&r->rtcm_observation;
+  if(!o->may_be_enabled || o->state>=GNSS_RTCM_OBS_DONE || !observation_identity(r))return;
+  if(!o->started_us || now<o->started_us || now>=o->deadline_us)return; /* fixed receive window, no cleanup tail */
+  if(n!=8 || p[0]!=2 || (p[1]&0xf8U)) {count(&o->malformed);return;}
+  if(!o->total_received)o->first_received_us=now;
+  o->last_received_us=now;observation_count(o,&o->total_received);
+  if(p[1]&1U) {count(&o->crc_failed);return;} /* corrupt type/station not trusted */
+  unsigned used=(p[1]>>1)&3U;
+  if(used==3) {count(&o->malformed);return;}
+  uint16_t sub=(uint16_t)((uint16_t)p[2]|(uint16_t)p[3]<<8);
+  uint16_t station=(uint16_t)((uint16_t)p[4]|(uint16_t)p[5]<<8);
+  uint16_t type=(uint16_t)((uint16_t)p[6]|(uint16_t)p[7]<<8);
+  unsigned slot=0;for(;slot<9;slot++)if(o->slots[slot].msg_type==type && !sub)break;
+  if(slot==9) {
+    if(!o->other_count)o->other_first_received_us=now;
+    o->other_last_received_us=now;observation_count(o,&o->other_count);
+    observation_count(o,used==2?&o->other_used:used==1?&o->other_not_used:&o->other_unknown);
+    o->other_msg_type=type;o->other_sub_type=sub;
+    o->other_ref_station=station;return;
+  }
+  gnss_rtcm_observe_slot_t *v=&o->slots[slot];
+  if(v->seen && v->ref_station!=station)observation_count(o,&v->station_changes);
+  if(!v->seen) {v->first_received_us=now;v->first_ref_station=station;}
+  v->ref_station=station;v->last_received_us=now;observation_count(o,&v->seen);
+  observation_count(o,used==2?&v->used:used==1?&v->not_used:&v->unknown);
+}
+/* Called before ordinary discovery/audit association. Only our exact one-key
+ * reply is consumed; unrelated frames continue to their existing owners. */
+static int observation_reply(gnss_correction_relay_t *r,uint8_t cls,uint8_t id,
+  const uint8_t *p,uint16_t n,uint64_t now)
+{
+  gnss_rtcm_observation_t *o=&r->rtcm_observation;
+  if(!o->awaiting || !observation_identity(r))return 0;
+  int setting=o->state==GNSS_RTCM_OBS_ENABLE || o->state==GNSS_RTCM_OBS_DISABLE;
+  if(setting && cls==5 && (id==0 || id==1) && n==2 && p[0]==6 && p[1]==0x8a) {
+    if(!fresh(now,o->sent_us,GNSS_RELAY_RESPONSE_US))return 1;
+    o->awaiting=0;
+    if(!id)observation_fail(r,now,GNSS_RTCM_OBS_REASON_NAK);
+    else o->state=o->state==GNSS_RTCM_OBS_ENABLE?GNSS_RTCM_OBS_VERIFY_ON:GNSS_RTCM_OBS_VERIFY_OFF;
+    return 1;
+  }
+  if(!setting && cls==6 && id==0x8b && n==9 && p[0]==1 && !p[1] && !p[2] && !p[3] && u32(p+4)==RTCM_OBSERVE_KEY) {
+    if(!fresh(now,o->sent_us,GNSS_RELAY_RESPONSE_US))return 1;
+    o->awaiting=0;
+    if(o->state==GNSS_RTCM_OBS_BASELINE) {
+      o->initial_value=p[8];
+      if(p[8]>1U) {o->startup_nonzero_seen=1;observation_fail(r,now,GNSS_RTCM_OBS_REASON_READBACK);}
+      else if(!p[8]) {o->baseline_verified=1;o->state=GNSS_RTCM_OBS_ARMED;o->ready_since_us=now;}
+      else {o->startup_nonzero_seen=1;o->may_be_enabled=1;o->state=GNSS_RTCM_OBS_DISABLE;
+        o->restore_until_us=after(now,UINT64_C(6000000));}
+    } else if(p[8]!=(o->state==GNSS_RTCM_OBS_VERIFY_ON?1U:0U))observation_fail(r,now,GNSS_RTCM_OBS_REASON_READBACK);
+    else if(o->state==GNSS_RTCM_OBS_VERIFY_ON)o->state=GNSS_RTCM_OBS_ACTIVE;
+    else {
+      o->may_be_enabled=0;
+      if(!o->baseline_verified && !o->reason) {
+        o->startup_recovered=1;o->baseline_verified=1;o->state=GNSS_RTCM_OBS_ARMED;o->ready_since_us=now;o->restore_attempted=0;
+      } else {o->state=o->reason?GNSS_RTCM_OBS_FAILED:GNSS_RTCM_OBS_DONE;o->finished_us=now;}
+    }
+    return 1;
+  }
+  return 0;
+}
+static void observation_progress(gnss_correction_relay_t *r,uint64_t now)
+{
+  gnss_rtcm_observation_t *o=&r->rtcm_observation;
+  if(o->state==GNSS_RTCM_OBS_DISABLED || o->state>=GNSS_RTCM_OBS_DONE)return;
+  if(o->state==GNSS_RTCM_OBS_ARMED) {
+    if(o->baseline_verified && !observation_identity(r)) {o->baseline_verified=0;o->ready_since_us=0;}
+    if(!observation_ready(r,now))o->ready_since_us=0;
+    else if(!o->baseline_verified) {
+      o->source_epoch=r->receiver[1].source_epoch;memcpy(o->uid,r->receiver[1].uid,5);
+      o->state=GNSS_RTCM_OBS_BASELINE;
+    } else if(!o->ready_since_us)o->ready_since_us=now;
+    else if(now>=o->ready_since_us && now-o->ready_since_us>=GNSS_RTCM_OBSERVE_DELAY_US) {
+      o->source_epoch=r->receiver[1].source_epoch;memcpy(o->uid,r->receiver[1].uid,5);
+      o->state=GNSS_RTCM_OBS_ENABLE;
+    }
+    return;
+  }
+  if(!observation_identity(r)) {observation_fail(r,now,GNSS_RTCM_OBS_REASON_IDENTITY);return;}
+  if(o->may_be_enabled && o->started_us && o->state<GNSS_RTCM_OBS_DISABLE && now>=o->deadline_us) {
+    o->state=GNSS_RTCM_OBS_DISABLE;o->awaiting=0;o->restore_until_us=after(now,UINT64_C(6000000));
+  }
+  if(o->awaiting && !fresh(now,o->sent_us,GNSS_RELAY_RESPONSE_US)) {
+    observation_fail(r,now,GNSS_RTCM_OBS_REASON_TIMEOUT);return;
+  }
+  if(o->state>=GNSS_RTCM_OBS_DISABLE && now>=o->restore_until_us) {
+    observation_fail(r,now,GNSS_RTCM_OBS_REASON_TIMEOUT);return;
+  }
+  if(o->may_be_enabled && o->state<GNSS_RTCM_OBS_DISABLE && !observation_ready(r,now))
+    observation_fail(r,now,GNSS_RTCM_OBS_REASON_PROOF);
+}
+/* Low priority: no correction queued and no other UBX response pending. */
+static int observation_send(gnss_correction_relay_t *r,uint64_t now)
+{
+  gnss_rtcm_observation_t *o=&r->rtcm_observation;
+  if(o->state<GNSS_RTCM_OBS_BASELINE || o->state==GNSS_RTCM_OBS_ACTIVE ||
+      o->state>=GNSS_RTCM_OBS_DONE || o->awaiting || !observation_identity(r) ||
+      !(o->state>=GNSS_RTCM_OBS_DISABLE?observation_rover_ready(r,now):observation_ready(r,now)) ||
+      r->status.state==GNSS_RELAY_QUEUED ||
+      r->receiver[0].awaiting || r->receiver[1].awaiting ||
+      r->receiver[0].audit_awaiting || r->receiver[1].audit_awaiting)return 0;
+  uint8_t *p=o->tx;memset(p,0,sizeof(o->tx));
+  int setting=o->state==GNSS_RTCM_OBS_ENABLE || o->state==GNSS_RTCM_OBS_DISABLE;
+  size_t n=setting?17U:16U;p[0]=0xb5;p[1]=0x62;p[2]=6;p[3]=setting?0x8a:0x8b;p[4]=(uint8_t)(n-8U);
+  if(setting) {p[7]=1;put32(p+10,RTCM_OBSERVE_KEY);p[14]=o->state==GNSS_RTCM_OBS_ENABLE?1U:0U;}
+  else put32(p+10,RTCM_OBSERVE_KEY);
+  uint8_t a=0,b=0;for(size_t i=2;i<n-2;i++){a=(uint8_t)(a+p[i]);b=(uint8_t)(b+a);}p[n-2]=a;p[n-1]=b;
+  r->tx_owner=GNSS_RELAY_TX_OBSERVE;r->tx_source=1;r->tx_result=0;r->tx_started_us=now;
+  o->sent_us=now;o->awaiting=1;
+  if(o->state==GNSS_RTCM_OBS_ENABLE) {
+    for(unsigned i=0;i<9;i++) {uint16_t type=o->slots[i].msg_type;memset(&o->slots[i],0,sizeof(o->slots[i]));o->slots[i].msg_type=type;}
+    o->crc_failed=o->malformed=o->counter_overflows=o->other_count=0;
+    o->other_used=o->other_not_used=o->other_unknown=o->total_received=0;
+    o->first_received_us=o->last_received_us=o->other_first_received_us=o->other_last_received_us=0;
+    o->other_msg_type=o->other_sub_type=o->other_ref_station=0;
+    o->may_be_enabled=1;o->started_us=now;o->deadline_us=after(now,GNSS_RTCM_OBSERVE_WINDOW_US);}
+  if(o->state==GNSS_RTCM_OBS_DISABLE)o->restore_attempted=1;
+  if(!r->send || !r->send(1,p,n,r->user)) {
+    r->tx_owner=GNSS_RELAY_TX_NONE;observation_fail(r,now,GNSS_RTCM_OBS_REASON_TX);
+  }
+  return 1;
+}
+
 static void clear_slot(gnss_correction_relay_t *r)
 { r->used=r->total=r->last_offset=r->last_length=0;r->status.state=GNSS_RELAY_IDLE;
   r->status.next_offset=r->status.total_length=0; }
@@ -99,7 +268,7 @@ uint8_t gnss_relay_config_can_service(const gnss_correction_relay_t *r)
 {
   if(!r)return 0;
   if(r->tx_owner!=GNSS_RELAY_TX_NONE && r->tx_owner!=GNSS_RELAY_TX_CONFIG)return 0;
-  return !r->receiver[0].awaiting && !r->receiver[1].awaiting &&
+  return !r->rtcm_observation.awaiting && !r->receiver[0].awaiting && !r->receiver[1].awaiting &&
     !r->receiver[0].audit_awaiting && !r->receiver[1].audit_awaiting;
 }
 int gnss_relay_send_config(gnss_correction_relay_t *r,const uint8_t *p,size_t n)
@@ -244,6 +413,12 @@ void gnss_relay_observe(gnss_correction_relay_t *r,uint8_t source,uint8_t cls,ui
     s->next_query_us=s->quiet_until_us;target_refresh(r,now);
   }
   if(!time_valid || (!p && n))return;
+  if(source==1 && cls==2 && id==0x32){observation_rxm(r,p,n,now);return;}
+  if(source==1 && observation_reply(r,cls,id,p,n,now))return;
+  /* A timed-out exact diagnostic VALGET may arrive during a later ready CFG
+   * query. Never reinterpret it as contradictory identity/proof evidence. */
+  if(source==1 && cls==6 && id==0x8b && n==9 && p[0]==1 &&
+      !p[1] && !p[2] && !p[3] && u32(p+4)==RTCM_OBSERVE_KEY)return;
   if(cls==1 && id==7){pvt(s,p,n,now);return;}
   if(s->audit_awaiting && cls==6 && id==0x8b) {
     if(fresh(now,s->audit_query_us,GNSS_RELAY_RESPONSE_US) &&
@@ -304,6 +479,8 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
 {
   if(!r)return;
   if(now<r->last_service_us) {
+    if(r->rtcm_observation.state>GNSS_RTCM_OBS_ARMED && r->rtcm_observation.state<GNSS_RTCM_OBS_DONE)
+      observation_fail(r,now,GNSS_RTCM_OBS_REASON_CLOCK);
     gnss_relay_close(r);r->status.reason=GNSS_RELAY_CLOCK;
     for(unsigned i=0;i<2;i++)r->receiver[i].proof_valid=0;
     target_refresh(r,now);return;
@@ -328,6 +505,8 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
         if(!r->stalled)count(&r->status.tx_failed);
         gnss_relay_close(r);r->status.reason=GNSS_RELAY_TX_ERROR;clear_slot(r);
       }
+    } else if(owner==GNSS_RELAY_TX_OBSERVE && (result!=1 || r->stalled)) {
+      observation_fail(r,now,GNSS_RTCM_OBS_REASON_TX);
     } else if(owner==GNSS_RELAY_TX_DISCOVERY && (result!=1 || r->stalled)) {
       if(r->tx_audit) {
         gnss_relay_receiver_t *v=&r->receiver[source];
@@ -340,10 +519,12 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
     r->tx_audit=0;r->stalled=0;
   }
   uint64_t tx_limit=r->tx_owner==GNSS_RELAY_TX_RTCM?GNSS_RELAY_TX_US:GNSS_RELAY_CONTROL_TX_US;
-  if((r->tx_owner==GNSS_RELAY_TX_RTCM || r->tx_owner==GNSS_RELAY_TX_DISCOVERY) &&
+  if((r->tx_owner==GNSS_RELAY_TX_RTCM || r->tx_owner==GNSS_RELAY_TX_DISCOVERY || r->tx_owner==GNSS_RELAY_TX_OBSERVE) &&
       !r->stalled && !fresh(now,r->tx_started_us,tx_limit)) {
     r->stalled=1;count(&r->status.tx_failed);
-    if(!r->tx_audit) {
+    if(r->tx_owner==GNSS_RELAY_TX_OBSERVE) {
+      observation_fail(r,now,GNSS_RTCM_OBS_REASON_TX);
+    } else if(!r->tx_audit) {
       gnss_relay_close(r);r->status.reason=GNSS_RELAY_TX_STALLED;
       if(r->tx_owner==GNSS_RELAY_TX_DISCOVERY)r->receiver[r->tx_source].proof_valid=0;
     }
@@ -368,11 +549,12 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
     }
   }
   target_refresh(r,now);expire_slot(r,now);
+  observation_progress(r,now);
   if(config_busy || r->tx_owner!=GNSS_RELAY_TX_NONE || r->stalled)return;
   /* At most one query or one RTCM frame may start per invocation. */
   /* A completed read-only poll may await its RX response while an independent
    * RTCM frame uses TX. Keep one UBX query and one physical TX at a time. */
-  for(unsigned n=0;n<2 && !r->receiver[0].awaiting && !r->receiver[1].awaiting &&
+  for(unsigned n=0;n<2 && !r->rtcm_observation.awaiting && !r->receiver[0].awaiting && !r->receiver[1].awaiting &&
       !r->receiver[0].audit_awaiting && !r->receiver[1].audit_awaiting;n++) {
     unsigned i=(r->discovery_source+n)%2;gnss_relay_receiver_t *s=&r->receiver[i];
     if(!s->seen || now<s->next_query_us)continue;
@@ -385,7 +567,7 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
   }
   /* One bounded optional audit, only when no correction is queued. Awaiting
    * its RX never holds TX, and diagnostic failure never changes proof/lease. */
-  for(unsigned n=0;n<2 && r->status.state!=GNSS_RELAY_QUEUED &&
+  for(unsigned n=0;n<2 && !r->rtcm_observation.awaiting && r->status.state!=GNSS_RELAY_QUEUED &&
       !r->receiver[0].awaiting && !r->receiver[1].awaiting &&
       !r->receiver[0].audit_awaiting && !r->receiver[1].audit_awaiting;n++) {
     unsigned i=(r->audit_source+n)%2;gnss_relay_receiver_t *s=&r->receiver[i];
@@ -413,6 +595,7 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
     }
     r->audit_source=(uint8_t)((i+1U)%2);return;
   }
+  if(observation_send(r,now))return;
   if(r->status.state==GNSS_RELAY_QUEUED && r->status.target_ready && r->open) {
     uint64_t wire_us=((uint64_t)r->total*10000000U+115199U)/115200U;
     /* Software local-age bound includes all on-wire bytes. The final physical
