@@ -111,6 +111,7 @@ static uint8_t can_boot_status;
 static void Probe_Consume(uint32_t now);
 static void Hello_Report(void);
 static void Gnss_Config_Audit_Report(uint32_t);
+static void Heading_Diag_Report(void);
 #define REPORT_WIRE_BOUND(kind) (WIRE_PAYLOAD_##kind##_BYTES+WIRE_V3_HEADER_BYTES+WIRE_V3_CRC_BYTES+8U)
 static int Report_Ready(size_t bytes)
 { return !tx_generation.pending && runtime_tx_report_ready(&tx_queue,bytes,HAL_GetTick()); }
@@ -309,7 +310,7 @@ int main(void)
   uint32_t start = HAL_GetTick();
   uint32_t next_wheel=start+10U, next_fusion=start+10U, next_localization=start+50U;
   uint32_t next_wheel_report=start+15U, next_f9p=start+225U, next_rtk=start+325U;
-  uint32_t next_time=start+725U, next_audit=start+525U;
+  uint32_t next_time=start+725U, next_audit=start+525U, next_heading_diag=start+125U;
   uint32_t next_dual=start+425U, next_runtime=start+625U, next_alive=start+825U, next_nav=start+925U;
   for (;;) {
     uint32_t loop_tick=HAL_GetTick();
@@ -365,6 +366,7 @@ int main(void)
        runtime_due(now,&next,period,&report_skipped)) { call; report_generated=1; } \
 } while(0)
     DUE_REPORT(next_wheel_report,50U,WHEEL,Wheel_Report(now));
+    DUE_REPORT(next_heading_diag,1000U,HEADING_DIAG,Heading_Diag_Report());
     DUE_REPORT(next_f9p,1000U,F9P_DIAG,F9P_Diag_Report(now));
     DUE_REPORT(next_rtk,1000U,RTK_DIAG,RTK_Diag_Report(now));
     DUE_REPORT(next_dual,1000U,DUAL_GNSS,Dual_Gnss_Report(now));
@@ -532,12 +534,12 @@ static void Dual_Gnss_Report(uint32_t now)
       ((b->raw_relpos_count && (uint32_t)(now-b->raw_relpos_received_ms)>ZED_F9P_DATA_MAX_AGE_MS)?ZED_RELPOS_REJECT_STALE:0U)};
   WIRE_REPORT(DUAL_GNSS,dual_gnss,v);
 }
-/* One group each second, rotating A/B over all six read-only groups.
+/* One group each second, rotating A/B over all eight read-only groups.
  * Unknown/failed reads never claim values as valid configuration evidence. */
 static void Gnss_Config_Audit_Report(uint32_t now)
 {
   static uint8_t cursor;
-  unsigned source=cursor%2U,group=cursor/2U;cursor=(uint8_t)((cursor+1U)%12U);
+  unsigned source=cursor%2U,group=cursor/2U;cursor=(uint8_t)((cursor+1U)%(2U*GNSS_AUDIT_GROUPS));
   const gnss_relay_receiver_t *r=&gnss_correction_relay.receiver[source];
   uint64_t tick=pps_pa15_clock_us(),received=r->audit_received_us[group];
   uint8_t valid=(r->audit_valid&(1U<<group))!=0;
@@ -549,6 +551,15 @@ static void Gnss_Config_Audit_Report(uint32_t now)
     .value2=r->audit_values[group][2],.value3=r->audit_values[group][3],
     .value4=r->audit_values[group][4],.value5=r->audit_values[group][5]};
   (void)now;WIRE_REPORT(GNSS_CONFIG_AUDIT,gnss_config_audit,v);
+}
+static void Heading_Diag_Report(void)
+{
+  fusion_heading_observation_t snapshot;fusion_heading_observation(&snapshot);
+  wire_v3_header_t h=wire_session_header(&wire_session,WIRE_KIND_HEADING_DIAG,pps_pa15_clock_us());
+  wire_payload_heading_diag_t v;telemetry_v3_heading_diag(&v,&snapshot,h.clock_us,mcu_reference.counter_epoch);
+  uint8_t bytes[WIRE_PAYLOAD_HEADING_DIAG_BYTES];
+  size_t n=wire_schema_encode_heading_diag(bytes,sizeof(bytes),&v);
+  Wire_Send(WIRE_KIND_HEADING_DIAG,bytes,n,h,0);
 }
 static void RTK_Diag_Report(uint32_t now)
 {

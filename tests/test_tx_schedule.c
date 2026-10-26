@@ -33,7 +33,7 @@ static void run(unsigned pause,unsigned phase){
  runtime_tx_init(&q,0);memset(&g,0,sizeof(g));memset(completed,0,sizeof(completed));done_us=0;max_probe_start_us=max_pair_tc_us=total_wire_bytes=0;
  /* Actual production phases; schema worst-case frame bytes (new DUAL includes
   * raw diagnostics). 14Hz ACK is the measured live relay load rounded upward. */
- report_t d[]={{4,137,15,50,0,0},{7,125,225,1000,0,0},{8,84,325,1000,0,0},
+ report_t d[]={{4,137,15,50,0,0},{15,220,125,1000,0,0},{7,125,225,1000,0,0},{8,84,325,1000,0,0},
   {9,180,425,1000,0,0},{14,114,525,1000,0,0},{6,213,625,1000,0,0},
   {10,137,725,1000,0,0},{5,280,925,1000,0,0},{1,141,825,1000,0,0}};
  report_t status={247,99,250,500,0,0},gga={246,226,750,1000,0,0};

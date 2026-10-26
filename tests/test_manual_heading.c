@@ -163,8 +163,37 @@ static void test_single_receiver_course_cannot_replace_initial_mount_offset(void
   assert(error(heading(),0)<.001F && fusion_navigation_diag()->heading_alignment_source==4);
   assert(!fusion_navigation_diag()->heading_reference_valid);
 }
+static void test_fast_source_rebuild_preserves_manual_seed_once(void)
+{
+  reset();imu.source_epoch=1;step(40,5);
+  float held=heading();assert(error(held,40)<.001F);
+  imu.source_epoch=2;step(40,5);
+  assert(error(heading(),held)<.001F && pose().heading_valid);
+  assert(fusion_navigation_diag()->heading_alignment_source==3U);
+  assert(!fusion_navigation_diag()->heading_reference_valid);
+  for(unsigned k=0;k<1000U;++k) {
+    if(k%100U==0U) {
+      gnss[0].state=SENSOR_ONLINE;gnss[0].timestamp_ms=tick;
+      gnss[0].latitude_deg=31;gnss[0].longitude_deg=121;
+      gnss[0].horizontal_accuracy_m=.1F;gnss[0].rtk_status=3;
+      gnss[0].velocity_vector_valid=1;gnss[0].velocity_accuracy_mps=.1F;
+      gnss[0].velocity_east_mps=5;gnss[0].velocity_north_mps=0;
+    }
+    step(40,5);
+  }
+  assert(error(heading(),held)<.001F); /* neither double seed nor course replacement */
+  for(unsigned k=0;k<2400U;++k) {
+    if(k%100U==0U)dual(70,2);
+    float previous=heading();step(40,5);
+    assert(error(heading(),previous)<=5.001F);
+    if(k<400U)assert(error(heading(),held)<.001F); /* same distinct epochs/dwell after rebuild */
+  }
+  assert(error(heading(),70)<.1F && fusion_navigation_diag()->heading_reference_valid);
+}
+
 int main(void)
 {
+  test_fast_source_rebuild_preserves_manual_seed_once();
   test_saved_history_initial_reference();
   test_manual_seed_and_reference_reset();
   test_small_dual_requires_independent_confirmation();

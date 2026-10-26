@@ -297,7 +297,7 @@ ISR抢占，fusion_us_max只覆盖融合调用，当前无每种formatter的独�
 CLOSE对最近退休nonce幂等，ACK保留原session targetepoch；重试不再次推进epoch，也不影响新nonce。host遇SESSION拒绝直接等新epoch，不向已退休会话再CLOSE。heartbeat正常1Hz最多59B请求+60B ACK=119B/s；沿既有普通事务队列与固定重试，不新增queue/buffer或阻塞。
 
 
-只读配置审计 kind14（GNSS_CONFIG_AUDIT，公共源码 `yinxicar-tree-support-main/protocol/h743/v3/h743.proto`）按总1Hz轮转source10/11 × group0..5。各组独立source_epoch、status、age_ms、valid_mask和六个原始u32值；组5第六值为0。状态0 UNKNOWN、1 WAITING、2 READBACK、3 TIMEOUT、4 MALFORMED、5 TX_ERROR；仅READBACK有效位可用，未知age为UINT32_MAX。轮转12s不是接收机超时，host须同时保留readback age和报告到达age。无响应不推断unsupported。
+只读配置审计 kind14（GNSS_CONFIG_AUDIT，公共源码 `yinxicar-tree-support-main/protocol/h743/v3/h743.proto`）按总1Hz轮转source10/11 × group0..7。各组独立source_epoch、status、age_ms、valid_mask和六个原始u32值；组5第六值为0。状态0 UNKNOWN、1 WAITING、2 READBACK、3 TIMEOUT、4 MALFORMED、5 TX_ERROR；仅READBACK有效位可用，未知age为UINT32_MAX。轮转16s不是接收机超时，host须同时保留readback age和报告到达age。无响应不推断unsupported。
 
 查询只用RAM CFG-VALGET，一次一组，共享relay原CONTROL buffer/physical TC所有权；queued RTCM先于optional audit，等待audit RX不占TX。失败不改变ready proof、3s host lease或1s frame TTL。receiver UART2的组0与ready CFG同keyset，复用其原raw_cfg及原verified_us，防止无事务ID的重复VALGET被误当proof续期；其余迟到exact audit keyset也不续期。
 
@@ -334,3 +334,63 @@ CLOCK_REF 与 LOC 在同一物理 TX 槽中包含两个以 0 分隔的标准线�
 20Hz 仍携带未资格 CLOCK_REF；HELLO 与首个前缀 TC 可打开 probe/seed barrier，
 不以 UTC 或位置先有效作为发送参考的前提。counter 重建仍清待发/排队旧代，
 清冻结参考并轮换 boot 身份。离线与实板证据以对应 sync9 发布 HANDOFF 为准。
+
+
+2026-10-26只读审计扩展保留原kind14的12个字段、总1Hz和92B最大帧。
+新增group6值序为RATE-MEAS(ms)、RATE-NAV、RATE-TIMEREF、RTCM-DF003-OUT、
+DF003-IN、DF003-IN-FILTER；对应U2/U2/E1/U2/U2/E1，读回后零扩展至既有u32。
+新增group7值序为NAV-PVT UART1/UART2、NAV-RELPOSNED UART1/UART2、
+RXM-RTCM UART1/UART2的现有输出率（六个U1），不修改任何接收机配置。
+固定VALGET仍最多36B请求，新group6最多46B含UBX头校验的响应；既有单查询、
+500ms响应期限、500ms组间/5s轮间调度和queued RTCM优先规则保持。
+每接收机多两个固定RAM槽；共16个source/group报告槽按16秒轮转，主机最多缓存19秒，
+readback新鲜门仍15秒，延长缓存不恢复过期读回资格。不启用RXM-RTCM输出；
+输出率读回不能证明接收机已使用每条改正消息，也不能证明两机逐历元匹配。
+官方key/类型依据为u-blox F9 HPG1.51接口说明UBXDOC-963802114-13124 R01
+§6.9.11、§6.9.18与§6.9.20；moving-base相同measurement/navigation rate要求见
+ZED-F9P Integration Manual UBX-18010802 R16 §3.1.5.6。
+
+
+## 2026-10-26 固定1Hz航向原始观测
+
+`HEADING_DIAG` kind15为独立1Hz普通诊断，28个required字段，不改变20Hz
+HEADING_FUSION、LOCALIZATION或其它报告周期。固定相位为启动后125ms+1000n；
+原报告225/325/425/525/625/725/825/925ms相位不变，轮速15+50n及LOC50n保持。
+迟到沿runtime_due跳过过期期限，不追赶；仍每main循环最多一条普通诊断，
+仅当原queue/credit/961B业务预留可接纳时生成，无新增线程/队列或DMA容量。
+
+正常header保留boot、每kind报告seq及TIM2报告clock。payload的ts/raw_ts/euler_ts
+独立HAL毫秒，不能与TIM2互代；pose_sequence和counter_epoch绑定真实融合评估，
+imu_source_epoch/raw_sequence/euler_sequence保留原解析器身份。三个age_us仅在
+对应flags下可从本帧header.clock_us精确还原TIM2验证/评估tick，UINT32_MAX未知；
+报告时计数域已变、未来tick或age溢出时清对应时间位，不提升当前输入资格。
+flags位0/1/2/3/4/5/6依次为评估时标有效、raw有效、Euler有效、raw接收时标有效、
+Euler接收时标有效、静止航向保持、observer已校准；高位当前产生为0。
+
+gyro XYZ为未经过静止策略/observer处理的rad/s，roll/pitch为原解码rad；
+raw/applied_yaw_rate为北零顺时针正方向deg/s，turn_step为实际送heading传播的deg，
+静止保持时可为0而rawgyro仍非0。raw/applied_turn两个double累计有效区间的原始/
+observer校正后转角，是静止保持前积分，不跨输入gap、不含GNSS航向纠偏。
+1Hz瞬时快照不等于完整100Hz原始采样；两个累计量可检验窗口实际积分。
+scale/bias/updates/rejected/window_count/stable_intervals及calibrated是该评估末状态，
+用于下一评估；与本评估实际applied rate/step分开。诊断不授予航向/时间/物理精度。
+
+内部固定视图124B，标准Protobuf最大184B，normal header30+CRC4+COBS/delimiter
+后最大220B，1Hz增量最多220B/s；真实小数/中等计数例约172B/frame。1M8N1新帧
+物理占线最多2.20ms，已在途不能被probe抢占。MCU无预告probe预约门，host仅按LOC
+接收age2..12ms选request；125ms正常位于相邻LOC相位中间，但迟到/IRQ可碰撞。
+新帧低于原TIMED516B/5.16ms单帧上界，不增加原全局最大单在途字节界；确实增加
+一次可能阻塞probe的事件。urgent仍排已在途之后，保持业务generation和原20ms
+配对检查。实际HAL/IRQ/调度端到端上界不能由线速或软件模型推定。
+
+主机仅保留一条latest heading_diag快照，且原始COBS经已有h743/time_frame队列
+录制（容量32/500ms/每轮16条预算不增）；每帧保留完整boot/报告seq/tick与原始字节。
+网页仅显示1Hz观测，不以新state_json接收时间给旧诊断续期；raw/Euler有效位表示
+捕获评估时状态，不证明用户查看时100Hz输入仍新鲜。
+
+GNSS观测接纳/position_corrections不等于输出空间估计已收敛。相对已接纳且经连续
+运动传送参考的残差超过既有5m软件创新下限时，position_valid与absolute_position_valid
+撤销，mode/source不标GNSS/FULL；最佳数值、接收机RTK、真实GNSS接纳和continuous
+另行保留。5m不是测量精度或总物理误差界。位置target按100Hz以原strong/normal/weak
+2/.5/.1m/s限速消费，每次最多10ms预算（.02/.005/.001m）、不追赶；原1500ms/
+weak10s租期从真实接纳起，不因积分或缓存续命，断续/源epoch失效撤target。

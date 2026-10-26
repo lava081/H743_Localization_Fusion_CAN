@@ -113,3 +113,30 @@ void telemetry_v3_time(wire_payload_time_diag_t *v,const pps_time_snapshot_t *p)
     .period_reject=s->period_reject,.timer_ready=s->timer_ready,
     .init_count=s->init_count,.pps_irq_delay_us=s->irq_delay_us};
 }
+
+/* Preserve the raw sample even when stationary policy applies zero propagation.
+ * Age validity is separate from retained numeric values and sample freshness. */
+static uint32_t heading_age(uint64_t report,uint64_t event,uint8_t valid)
+{ return valid && report>=event && report-event<UINT32_MAX?(uint32_t)(report-event):UINT32_MAX; }
+void telemetry_v3_heading_diag(wire_payload_heading_diag_t *v,const fusion_heading_observation_t *s,
+  uint64_t report,uint32_t counter_epoch)
+{
+  uint8_t same=s->counter_epoch==counter_epoch;
+  uint32_t evaluation_age=heading_age(report,s->evaluation_tick_us,same && s->evaluation_time_valid);
+  uint32_t raw_age=heading_age(report,s->raw_receive_tick_us,same && s->raw_receive_time_valid);
+  uint32_t euler_age=heading_age(report,s->euler_receive_tick_us,same && s->euler_receive_time_valid);
+  uint16_t flags=(evaluation_age!=UINT32_MAX?1U:0U)|(s->raw_valid?2U:0U)|(s->euler_valid?4U:0U)|
+    (raw_age!=UINT32_MAX?8U:0U)|(euler_age!=UINT32_MAX?16U:0U)|(s->static_yaw_hold?32U:0U)|
+    (s->observer_calibrated?64U:0U);
+  *v=(wire_payload_heading_diag_t){.ts=s->timestamp_ms,.raw_ts=s->raw_timestamp_ms,.euler_ts=s->euler_timestamp_ms,
+    .counter_epoch=s->counter_epoch,.pose_sequence=s->pose_sequence,.evaluation_age_us=evaluation_age,
+    .imu_source_epoch=s->source_epoch,.raw_sequence=s->raw_sequence,.euler_sequence=s->euler_sequence,
+    .raw_receive_age_us=raw_age,.euler_receive_age_us=euler_age,.flags=flags,
+    .gyro_x_rps=s->raw_sequence?s->gyro_rps[0]:NAN,.gyro_y_rps=s->raw_sequence?s->gyro_rps[1]:NAN,
+    .gyro_z_rps=s->raw_sequence?s->gyro_rps[2]:NAN,.roll_rad=s->euler_sequence?s->euler_rad[0]:NAN,
+    .pitch_rad=s->euler_sequence?s->euler_rad[1]:NAN,.raw_yaw_rate_dps=s->raw_compass_rate_dps,
+    .applied_yaw_rate_dps=s->corrected_rate_dps,.turn_step_deg=s->propagation_step_deg,
+    .raw_turn_deg=s->raw_turn_total_deg,.applied_turn_deg=s->corrected_turn_total_deg,
+    .cal_scale=s->observer_scale,.cal_bias_dps=s->observer_bias_dps,.cal_updates=s->observer_updates,
+    .cal_rejected=s->observer_rejected,.cal_window_count=s->observer_count,.cal_stable_intervals=s->observer_stable_intervals};
+}

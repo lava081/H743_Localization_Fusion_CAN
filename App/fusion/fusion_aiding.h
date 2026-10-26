@@ -10,7 +10,8 @@ typedef struct {
 void fusion_aiding_observe(fusion_aiding_t *state, const gnss_sample_t *sample,
                           uint8_t usable, uint8_t initializing);
 uint32_t fusion_aiding_interval(uint8_t level);
-/* Correct a continuous prediction once per admitted observation. */
-void fusion_aiding_correct(uint8_t level, float elapsed_s, float east, float north,
+/* Consume a fresh admitted target in the 100Hz pipeline. At most 10ms of
+ * elapsed budget per call; no backlog, age renewal or observation counting. */
+void fusion_aiding_correct(uint8_t level, uint32_t elapsed_ms, float east, float north,
                            float *prediction_east, float *prediction_north);
 #endif

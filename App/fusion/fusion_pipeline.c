@@ -19,6 +19,8 @@ static fusion_history_t timing_history;
 static fusion_evaluation_clock_fn_t evaluation_clock;
 static fusion_gnss_measurement_fn_t gnss_measurement_clock;
 static double timing_motion_east,timing_motion_north,timing_gyro_deg;
+static double corrected_turn_total_deg;
+static float observed_raw_compass_rate_dps, observed_corrected_rate_dps, heading_propagation_step_deg;
 static uint64_t pose_sequence;
 static uint32_t origin_epoch;
 static fusion_input_time_t last_gnss_input;
@@ -51,9 +53,12 @@ static WheelSpeedData wheel;
 static fusion_nav_diag_t nav;
 static uint32_t last_step_ms, last_aiding_ms, last_correction_ms, previous_imu_ms;
 static fusion_aiding_t aiding[2];
+static uint8_t correction_level;
 static uint8_t have_step, previous_wheel_ok, previous_nav_ok;
 static float previous_speed, previous_east_speed, previous_north_speed;
 static uint8_t previous_imu_ok, aligned;
+static uint32_t imu_source_epoch;
+static uint8_t imu_domain_seen, imu_epoch_recovery_pending, manual_initial_reference_pending;
 static float previous_imu_deg, compass_deg, heading_offset_deg;
 static float gyro_motion_deg, gyro_step_deg, raw_gyro_motion_deg;
 static fusion_gyro_calibration_t gyro_calibration;
@@ -92,10 +97,12 @@ static uint8_t timing_domain_seen;
 static void invalidate_gnss_source(unsigned i)
 {
   upgrades[i].count=0U;aid_pending[i]=preserved_reject[i]=0U;
+  if(have_anchor && accepted_id==i)correction_level=FUSION_AID_NONE;
   if(recovering && recovery_source==i)nav.recovery_count=0U;
 }
 static void invalidate_gnss_observations(void)
 {
+  correction_level=FUSION_AID_NONE;
   nav.recovery_count=0U;
   memset(upgrades,0,sizeof(upgrades));
   memset(aid_pending,0,sizeof(aid_pending));
@@ -277,6 +284,12 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
   uint8_t new_dual = (uint8_t)(dual_ok &&
       (!have_dual || last_dual_ms != dual->last_valid_tick_ms));
   uint8_t imu_continuous = (uint8_t)(imu_ok && previous_imu_ok && time_ok);
+  /* A driver/source rebuild retires the old cached dual alignment. Only an
+   * independently new epoch after that fence can restore an absolute aid. */
+  if(imu_epoch_recovery_pending) {
+    if(new_dual && imu_continuous)imu_epoch_recovery_pending=0U;
+    else dual_ok=new_dual=0U;
+  }
   float imu_deg = imu_ok ? wrap_deg(out.imu.euler_rad[2] * RAD_TO_DEG) : 0.0F;
   float target = wrap_deg((float)dual->last_valid_vehicle_heading_1e5deg * 1.0e-5F);
   float raw_target=target;
@@ -308,6 +321,7 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
   heading_dual_age_ms = dual->relpos_last_valid_count == 0U ? UINT32_MAX :
       now - dual->last_valid_tick_ms;
   heading_error_deg = 0.0F;
+  heading_propagation_step_deg=0.0F;
   pose.heading_valid = 0U;
   pose.fused_heading_valid = 0U;
   heading_source = "UNALIGNED";
@@ -316,12 +330,15 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
   if (!imu_continuous) {aligned=heading_aid_good=0U;nav.heading_alignment_source=0U;nav.heading_recovery=0U;}
   if (!dual_ok) nav.heading_recovery=0U;
   if (aligned && imu_continuous) {
-    if (!nav.static_yaw_hold) compass_deg = wrap_deg(compass_deg + gyro_step_deg);
+    if (!nav.static_yaw_hold) {
+      heading_propagation_step_deg=gyro_step_deg;
+      compass_deg = wrap_deg(compass_deg + gyro_step_deg);
+    }
     pose.heading_valid = 1U;
     heading_source = "IMU_ALIGNED";
   }
   if (dual_ok) {
-    if (!aligned || nav.heading_alignment_source==3U) {
+    if ((!aligned || nav.heading_alignment_source==3U) && !manual_initial_reference_pending) {
       compass_deg = target;
       /* After an IMU gap, a cached pre-gap dual sample cannot realign DR. */
       aligned = (uint8_t)(imu_ok && new_dual);
@@ -336,7 +353,7 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
       heading_error_deg = shortest_deg(target - compass_deg);
       /* A manual coarse reference is superseded only by distinct coherent
        * dual epochs plus dwell, even when the angular difference is small. */
-      if (nav.heading_alignment_source!=4U &&
+      if (!manual_initial_reference_pending && nav.heading_alignment_source!=4U &&
           fabsf(heading_error_deg) <= FUSION_HEADING_INNOVATION_MAX_DEG) {
         correction = heading_error_deg * (dual->last_valid_carr == 2U ? 0.35F : 0.12F);
         /* Bound a measurement correction independently of loop frequency. */
@@ -362,7 +379,7 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
           if (nav.heading_recovery<FUSION_HEADING_RECOVERY_FIXES) nav.heading_recovery++;
           if (nav.heading_recovery>=FUSION_HEADING_RECOVERY_FIXES &&
               (uint32_t)(dual->last_valid_tick_ms-heading_recovery_started_ms)>=FUSION_HEADING_RECOVERY_DWELL_MS) {
-            if (nav.static_yaw_hold && nav.heading_alignment_source!=4U) {
+            if (nav.static_yaw_hold && nav.heading_alignment_source!=4U && !manual_initial_reference_pending) {
               compass_deg=target;nav.heading_recovery=0U;heading_aid_good=1U;
               nav.continuous=previous_nav_ok=0U;
               heading_source="DUAL_REALIGNED";
@@ -376,7 +393,7 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
             }
             /* Keep manual provenance while its residual is still large, so
              * a later stationary epoch cannot jump past the bounded handover. */
-            if (nav.heading_alignment_source!=4U || heading_aid_good)
+            if ((!manual_initial_reference_pending && nav.heading_alignment_source!=4U) || heading_aid_good)
               nav.heading_alignment_source=1U;
             have_heading_aid=1U;
             heading_aid_ms=dual->last_valid_tick_ms;
@@ -389,7 +406,7 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
   }
   /* Single-receiver course must not replace the initial mounting reference
    * before the requested trustworthy dual-antenna handover. */
-  if (!dual_ok && nav.heading_alignment_source!=4U && bootstrap_course(now,imu_continuous,gyro_motion_deg)) {
+  if (!dual_ok && !manual_initial_reference_pending && nav.heading_alignment_source!=4U && bootstrap_course(now,imu_continuous,gyro_motion_deg)) {
     pose.heading_valid=1U;heading_source="COURSE_INIT";
   }
   /* Stationary initialization must provide a best-effort heading even before
@@ -399,6 +416,7 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
      * compass estimate and rebase the new IMU reference. Unknown motion is
      * signalled by continuous=0 and provisional alignment, never integrated. */
     uint8_t initial=(uint8_t)!(pose.estimate_flags & FUSION_ESTIMATE_HEADING);
+    if(initial && FUSION_MANUAL_HEADING_ENABLE)manual_initial_reference_pending=1U;
     if (initial) compass_deg=wrap_deg(FUSION_IMU_YAW_TO_COMPASS_SIGN*imu_deg+
         (FUSION_MANUAL_HEADING_ENABLE ? FUSION_MANUAL_HEADING_OFFSET_DEG : 0.0F));
     aligned=1U;nav.heading_alignment_source=(uint8_t)(initial && FUSION_MANUAL_HEADING_ENABLE ? 4U : 3U);
@@ -420,6 +438,7 @@ static void update_heading(uint32_t now, uint8_t imu_ok, uint8_t time_ok, uint32
   nav.imu_yaw_bias_deg=pose.heading_valid ? heading_offset_deg : NAN;
   nav.manual_heading_error_deg=nav.heading_alignment_source==4U ?
       FUSION_MANUAL_HEADING_REFERENCE_ERROR_DEG : NAN;
+  if(nav.heading_alignment_source==1U && heading_aid_good)manual_initial_reference_pending=0U;
   nav.heading_aid_age_ms=have_heading_aid ? now-heading_aid_ms : UINT32_MAX;
   nav.heading_reference_valid=(uint8_t)(pose.heading_valid && aligned && heading_aid_good &&
       nav.heading_alignment_source!=3U && nav.heading_alignment_source!=4U &&
@@ -734,10 +753,11 @@ static uint8_t update_gnss(uint32_t now, uint8_t raw_a_ok, uint8_t raw_b_ok, uin
     if (reinitialize) {
       if (have_anchor) nav.reanchors++;
       pose.local_east_m=(float)e;pose.local_north_m=(float)n;
-    } else if (!static_hold) {
-      fusion_aiding_correct(aiding[selected].level,0.001F*(float)(g->timestamp_ms-last_aiding_ms),
-          (float)e,(float)n,&pose.local_east_m,&pose.local_north_m);
     }
+    /* Store one immutable admitted reference. Only the 100Hz consumer below
+     * moves a continuous estimate; receiving a fix never spends elapsed
+     * backlog or creates a position jump. */
+    correction_level=static_hold ? FUSION_AID_NONE : aiding[selected].level;
     /* Compare the NEXT observation's displacement with the intervening wheel
      * motion. An indefinitely old DR reference is not independent truth: it
      * would eventually reject every good GNSS correction of IMU yaw drift.
@@ -795,13 +815,16 @@ void fusion_pipeline_init(void)
 {
   fusion_history_init(&timing_history);evaluation_clock=0;gnss_measurement_clock=0;
   memset(observations,0,sizeof(observations));timing_domain_seen=0;timing_counter_epoch=0;
-  timing_motion_east=timing_motion_north=timing_gyro_deg=0;pose_sequence=0;origin_epoch++;
+  timing_motion_east=timing_motion_north=timing_gyro_deg=corrected_turn_total_deg=0;
+  observed_raw_compass_rate_dps=observed_corrected_rate_dps=NAN;heading_propagation_step_deg=0;
+  pose_sequence=0;origin_epoch++;
   memset(&last_gnss_input,0,sizeof(last_gnss_input));
   memset(&out, 0, sizeof(out));
   memset(&pose, 0, sizeof(pose));
   memset(&wheel, 0, sizeof(wheel));
   memset(&nav, 0, sizeof(nav));
-  memset(aiding,0,sizeof(aiding));previous_imu_ms=0U;
+  nav.position_reference_residual_m=INFINITY;
+  memset(aiding,0,sizeof(aiding));correction_level=FUSION_AID_NONE;previous_imu_ms=0U;
   gyro_motion_deg=gyro_step_deg=raw_gyro_motion_deg=0.0F;
   fusion_gyro_calibration_init(&gyro_calibration);
   have_heading_aid=heading_aid_good=0U;heading_aid_ms=heading_recovery_started_ms=0U;
@@ -814,6 +837,7 @@ void fusion_pipeline_init(void)
   last_step_ms = last_dual_ms = recovery_last_ms = last_aiding_ms = last_correction_ms = 0U;
   course_count=course_source=0U;course_ms=0U;course_compass_deg=course_imu_deg=0.0F;
   have_step = previous_wheel_ok = previous_nav_ok = previous_imu_ok = 0U;
+  imu_source_epoch=0;imu_domain_seen=imu_epoch_recovery_pending=manual_initial_reference_pending=0U;
   aligned = have_dual = have_anchor = accepted_id = recovering = 0U;
   recovery_source = recovery_far = 0U;
   memset(upgrades,0,sizeof(upgrades));
@@ -858,6 +882,27 @@ void fusion_pipeline_step_100hz(uint32_t now)
   out.gnss_a = *zed_f9p_latest(F9P_A);
   out.gnss_b = *zed_f9p_latest(F9P_B);
   out.wheels = *chassis_can_latest();
+  if(imu_domain_seen && out.imu.source_epoch!=imu_source_epoch) {
+    /* UART recovery can finish within the freshness window. Fresh flags alone
+     * cannot prove continuity across a new sensor namespace. Equality detects
+     * uint32 epoch wrap (including zero) without guessing epoch order. */
+    previous_imu_ok=previous_nav_ok=0U;
+    aligned=heading_aid_good=have_heading_aid=0U;
+    nav.continuous=0U;nav.heading_reference_valid=0U;nav.heading_recovery=0U;
+    stationary=static_candidate=moving_candidate=static_hold=static_degraded=0U;
+    nav.stationary=nav.static_hold=nav.static_yaw_hold=nav.static_degraded=0U;
+    drift_reject_count=nav.drift_reject_count=0U;
+    course_count=0U;course_ms=0U;
+    fusion_gyro_calibration_init(&gyro_calibration);
+    fusion_history_init(&timing_history);invalidate_gnss_observations();
+    integrity_reference_valid=0U;integrity_east=integrity_north=0;
+    timing_motion_east=timing_motion_north=timing_gyro_deg=corrected_turn_total_deg=0;
+    gyro_motion_deg=raw_gyro_motion_deg=0;
+    const zed_f9p_stats_t *retired=zed_f9p_stats(F9P_B);
+    last_dual_ms=retired->last_valid_tick_ms;have_dual=1U;imu_epoch_recovery_pending=1U;
+    if(have_anchor)start_recovery();
+  }
+  imu_source_epoch=out.imu.source_epoch;imu_domain_seen=1U;
   debug_mask = fusion_debug_mask();
   /* Only the fusion snapshots are masked. The production build's debug
    * accessor is immutable zero; receiver parsing and monitoring continue. */
@@ -871,6 +916,7 @@ void fusion_pipeline_step_100hz(uint32_t now)
   }
   imu_ok = euler_ok(&out.imu, now);
   float yaw_rate=imu_ok ? yaw_rate_dps(&out.imu) : NAN;
+  observed_raw_compass_rate_dps=yaw_rate;
   imu_ok=(uint8_t)(imu_ok && out.imu.raw_valid &&
       (uint32_t)(now-out.imu.raw_timestamp_ms)<=FUSION_IMU_MAX_AGE_MS &&
       isfinite(yaw_rate) && fabsf(yaw_rate)<=FUSION_IMU_MAX_YAW_RATE_DPS+0.001F);
@@ -880,7 +926,9 @@ void fusion_pipeline_step_100hz(uint32_t now)
       ((imu_ok && previous_imu_ok && time_ok) ? yaw_rate*dt : 0.0F));
   float raw_timing_step=(imu_ok && previous_imu_ok && time_ok)?yaw_rate*dt:0.0F;
   yaw_rate=fusion_gyro_calibration_rate(&gyro_calibration,yaw_rate);
+  observed_corrected_rate_dps=(imu_ok && previous_imu_ok && time_ok)?yaw_rate:NAN;
   gyro_step_deg=(imu_ok && previous_imu_ok && time_ok) ? yaw_rate*dt : 0.0F;
+  corrected_turn_total_deg+=gyro_step_deg;
   gyro_motion_deg=wrap_deg(gyro_motion_deg+gyro_step_deg);
   timing_gyro_deg+=raw_timing_step;
   if (imu_ok && previous_imu_ok && out.imu.euler_timestamp_ms!=previous_imu_ms) {
@@ -954,17 +1002,52 @@ void fusion_pipeline_step_100hz(uint32_t now)
     pose.timing.evaluation_tick_us,timing_motion_east,timing_motion_north,timing_gyro_deg,
     origin_epoch,(uint8_t)(time_ok && previous_nav_ok && motion_ok));
   good_gnss = update_gnss(now, gnss_ok(&out.gnss_a, now), gnss_ok(&out.gnss_b, now),motion_ok);
+  if(correction_level && have_anchor && integrity_reference_valid) {
+    /* Weak 10s aiding deliberately holds one target for its original nominal
+     * interval; strong/normal use the original 1500ms receiver freshness.
+     * Neither ongoing integration nor duplicate packets renew this lease. */
+    uint32_t lease=fusion_aiding_interval(correction_level);
+    if(lease<FUSION_GNSS_MAX_AGE_MS)lease=FUSION_GNSS_MAX_AGE_MS;
+    if(!time_ok || !motion_ok || !nav.continuous ||
+        (uint32_t)(now-last_aiding_ms)>lease)correction_level=FUSION_AID_NONE;
+    else if(!static_hold) {
+      float target_east=integrity_ref_east+integrity_east-integrity_ref_dr_east;
+      float target_north=integrity_ref_north+integrity_north-integrity_ref_dr_north;
+      fusion_aiding_correct(correction_level,elapsed_ms,target_east,target_north,
+                            &pose.local_east_m,&pose.local_north_m);
+    }
+  }
   nav.dr_age_ms = have_anchor ? now - anchor.timestamp_ms : 0U;
   nav.aiding_age_ms = have_anchor ? now-last_aiding_ms : 0U;
   nav.limit_exceeded = (uint8_t)(have_anchor && (nav.aiding_age_ms > FUSION_DR_MAX_AGE_MS ||
       nav.dr_distance_m > FUSION_DR_MAX_DISTANCE_M));
-  /* Continue best-effort prediction after a quality budget is exceeded. Missing
-   * time is skipped; continuous remains false until a fresh GNSS anchor. */
-  nav.dr_active = (uint8_t)(!good_gnss && motion_ok && have_anchor);
-  nav.position_source = good_gnss ? FUSION_POSITION_GNSS :
+  /* Admission starts bounded correction; it does not make a lagging
+   * estimate an absolute position. Compare with the actual admitted GNSS
+   * reference transported by subsequent continuous motion, never with the
+   * bounded output itself. Output qualification cannot feed back into aiding,
+   * motion history, recovery, reference selection or the correction budget. */
+  nav.gnss_observation_admitted=good_gnss;
+  nav.position_reference_residual_m=INFINITY;
+  nav.position_reference_converged=0U;
+  if(have_anchor && integrity_reference_valid && nav.continuous) {
+    float reference_east=integrity_ref_east+integrity_east-integrity_ref_dr_east;
+    float reference_north=integrity_ref_north+integrity_north-integrity_ref_dr_north;
+    nav.position_reference_residual_m=hypotf(pose.local_east_m-reference_east,
+                                             pose.local_north_m-reference_north);
+    /* Reuse the existing minimum position innovation gate. This 5m policy
+     * is not a GNSS accuracy claim or a verified total physical error bound. */
+    nav.position_reference_converged=(uint8_t)(isfinite(nav.position_reference_residual_m) &&
+        nav.position_reference_residual_m<=FUSION_GNSS_INNOVATION_MIN_M);
+  }
+  uint8_t qualified_gnss=(uint8_t)(good_gnss && nav.position_reference_converged);
+  /* Keep numerical estimates and accepted observations while converging.
+   * DR freshness still uses the original aiding age/distance/continuity. */
+  nav.dr_active = (uint8_t)(!qualified_gnss && motion_ok && have_anchor);
+  nav.position_source = qualified_gnss ? FUSION_POSITION_GNSS :
       nav.dr_active ? FUSION_POSITION_DR : FUSION_POSITION_NONE;
-  pose.position_valid = (uint8_t)(good_gnss || (nav.dr_active && nav.continuous && !nav.limit_exceeded));
-  pose.absolute_position_valid = good_gnss;
+  pose.position_valid = (uint8_t)(nav.position_reference_converged &&
+      (good_gnss || (nav.dr_active && nav.continuous && !nav.limit_exceeded)));
+  pose.absolute_position_valid = qualified_gnss;
   if (have_anchor) pose.position_accuracy = anchor.horizontal_accuracy_m;
   if (have_anchor && (nav.continuous || nav.dr_active)) {
     Fusion_Dr_EnuToWgs84(anchor.latitude_deg, anchor.longitude_deg,
@@ -1007,7 +1090,7 @@ void fusion_pipeline_step_100hz(uint32_t now)
   pose.velocity_valid = pose.velocity_vector_valid;
   pose.local_x_m = pose.local_east_m;
   pose.local_y_m = pose.local_north_m;
-  pose.mode = Fusion_SelectMode(good_gnss, imu_ok, wheel_ok);
+  pose.mode = Fusion_SelectMode(qualified_gnss, imu_ok, wheel_ok);
   previous_speed = wheel_ok ? wheel.vehicle_speed_mps : 0.0F;
   previous_east_speed = ve;
   previous_north_speed = vn;
@@ -1058,4 +1141,29 @@ void fusion_heading_diag(float *imu_deg, float *dual_deg, uint8_t *valid,
 const fusion_gyro_calibration_t *fusion_gyro_calibration_diag(void)
 {
   return &gyro_calibration;
+}
+
+void fusion_heading_observation(fusion_heading_observation_t *s)
+{
+  if(!s)return;
+  const imu_sample_t *i=&out.imu;
+  *s=(fusion_heading_observation_t){
+    .timestamp_ms=pose.timestamp_ms,.source_epoch=i->source_epoch,.counter_epoch=pose.timing.counter_epoch,
+    .raw_timestamp_ms=i->raw_timestamp_ms,.euler_timestamp_ms=i->euler_timestamp_ms,
+    .pose_sequence=pose.timing.pose_sequence,.evaluation_tick_us=pose.timing.evaluation_tick_us,
+    .raw_sequence=i->raw_sequence,.euler_sequence=i->euler_sequence,
+    .raw_receive_tick_us=i->raw_receive_tick_us,.euler_receive_tick_us=i->euler_receive_tick_us,
+    .evaluation_time_valid=pose.timing.evaluation_time_valid,.raw_valid=i->raw_valid,.euler_valid=i->euler_valid,
+    .raw_receive_time_valid=i->raw_receive_time_valid,.euler_receive_time_valid=i->euler_receive_time_valid,
+    .static_yaw_hold=nav.static_yaw_hold,.raw_compass_rate_dps=observed_raw_compass_rate_dps,
+    .corrected_rate_dps=observed_corrected_rate_dps,.propagation_step_deg=heading_propagation_step_deg,
+    .raw_turn_total_deg=timing_gyro_deg,.corrected_turn_total_deg=corrected_turn_total_deg,
+    .observer_scale=gyro_calibration.scale,.observer_bias_dps=gyro_calibration.bias_dps,
+    .observer_candidate_scale=gyro_calibration.candidate_scale,
+    .observer_candidate_bias_dps=gyro_calibration.candidate_bias_dps,
+    .observer_residual_rms_dps=gyro_calibration.residual_rms_dps,
+    .observer_count=gyro_calibration.count,.observer_stable_intervals=gyro_calibration.stable_intervals,
+    .observer_updates=gyro_calibration.updates,.observer_rejected=gyro_calibration.rejected,
+    .observer_calibrated=gyro_calibration.calibrated};
+  for(unsigned axis=0;axis<3U;++axis){s->gyro_rps[axis]=i->gyro_rps[axis];s->euler_rad[axis]=i->euler_rad[axis];}
 }

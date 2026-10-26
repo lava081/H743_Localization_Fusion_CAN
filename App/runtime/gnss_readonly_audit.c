@@ -6,12 +6,16 @@ const uint32_t gnss_audit_keys[GNSS_AUDIT_GROUPS][GNSS_AUDIT_KEYS]={
   {0x209102ceU,0x209102d3U,0x2091031aU,0x209102d8U,0x20910383U,0x20030001U},
   {0x1031001fU,0x10310020U,0x10310021U,0x10310022U,0x10310024U,0x10310025U},
   {0x10310001U,0x10310003U,0x10310007U,0x1031000aU,0x1031000dU,0x1031000eU},
-  {0x10310018U,0x1031001aU,0x10310012U,0x10310014U,0x10310015U}
+  {0x10310018U,0x1031001aU,0x10310012U,0x10310014U,0x10310015U},
+  /* RATE-MEAS/NAV/TIMEREF, RTCM DF003 OUT/IN/FILTER (U2/E1 widths). */
+  {0x30210001U,0x30210002U,0x20210003U,0x30090001U,0x30090008U,0x20090009U},
+  /* Existing UART1/UART2 PVT, RELPOSNED and RXM-RTCM output rates only. */
+  {0x20910007U,0x20910008U,0x2091008eU,0x2091008fU,0x20910269U,0x2091026aU}
 };
-const uint8_t gnss_audit_key_counts[GNSS_AUDIT_GROUPS]={6,6,6,6,6,5};
+const uint8_t gnss_audit_key_counts[GNSS_AUDIT_GROUPS]={6,6,6,6,6,5,6,6};
 static uint32_t get32(const uint8_t *p)
 {return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
-static unsigned width(uint32_t key){return (key>>28)==4U?4U:1U;}
+static unsigned width(uint32_t key){return (key>>28)==4U?4U:(key>>28)==3U?2U:1U;}
 size_t gnss_audit_query(uint8_t group,uint8_t *p,size_t cap)
 {
   if(group>=GNSS_AUDIT_GROUPS || !p)return 0;
@@ -35,7 +39,7 @@ int gnss_audit_response(uint8_t group,const uint8_t *p,size_t n,uint32_t values[
     unsigned i=0;for(;i<gnss_audit_key_counts[group];i++)if(gnss_audit_keys[group][i]==key)break;
     if(i==gnss_audit_key_counts[group] || (seen&(1U<<i)))return 0;
     unsigned size=width(key);if(n-pos<size)return 0;
-    uint32_t value=size==4U?get32(p+pos):p[pos];pos+=size;
+    uint32_t value=size==4U?get32(p+pos):size==2U?((uint32_t)p[pos]|((uint32_t)p[pos+1U]<<8)):p[pos];pos+=size;
     if((key>>28)==1U && value>1U)return 0;
     parsed[i]=value;seen|=1U<<i;
   }

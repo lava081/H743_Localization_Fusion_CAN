@@ -4,7 +4,7 @@
 #include "runtime_tx_generation.h"
 static runtime_tx_queue_t q;
 static runtime_tx_generation_t g;
-static unsigned char loc[133],timed[516],head[81],diag[100];
+static unsigned char loc[133],timed[516],head[81],diag[220];
 static void reset(void){runtime_tx_init(&q,0);memset(&g,0,sizeof(g));}
 static void offer(unsigned now){assert(runtime_tx_generation_offer(&g,&q,loc,sizeof(loc),timed,sizeof(timed),head,sizeof(head),now,0));}
 static void complete(unsigned now){assert(runtime_tx_front(&q,now));runtime_tx_mark_started(&q);runtime_tx_complete(&q,1);}
@@ -22,6 +22,18 @@ int main(void){
  assert(q.slots[(q.tail+3)%4].kind==WIRE_KIND_HEADING_FUSION);
  reset();offer(0);assert(!runtime_tx_generation_admit(&g,&q,50));assert(q.count==0&&g.expired_generations==1&&q.stale_drops==3);
  reset();offer(0);assert(runtime_tx_generation_admit(&g,&q,49));assert(!runtime_tx_front(&q,50));assert(q.count==0&&q.stale_drops==3);
+ reset(); /* New1Hz diagnostic already in flight cannot be moved or aborted by a probe. */
+ assert(runtime_tx_push_tagged(&q,diag,220,0,0,WIRE_KIND_HEADING_DIAG));
+ assert(runtime_tx_front(&q,0)->length==220);runtime_tx_mark_started(&q);
+ unsigned char heading_inflight[sizeof(runtime_tx_slot_t)];memcpy(heading_inflight,&q.slots[q.tail],sizeof(heading_inflight));
+ offer(0);assert(runtime_tx_generation_admit(&g,&q,0));
+ runtime_tx_item_t waiting_probe={diag,59,WIRE_KIND_PROBE_REPLY,0};
+ assert(!runtime_tx_try_batch(&q,&waiting_probe,1,1,1));assert(!memcmp(heading_inflight,&q.slots[q.tail],sizeof(heading_inflight)));
+ runtime_tx_complete(&q,1);assert(runtime_tx_try_batch(&q,&waiting_probe,1,3,1));
+ assert(runtime_tx_front(&q,3)->kind==WIRE_KIND_PROBE_REPLY);complete(3);
+ assert(runtime_tx_front(&q,4)->kind==WIRE_KIND_LOCALIZATION);complete(4);
+ assert(runtime_tx_front(&q,5)->kind==WIRE_KIND_TIMED_STATE);complete(5);
+ assert(runtime_tx_front(&q,6)->kind==WIRE_KIND_HEADING_FUSION);complete(6);assert(!q.count);
  reset();offer(0);assert(runtime_tx_generation_admit(&g,&q,0));
  runtime_tx_mark_started(&q);const runtime_tx_slot_t *dma=&q.slots[q.tail];unsigned char snapshot[sizeof(*dma)];memcpy(snapshot,dma,sizeof(*dma));
  runtime_tx_item_t urgent={diag,59,WIRE_KIND_PROBE_REPLY,0};assert(runtime_tx_try_batch(&q,&urgent,1,1,1));assert(!memcmp(snapshot,dma,sizeof(*dma)));

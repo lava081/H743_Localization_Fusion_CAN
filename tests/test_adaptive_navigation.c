@@ -127,7 +127,9 @@ static void test_smooth_position_and_quality_ladder(void)
   for (unsigned k=1;k<=100;++k) { tick+=10;step(0,1); }
   float before=get().local_east_m;
   fix(0,0.3,1);step(0,1);
-  assert(get().local_east_m>before && get().local_east_m-before<=0.401F);
+  near(get().local_east_m,before,.000001); /* zero elapsed time grants no budget */
+  tick+=10;step(0,1);
+  assert(get().local_east_m>before && get().local_east_m-before<=.020001F);
   assert(fusion_navigation_diag()->aiding_level==3U);
   tick+=10;fix(0,0,1);gnss[0].horizontal_accuracy_m=10.0F;gnss[0].rtk_status=1U;step(0,1);
   assert(fusion_navigation_diag()->aiding_level==1U);
@@ -181,7 +183,8 @@ static void test_position_recovery_during_signed_turning_motion(void)
       assert(!fusion_navigation_diag()->stationary);
     }
     assert(corrected_in_motion>10U);
-    assert(get().absolute_position_valid);
+    assert(fusion_navigation_diag()->gnss_observation_admitted);
+    assert(get().absolute_position_valid == fusion_navigation_diag()->position_reference_converged);
     assert(scenario>=3U || get().gnss_a_valid);
     assert(get().local_east_m-true_e>2.0F);
   }
@@ -233,7 +236,7 @@ static void test_long_outage_can_recover_accumulated_error(void)
     for(unsigned j=0;j<99;++j) {tick+=10;step(0,1);}
     if(epoch>=2)assert(get().absolute_position_valid);
   }
-  assert(get().local_east_m>0 && get().local_east_m<2.0F);
+  assert(get().local_east_m>4.8F && get().local_east_m<=5.001F);
   assert(fusion_navigation_diag()->reanchors==0); /* correction, not teleport */
 }
 static void test_far_error_recovers_in_motion_without_reanchor(void)
@@ -244,9 +247,14 @@ static void test_far_error_recovers_in_motion_without_reanchor(void)
   for(unsigned epoch=0;epoch<25;++epoch) {
     tick+=10;fix(0,150,(tick-100U)*0.001);step(0,1);
     for(unsigned j=0;j<99;++j) {tick+=10;step(0,1);}
-    if(epoch>=4)assert(get().absolute_position_valid);
+    if(epoch>=4) {
+      assert(fusion_navigation_diag()->gnss_observation_admitted);
+      assert(!get().absolute_position_valid && !get().position_valid);
+      assert(fusion_navigation_diag()->position_reference_residual_m>100.0F);
+      assert(get().mode==FUSION_MODE_IMU_WHEEL);
+    }
   }
-  assert(get().local_east_m>5.0F && get().local_east_m<10.0F);
+  assert(get().local_east_m>40.0F && get().local_east_m<50.0F);
   assert(fusion_navigation_diag()->reanchors==0U);
   assert(fusion_navigation_diag()->position_corrections==22U);
 }
@@ -387,8 +395,9 @@ static void test_static_reference_uses_admitted_observation(void)
   assert(!fusion_navigation_diag()->static_degraded);
   assert(get().absolute_position_valid);
   /* Admitted bounded jitter is measured from the observed .45m reference,
-   * not the lagging ~.16m prediction. The coordinate itself remains held. */
-  assert(get().local_east_m<.3F);
+   * not the output prediction. Continuous 100Hz aiding converged to the
+   * admitted .45m before static entry; the coordinate itself remains held. */
+  assert(get().local_east_m>.40F && get().local_east_m<.46F);
   float held=get().local_east_m;
   for(unsigned k=1;k<=400U;++k) {
     tick+=10;if(k%100U==0U)fix(0,.8,0);step(0,0);
@@ -445,8 +454,215 @@ static void test_creep_and_disturbed_euler_turns(void)
   }
 }
 
+static void test_fast_imu_epoch_rebuild_retires_motion_and_cached_aids(void)
+{
+  const uint32_t before_epoch[3]={1U,UINT32_MAX,0U},after_epoch[3]={2U,0U,1U};
+  for(unsigned scenario=0;scenario<3U;++scenario) {
+    reset(100);imu.source_epoch=before_epoch[scenario];fix(0,0,0);heading(0);step(0,1);
+    FusionPose_t held=get();
+    tick+=10;fresh_motion(0,1);imu.source_epoch=after_epoch[scenario];
+    imu.euler_rad[2]=2.0F; /* reset/rebased Euler must not reapply a mounting seed */
+    fusion_pipeline_step_100hz(tick);
+    assert(get().imu_valid && get().heading_valid); /* all input flags are fresh */
+    assert(!fusion_navigation_diag()->continuous && !get().position_valid && !get().absolute_position_valid);
+    assert(fusion_navigation_diag()->heading_alignment_source==3U);
+    assert(!fusion_navigation_diag()->heading_reference_valid);
+    near(get().yaw,held.yaw,.000001);near(get().local_east_m,held.local_east_m,0);near(get().local_north_m,held.local_north_m,0);
+    assert(!fusion_gyro_calibration_diag()->calibrated);
+    for(unsigned k=0;k<30U;++k) {
+      tick+=10;step(0,1);
+      assert(!fusion_navigation_diag()->continuous && !get().absolute_position_valid);
+      near(get().yaw,held.yaw,.000001); /* pre-reset fresh cached dual cannot renew */
+    }
+    for(unsigned epoch=0;epoch<5U;++epoch) {
+      tick+=10;fix(0,0,(tick-100)*.001);heading(20);step(0,1);
+      for(unsigned k=0;k<99U;++k){tick+=10;step(0,1);}
+    }
+    assert(fusion_navigation_diag()->continuous && get().position_valid && get().absolute_position_valid);
+    assert(fusion_navigation_diag()->heading_reference_valid && !fusion_navigation_diag()->stationary);
+    near(get().yaw*180.0/PI,20,.01);
+    assert(fusion_navigation_diag()->reanchors==1U);
+  }
+}
+
+static void test_heading_observation_prepolicy_and_generation(void)
+{
+  start(0,0);dual_current=0;
+  for(unsigned k=1;k<=230U;++k) {
+    tick+=10;fresh_motion(0,0);imu.gyro_rps[2]=.001F;
+    imu.source_epoch=7;imu.raw_sequence=k;imu.euler_sequence=2*k;
+    imu.raw_receive_tick_us=(uint64_t)tick*1000-100;
+    imu.euler_receive_tick_us=(uint64_t)tick*1000-50;
+    imu.raw_receive_time_valid=imu.euler_receive_time_valid=1;
+    fusion_pipeline_step_100hz(tick);
+  }
+  fusion_heading_observation_t s;fusion_heading_observation(&s);
+  assert(s.timestamp_ms==tick && s.source_epoch==7 && s.raw_sequence==230 && s.euler_sequence==460);
+  assert(s.raw_receive_tick_us==(uint64_t)tick*1000-100);
+  assert(s.raw_valid && s.euler_valid && s.static_yaw_hold);
+  near(s.gyro_rps[2],.001,.0000001); /* never software-zero the raw body sample */
+  near(s.raw_compass_rate_dps,FUSION_GYRO_YAW_TO_COMPASS_SIGN*.001*180/PI,.000001);
+  near(s.corrected_rate_dps,s.raw_compass_rate_dps,.000001);
+  near(s.propagation_step_deg,0,0); /* gyro still visible while static hold suppresses propagation */
+  assert(fabs(s.raw_turn_total_deg)>.1 && fabs(s.corrected_turn_total_deg)>.1);
+  near(s.observer_scale,1,0);near(s.observer_bias_dps,0,0);assert(!s.observer_updates);
+  assert(s.pose_sequence==231);
+}
+
+static void test_continuous_target_cadence_rate_and_expiry(void)
+{
+  /* Actual 1Hz and 5Hz observations share the same wall-time rate budget,
+   * including signed motion and a continuous turn. They never accumulate
+   * observation-count-dependent displacement or a delayed catch-up burst. */
+  for(unsigned period=20U;period<=100U;period+=80U)
+  for(unsigned scenario=0U;scenario<3U;++scenario) {
+    float speed=scenario==1U?-1.0F:1.0F;
+    start(0,speed);drop_gnss();
+    for(unsigned k=0;k<3500U;++k){tick+=10;step(0,speed);}
+    float truth_e=0,truth_n=35*speed,last_e=0,last_n=speed;
+    unsigned first_admission=0U,previous_count=fusion_navigation_diag()->position_corrections;
+    float first_x=0,maximum_step=0;
+    for(unsigned k=1;k<=6000U;++k) {
+      tick+=10;float turn=scenario==2U?.005F*k:0;
+      float ve=speed*sinf(turn*(float)(PI/180)),vn=speed*cosf(turn*(float)(PI/180));
+      truth_e+=.005F*(last_e+ve);truth_n+=.005F*(last_n+vn);
+      if(k%period==0U)fix(0,truth_e+40,truth_n);
+      FusionPose_t old=get();step(turn,speed);
+      float dx=get().local_east_m-old.local_east_m-.005F*(last_e+ve);
+      float dy=get().local_north_m-old.local_north_m-.005F*(last_n+vn);
+      float amount=hypotf(dx,dy);if(amount>maximum_step)maximum_step=amount;
+      assert(amount<=.0201F); /* every 100Hz step, not only admission cycles */
+      last_e=ve;last_n=vn;
+      unsigned count=fusion_navigation_diag()->position_corrections;
+      if(count>previous_count && !first_admission && fusion_navigation_diag()->aiding_level==FUSION_AID_STRONG)
+        {first_admission=k;first_x=get().local_east_m-truth_e;}
+      previous_count=count;
+      if(first_admission && k==first_admission+500U) {
+        float corrected=get().local_east_m-truth_e-first_x;
+        assert(corrected>9.8F && corrected<10.1F); /* 2m/s for five real seconds */
+      }
+    }
+    assert(first_admission && maximum_step>.019F);
+    assert(hypotf(get().local_east_m-truth_e-40,get().local_north_m-truth_n)<.05F);
+    assert(get().absolute_position_valid && get().position_valid);
+    assert(fusion_navigation_diag()->reanchors==0U);
+  }
+  /* All table gains retain the previous time-equivalent formula. Use a tiny
+   * target so the rate limiter cannot conceal a wrong entry or wrong units. */
+  const float nominal[3]={.05F,.20F,.65F};
+  for(unsigned level=1;level<=3U;++level)for(unsigned ms=0;ms<=10U;++ms) {
+    float x=0,y=0;
+    fusion_aiding_correct((uint8_t)level,ms,.01F,0,&x,&y);
+    float exponent=((float)ms*.001F)/(.001F*(float)fusion_aiding_interval((uint8_t)level));
+    float expected=(1-powf(1-nominal[level-1U],exponent))*.01F;
+    /* <=1 ULP after multiplying the literal target. */
+    float ulp=nextafterf(expected,INFINITY)-expected;
+    near(x,expected,ulp);near(y,0,0);
+  }
+  /* Standalone production consumer hard-caps one delayed release to 10ms. */
+  float e=0,n=0;
+  fusion_aiding_correct(FUSION_AID_STRONG,1000U,100,0,&e,&n);near(e,.02,.000001);
+  fusion_aiding_correct(FUSION_AID_STRONG,0U,100,0,&e,&n);near(e,.02,.000001);
+  /* A cached/duplicate original fix cannot renew its correction lease or its
+   * independent-admission counter, even with fresh wheel and IMU updates. */
+  start(0,1);drop_gnss();for(unsigned k=0;k<3500U;++k){tick+=10;step(0,1);}
+  for(unsigned i=0;i<5U;++i) {
+    tick+=10;fix(0,40,(tick-100)*.001);step(0,1);
+    for(unsigned k=0;k<99U;++k){tick+=10;step(0,1);}
+  }
+  unsigned count=fusion_navigation_diag()->position_corrections;
+  for(unsigned k=0;k<100U;++k){tick+=10;step(0,1);}
+  float held=get().local_east_m;
+  for(unsigned k=0;k<300U;++k){tick+=10;step(0,1);near(get().local_east_m,held,.00001);}
+  assert(fusion_navigation_diag()->position_corrections==count);
+  /* Restore a fresh target, then a new input source epoch cannot spend it.
+   * This checks actual pipeline ownership, not just the standalone limiter. */
+  for(unsigned i=0;i<5U;++i) {
+    tick+=10;fix(0,40,(tick-100)*.001);step(0,1);
+    for(unsigned k=0;k<99U;++k){tick+=10;step(0,1);}
+  }
+  held=get().local_east_m;
+  tick+=10;fix(0,40,(tick-100)*.001);gnss[0].source_epoch=2;step(0,1);
+  near(get().local_east_m,held,.00001);
+  assert(!fusion_navigation_diag()->gnss_observation_admitted);
+  for(unsigned k=0;k<20U;++k){tick+=10;step(0,1);near(get().local_east_m,held,.00001);}
+  /* A true >50ms integration gap retires the pending target. */
+  tick+=100;step(0,1);near(get().local_east_m,held,.00001);
+  assert(!fusion_navigation_diag()->continuous);
+}
+
+/* Field-derived reconstruction, NOT original 100Hz input replay: source A
+ * Fixed moved north ~0.69m/s while positive wheel speed was ~0.69m/s and
+ * fused compass ~112.3903deg. The late estimate was >300m from admitted GNSS.
+ * Reconstruct only missing acquisition between independent 1Hz epochs. */
+static void test_large_admitted_residual_cannot_claim_absolute_position(void)
+{
+  for(unsigned reverse=0;reverse<2;++reverse) {
+    float speed=reverse?-.691954F:.691954F;
+    start(112.390297F,speed);dual_current=0U;
+    /* First establish a >30s observed-motion outage, then a coherent 315m
+     * offset series. The initial offset represents the measured late residual,
+     * not an inferred boot pose or installation correction. */
+    drop_gnss();
+    for(unsigned k=0;k<3500U;++k) {tick+=10;step(0,speed);}
+    unsigned before=fusion_navigation_diag()->position_corrections;
+    unsigned admissions=0U;
+    for(unsigned k=1;k<=9000U;++k) {
+      tick+=10;
+      if(k%100U==0U) {
+        fix(0,315.0, (reverse?-1.0:1.0)*.685557*.01*k);
+        gnss[0].horizontal_accuracy_m=.014F;gnss[0].rtk_status=3U;
+      }
+      FusionPose_t previous=get();unsigned corrections=fusion_navigation_diag()->position_corrections;
+      step(0,speed);
+      if(fusion_navigation_diag()->position_corrections>corrections) {
+        admissions++;
+        /* Existing strong budget is deliberately unchanged. */
+        assert(hypotf(get().local_east_m-previous.local_east_m,
+                      get().local_north_m-previous.local_north_m)<=.410F);
+        assert(get().gnss_a_valid);
+        assert(!get().absolute_position_valid && !get().position_valid);
+        assert(get().mode==FUSION_MODE_IMU_WHEEL);
+        assert(fusion_navigation_diag()->position_source==FUSION_POSITION_DR);
+      }
+      if(admissions)assert(fusion_navigation_diag()->position_reference_residual_m>5.0F);
+      assert(!get().absolute_position_valid && !get().position_valid);
+      assert(fusion_navigation_diag()->continuous && get().heading_valid && get().speed_valid);
+    }
+    assert(admissions>=2U && fusion_navigation_diag()->position_corrections>=before+2U);
+    assert(fusion_navigation_diag()->reanchors==0U);
+    /* No direction/angle change or course override is used to hide the fault. */
+    near(get().yaw*180.0/PI,112.390297,.01);
+  }
+  /* A small, coherent offset converges through the SAME bounded corrections;
+   * flags recover only after the output is inside the existing 5m policy. */
+  start(0,1);drop_gnss();
+  for(unsigned k=0;k<3500U;++k){tick+=10;step(0,1);}
+  unsigned saw_unconverged=0U,saw_converged=0U;
+  for(unsigned k=1;k<=9000U;++k) {
+    tick+=10;if(k%100U==0U)fix(0,10,(tick-100U)*.001);
+    step(0,1);
+    if(fusion_navigation_diag()->gnss_observation_admitted) {
+      if(fusion_navigation_diag()->position_reference_residual_m>5) {
+        saw_unconverged++;assert(!get().position_valid && !get().absolute_position_valid);
+      } else {
+        saw_converged++;assert(get().position_valid && get().absolute_position_valid);
+      }
+    }
+  }
+  assert(saw_unconverged && saw_converged);
+  assert(fusion_navigation_diag()->reanchors==0U);
+  drop_gnss();tick+=100;imu.raw_valid=false;fusion_pipeline_step_100hz(tick);
+  assert(!fusion_navigation_diag()->position_reference_converged && !get().absolute_position_valid);
+  fusion_pipeline_init();assert(!fusion_navigation_diag()->position_reference_converged);
+}
+
 int main(void)
 {
+  test_fast_imu_epoch_rebuild_retires_motion_and_cached_aids();
+  test_heading_observation_prepolicy_and_generation();
+  test_continuous_target_cadence_rate_and_expiry();
+  test_large_admitted_residual_cannot_claim_absolute_position();
   test_static_reference_uses_admitted_observation();
   test_creep_and_disturbed_euler_turns();
   test_secondary_claim_does_not_revoke_moving_primary();

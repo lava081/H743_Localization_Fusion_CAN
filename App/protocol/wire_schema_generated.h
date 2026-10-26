@@ -8,8 +8,8 @@
 typedef struct { uint16_t size; uint8_t bytes[64]; } wire_blob64_t;
 typedef struct { uint16_t size; uint8_t bytes[128]; } wire_blob128_t;
 #include "wire_pb_codec.h"
-#define WIRE_SCHEMA_SHA256 "ebb98f5206cd69e2b9a65d5a213ad5c5bb330e3dfd4e82d5f139e4a97293fd80"
-#define WIRE_PROTO_SHA256 "215fcb42c0aa2728a084c76bfe6f17c0daffe5560ca28a584562181c9876c651"
+#define WIRE_SCHEMA_SHA256 "63ec776fe6d2927b15ec71c03725e48f9bc51ff38138496c4b66703cd95b7165"
+#define WIRE_PROTO_SHA256 "fe430723b613019a5964e46dedf2a3056031bbc652c6efcba76b823664f5ba2d"
 _Static_assert(sizeof(float)==4 && sizeof(double)==8, "IEEE float width");
 static inline int wire_schema_ascii_valid(const uint8_t *p,size_t n) {
  size_t i=0;
@@ -1564,7 +1564,7 @@ typedef struct {
 static inline int wire_schema_valid_gnss_config_audit(const wire_payload_gnss_config_audit_t *p) {
  if(!p)return 0;
  if(p->source_id!=10U && p->source_id!=11U)return 0;
- if(p->group>5U)return 0;
+ if(p->group!=0U && p->group!=1U && p->group!=2U && p->group!=3U && p->group!=4U && p->group!=5U && p->group!=6U && p->group!=7U)return 0;
  if(p->status!=0U && p->status!=1U && p->status!=2U && p->status!=3U && p->status!=4U && p->status!=5U)return 0;
  if(p->valid_mask>63U)return 0;
  return 1;
@@ -1612,6 +1612,131 @@ static inline int wire_schema_decode_gnss_config_audit(const uint8_t *in,size_t 
  uint8_t canonical[37]; size_t result=0;
  if(!wire_pb_decode(14,in,n,canonical,sizeof(canonical),&result))return 0;
  return wire_canonical_decode_gnss_config_audit(canonical,result,p);
+}
+#define WIRE_KIND_HEADING_DIAG 15U
+#define WIRE_PAYLOAD_HEADING_DIAG_BYTES 184U
+#define WIRE_CANONICAL_HEADING_DIAG_BYTES 124U
+typedef struct {
+ uint32_t ts;
+ uint32_t raw_ts;
+ uint32_t euler_ts;
+ uint32_t counter_epoch;
+ uint64_t pose_sequence;
+ uint32_t evaluation_age_us;
+ uint32_t imu_source_epoch;
+ uint64_t raw_sequence;
+ uint64_t euler_sequence;
+ uint32_t raw_receive_age_us;
+ uint32_t euler_receive_age_us;
+ uint16_t flags;
+ float gyro_x_rps;
+ float gyro_y_rps;
+ float gyro_z_rps;
+ float roll_rad;
+ float pitch_rad;
+ float raw_yaw_rate_dps;
+ float applied_yaw_rate_dps;
+ float turn_step_deg;
+ double raw_turn_deg;
+ double applied_turn_deg;
+ float cal_scale;
+ float cal_bias_dps;
+ uint32_t cal_updates;
+ uint32_t cal_rejected;
+ uint8_t cal_window_count;
+ uint8_t cal_stable_intervals;
+} wire_payload_heading_diag_t;
+static inline int wire_schema_valid_heading_diag(const wire_payload_heading_diag_t *p) {
+ if(!p)return 0;
+ if(isinf(p->gyro_x_rps))return 0;
+ if(isinf(p->gyro_y_rps))return 0;
+ if(isinf(p->gyro_z_rps))return 0;
+ if(isinf(p->roll_rad))return 0;
+ if(isinf(p->pitch_rad))return 0;
+ if(isinf(p->raw_yaw_rate_dps))return 0;
+ if(isinf(p->applied_yaw_rate_dps))return 0;
+ if(isinf(p->turn_step_deg))return 0;
+ if(isinf(p->raw_turn_deg))return 0;
+ if(isinf(p->applied_turn_deg))return 0;
+ if(isinf(p->cal_scale))return 0;
+ if(isinf(p->cal_bias_dps))return 0;
+ return 1;
+}
+static inline size_t wire_canonical_encode_heading_diag(uint8_t *out,size_t cap,const wire_payload_heading_diag_t *p) {
+ if(!out || cap<124U || !wire_schema_valid_heading_diag(p))return 0;
+ wire_v3_write_u32(out+0,(uint32_t)p->ts);
+ wire_v3_write_u32(out+4,(uint32_t)p->raw_ts);
+ wire_v3_write_u32(out+8,(uint32_t)p->euler_ts);
+ wire_v3_write_u32(out+12,(uint32_t)p->counter_epoch);
+ wire_v3_write_u64(out+16,(uint64_t)p->pose_sequence);
+ wire_v3_write_u32(out+24,(uint32_t)p->evaluation_age_us);
+ wire_v3_write_u32(out+28,(uint32_t)p->imu_source_epoch);
+ wire_v3_write_u64(out+32,(uint64_t)p->raw_sequence);
+ wire_v3_write_u64(out+40,(uint64_t)p->euler_sequence);
+ wire_v3_write_u32(out+48,(uint32_t)p->raw_receive_age_us);
+ wire_v3_write_u32(out+52,(uint32_t)p->euler_receive_age_us);
+ wire_v3_write_u16(out+56,(uint16_t)p->flags);
+ wire_schema_put_f32(out+58,p->gyro_x_rps);
+ wire_schema_put_f32(out+62,p->gyro_y_rps);
+ wire_schema_put_f32(out+66,p->gyro_z_rps);
+ wire_schema_put_f32(out+70,p->roll_rad);
+ wire_schema_put_f32(out+74,p->pitch_rad);
+ wire_schema_put_f32(out+78,p->raw_yaw_rate_dps);
+ wire_schema_put_f32(out+82,p->applied_yaw_rate_dps);
+ wire_schema_put_f32(out+86,p->turn_step_deg);
+ wire_schema_put_f64(out+90,p->raw_turn_deg);
+ wire_schema_put_f64(out+98,p->applied_turn_deg);
+ wire_schema_put_f32(out+106,p->cal_scale);
+ wire_schema_put_f32(out+110,p->cal_bias_dps);
+ wire_v3_write_u32(out+114,(uint32_t)p->cal_updates);
+ wire_v3_write_u32(out+118,(uint32_t)p->cal_rejected);
+ out[122]=p->cal_window_count;
+ out[123]=p->cal_stable_intervals;
+ return 124U;
+}
+static inline int wire_canonical_decode_heading_diag(const uint8_t *in,size_t n,wire_payload_heading_diag_t *p) {
+ if(!p || n!=124U || !in)return 0;
+ p->ts=wire_v3_read_u32(in+0);
+ p->raw_ts=wire_v3_read_u32(in+4);
+ p->euler_ts=wire_v3_read_u32(in+8);
+ p->counter_epoch=wire_v3_read_u32(in+12);
+ p->pose_sequence=wire_v3_read_u64(in+16);
+ p->evaluation_age_us=wire_v3_read_u32(in+24);
+ p->imu_source_epoch=wire_v3_read_u32(in+28);
+ p->raw_sequence=wire_v3_read_u64(in+32);
+ p->euler_sequence=wire_v3_read_u64(in+40);
+ p->raw_receive_age_us=wire_v3_read_u32(in+48);
+ p->euler_receive_age_us=wire_v3_read_u32(in+52);
+ p->flags=wire_v3_read_u16(in+56);
+ p->gyro_x_rps=wire_schema_get_f32(in+58);
+ p->gyro_y_rps=wire_schema_get_f32(in+62);
+ p->gyro_z_rps=wire_schema_get_f32(in+66);
+ p->roll_rad=wire_schema_get_f32(in+70);
+ p->pitch_rad=wire_schema_get_f32(in+74);
+ p->raw_yaw_rate_dps=wire_schema_get_f32(in+78);
+ p->applied_yaw_rate_dps=wire_schema_get_f32(in+82);
+ p->turn_step_deg=wire_schema_get_f32(in+86);
+ p->raw_turn_deg=wire_schema_get_f64(in+90);
+ p->applied_turn_deg=wire_schema_get_f64(in+98);
+ p->cal_scale=wire_schema_get_f32(in+106);
+ p->cal_bias_dps=wire_schema_get_f32(in+110);
+ p->cal_updates=wire_v3_read_u32(in+114);
+ p->cal_rejected=wire_v3_read_u32(in+118);
+ p->cal_window_count=in[122];
+ p->cal_stable_intervals=in[123];
+ return wire_schema_valid_heading_diag(p);
+}
+static inline size_t wire_schema_encode_heading_diag(uint8_t *out,size_t cap,const wire_payload_heading_diag_t *p) {
+ uint8_t canonical[124]; size_t result=0;
+ if(!wire_schema_valid_heading_diag(p))return 0;
+ (void)wire_canonical_encode_heading_diag(canonical,sizeof(canonical),p);
+ if(!wire_pb_encode(15,canonical,124,out,cap,&result))return 0;
+ return result;
+}
+static inline int wire_schema_decode_heading_diag(const uint8_t *in,size_t n,wire_payload_heading_diag_t *p) {
+ uint8_t canonical[124]; size_t result=0;
+ if(!wire_pb_decode(15,in,n,canonical,sizeof(canonical),&result))return 0;
+ return wire_canonical_decode_heading_diag(canonical,result,p);
 }
 #define WIRE_KIND_PROBE_REQ 240U
 #define WIRE_PAYLOAD_PROBE_REQ_BYTES 0U
@@ -2052,6 +2177,7 @@ static inline uint16_t wire_schema_payload_size(uint8_t kind) { switch(kind) {
  case WIRE_KIND_CLOCK_REF: return WIRE_PAYLOAD_CLOCK_REF_BYTES;
  case WIRE_KIND_TIMED_STATE: return WIRE_PAYLOAD_TIMED_STATE_BYTES;
  case WIRE_KIND_GNSS_CONFIG_AUDIT: return WIRE_PAYLOAD_GNSS_CONFIG_AUDIT_BYTES;
+ case WIRE_KIND_HEADING_DIAG: return WIRE_PAYLOAD_HEADING_DIAG_BYTES;
  case WIRE_KIND_PROBE_REQ: return WIRE_PAYLOAD_PROBE_REQ_BYTES;
  case WIRE_KIND_PROBE_REPLY: return WIRE_PAYLOAD_PROBE_REPLY_BYTES;
  case WIRE_KIND_COARSE_UTC_SEED: return WIRE_PAYLOAD_COARSE_UTC_SEED_BYTES;

@@ -4,8 +4,44 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+static void heading_diag_test(void)
+{
+  fusion_heading_observation_t s={.timestamp_ms=123,.source_epoch=7,.counter_epoch=3,
+    .raw_timestamp_ms=120,.euler_timestamp_ms=121,.pose_sequence=UINT64_C(9007199254740993),
+    .evaluation_tick_us=1000000,.raw_sequence=UINT64_C(9007199254740995),.euler_sequence=UINT64_C(9007199254740997),
+    .raw_receive_tick_us=995000,.euler_receive_tick_us=996000,.evaluation_time_valid=1,
+    .raw_valid=1,.euler_valid=1,.raw_receive_time_valid=1,.euler_receive_time_valid=1,.static_yaw_hold=1,
+    .gyro_rps={0.001F,-0.002F,0.003F},.euler_rad={0.1F,-0.2F,0.3F},.raw_compass_rate_dps=-0.25F,
+    .corrected_rate_dps=-0.1F,.propagation_step_deg=0,.raw_turn_total_deg=123456789.125,
+    .corrected_turn_total_deg=-123456789.375,.observer_scale=1.01F,.observer_bias_dps=0.1F,
+    .observer_updates=12,.observer_rejected=3,.observer_calibrated=1,.observer_count=16,.observer_stable_intervals=2};
+  wire_payload_heading_diag_t v,r;uint8_t b[WIRE_PAYLOAD_HEADING_DIAG_BYTES],wire[220];
+  telemetry_v3_heading_diag(&v,&s,1001000,3);assert(v.flags==127&&v.evaluation_age_us==1000);
+  assert(v.raw_receive_age_us==6000&&v.euler_receive_age_us==5000);
+  assert(v.gyro_z_rps==s.gyro_rps[2]&&v.turn_step_deg==0&&v.raw_yaw_rate_dps==-0.25F);
+  size_t n=wire_schema_encode_heading_diag(b,sizeof(b),&v);assert(n&&wire_schema_decode_heading_diag(b,n,&r));
+  assert(r.raw_sequence==s.raw_sequence&&r.pose_sequence==s.pose_sequence&&r.raw_turn_deg==s.raw_turn_total_deg);
+  assert(r.applied_turn_deg==s.corrected_turn_total_deg&&r.cal_scale==s.observer_scale);
+  telemetry_v3_heading_diag(&v,&s,1001000,4);assert((v.flags&25U)==0&&v.raw_receive_age_us==UINT32_MAX);
+  telemetry_v3_heading_diag(&v,&s,900000,3);assert((v.flags&25U)==0&&v.evaluation_age_us==UINT32_MAX);
+  telemetry_v3_heading_diag(&v,&s,UINT64_C(5000000000),3);assert((v.flags&25U)==0);
+  s.raw_valid=0;telemetry_v3_heading_diag(&v,&s,1001000,3);assert(!(v.flags&2U)&&v.gyro_z_rps==0.003F);
+  s.raw_sequence=s.euler_sequence=0;telemetry_v3_heading_diag(&v,&s,1001000,3);
+  assert(isnan(v.gyro_x_rps)&&isnan(v.roll_rad));assert(wire_schema_encode_heading_diag(b,sizeof(b),&v));
+  /* Public maximum: full-width scalar identities and counters, same124B canonical view. */
+  v.ts=v.raw_ts=v.euler_ts=v.counter_epoch=v.evaluation_age_us=v.imu_source_epoch=UINT32_MAX;
+  v.raw_receive_age_us=v.euler_receive_age_us=v.cal_updates=v.cal_rejected=UINT32_MAX;
+  v.pose_sequence=v.raw_sequence=v.euler_sequence=UINT64_MAX;v.flags=UINT16_MAX;
+  v.cal_window_count=v.cal_stable_intervals=UINT8_MAX;
+  n=wire_schema_encode_heading_diag(b,sizeof(b),&v);assert(n==184);
+  wire_v3_header_t h={.kind=WIRE_KIND_HEADING_DIAG,.attempt_sequence=UINT32_MAX,.clock_us=UINT64_MAX};
+  memset(h.boot_id,0xff,sizeof(h.boot_id));assert(wire_v3_encode(wire,sizeof(wire),&h,b,n)==220);
+  v.roll_rad=INFINITY;assert(!wire_schema_encode_heading_diag(b,sizeof(b),&v));
+  printf("heading diag:28required fields,maxPB184/maxwire220,epoch/age/NaN/static-hold/cumulative64 passed\n");
+}
 int main(void)
 {
+  heading_diag_test();
   uint8_t bytes[768];wire_payload_localization_t loc,read;
   FusionPose_t p={.timestamp_ms=UINT32_MAX,.mode=FUSION_MODE_IMU_WHEEL};
   telemetry_v3_localization(&loc,&p,NAN,0,NAN);
