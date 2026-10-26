@@ -6,7 +6,7 @@ static runtime_tx_queue_t q;
 static runtime_tx_generation_t g;
 static unsigned char loc[133],timed[516],head[81],diag[100];
 static void reset(void){runtime_tx_init(&q,0);memset(&g,0,sizeof(g));}
-static void offer(unsigned now){assert(runtime_tx_generation_offer(&g,&q,loc,sizeof(loc),timed,sizeof(timed),head,sizeof(head),now));}
+static void offer(unsigned now){assert(runtime_tx_generation_offer(&g,&q,loc,sizeof(loc),timed,sizeof(timed),head,sizeof(head),now,0));}
 static void complete(unsigned now){assert(runtime_tx_front(&q,now));runtime_tx_mark_started(&q);runtime_tx_complete(&q,1);}
 int main(void){
  reset(); /* Reproduce the old reservation bug: LOC admitted at slot 3, HEAD rejected. */
@@ -56,7 +56,7 @@ int main(void){
  assert(!runtime_tx_report_ready(&q,100,9)&&q.credit_millibytes==0&&q.credit_ms==10);
  assert(!runtime_tx_report_ready(&q,100,10));
  reset();q.credit_millibytes=0;q.credit_ms=UINT32_MAX-2U;
- assert(runtime_tx_report_ready(&q,1,6)); /* legitimate tick wrap, 9ms credit */
+ assert(runtime_tx_report_ready(&q,1,9)); /* legitimate tick wrap, 12ms credit */
  uint32_t due=50,skipped=0;runtime_report_roll_due(520,&due,50,&skipped);
  assert(due==500&&skipped==9);runtime_report_roll_due(549,&due,50,&skipped);
  assert(due==500&&skipped==9);assert(runtime_due(549,&due,50,&skipped)&&due==550&&skipped==9);

@@ -69,7 +69,7 @@ int runtime_tx_push_tagged(runtime_tx_queue_t *q,const void *data,size_t length,
   runtime_tx_slot_t *slot = &q->slots[q->head];
   memcpy(slot->data, data, length);
   slot->length = (uint16_t)length;
-  slot->kind=kind;slot->group=0;
+  slot->kind=kind;slot->group=0;slot->prefix_kind=0;
   slot->enqueued_ms = now;
   q->head = (uint8_t)((q->head + 1U) % RUNTIME_TX_SLOTS);
   q->count++;
@@ -244,7 +244,7 @@ int runtime_tx_try_batch(runtime_tx_queue_t *q,const runtime_tx_item_t *items,si
  for(size_t i=0;i<count;i++){
   runtime_tx_slot_t *slot=&q->slots[q->head];
   memcpy(slot->data,items[i].data,items[i].length);slot->length=(uint16_t)items[i].length;
-  slot->kind=items[i].kind;slot->group=items[i].group;slot->enqueued_ms=now;
+  slot->kind=items[i].kind;slot->group=items[i].group;slot->prefix_kind=0;slot->enqueued_ms=now;
   q->head=(uint8_t)((q->head+1U)%RUNTIME_TX_SLOTS);q->count++;q->accepted++;
  }
  q->credit_millibytes-=bytes*1000U;

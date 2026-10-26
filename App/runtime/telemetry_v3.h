@@ -1,5 +1,9 @@
 #ifndef TELEMETRY_V3_H
 #define TELEMETRY_V3_H
+/* Public UART contract (workspace root):
+ * yinxicar-tree-support-main/protocol/h743/v3/h743.proto.
+ * The CLOCK_REF prefix is a complete standard Protobuf/COBS frame; LOC
+ * remains a separate unchanged frame immediately following its delimiter. */
 #include "wire_schema_generated.h"
 #include "fusion_pipeline.h"
 #include "fusion_output.h"
@@ -10,5 +14,17 @@ void telemetry_v3_localization(wire_payload_localization_t *,const FusionPose_t 
 void telemetry_v3_navigation(wire_payload_nav_diag_t *,uint32_t,const fusion_nav_diag_t *,const fusion_frame_t *,const WheelSpeedData *,const FusionPose_t *,const yb_mra02_stats_t *,uint32_t);
 void telemetry_v3_time(wire_payload_time_diag_t *,const pps_time_snapshot_t *);
 void telemetry_v3_clock_ref(wire_payload_clock_ref_t *,const mcu_time_ref_t *);
+/* One latest evaluation snapshot, not map history. Payload is frozen at the
+ * same evaluation as the pose; envelope clock is sampled at report time. */
+typedef struct {
+  wire_payload_clock_ref_t reference;
+  uint64_t evaluation_tick_us;
+  uint8_t captured;
+} telemetry_v3_clock_snapshot_t;
+void telemetry_v3_clock_capture(telemetry_v3_clock_snapshot_t *,const mcu_time_ref_t *,uint64_t);
+/* Returns a complete delimited CLOCK_REF frame. A mismatch or encoding
+ * failure clears absolute sidecar qualification, never suppressing LOC. */
+size_t telemetry_v3_clock_prefix(const telemetry_v3_clock_snapshot_t *,const mcu_time_ref_t *,fusion_timing_snapshot_t *,
+  const wire_v3_header_t *,uint8_t *,size_t);
 uint8_t telemetry_v3_heading_source(const char *);
 #endif

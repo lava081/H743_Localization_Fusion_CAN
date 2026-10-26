@@ -46,7 +46,7 @@ uint32_t runtime_rx_batch(uint32_t produced,uint32_t *consumed,uint64_t before_u
 #define RUNTIME_TX_SLOTS 4U
 #define RUNTIME_TX_MAX_BYTES 1280U
 /* Credit is separate from per-slot payload size. A full diagnostic must fit
- * beside the730-byte localization generation reservation, including phase headroom.
+ * beside the961-byte localization generation reservation, including phase headroom.
  * This changes only finite burst credit, not storage or sustained line rate. */
 #define RUNTIME_TX_BURST_BYTES 2048U
 #define RUNTIME_TX_MAX_AGE_MS 150U
@@ -55,7 +55,7 @@ uint32_t runtime_rx_batch(uint32_t produced,uint32_t *consumed,uint64_t before_u
 #define RUNTIME_UART_BAUD 1000000U
 #define RUNTIME_UART_WIRE_BYTES_PER_SECOND (RUNTIME_UART_BAUD / 10U)
 #define RUNTIME_UART_BYTES_PER_SECOND (RUNTIME_UART_WIRE_BYTES_PER_SECOND * 9U / 10U)
-#define RUNTIME_LOCALIZATION_RESERVE_BYTES 730U /* LOC133+TIMED516+HEAD81 atomic generation. */
+#define RUNTIME_LOCALIZATION_RESERVE_BYTES 961U /* REF231+LOC133+TIMED516+HEAD81, three slots. */
 
 /* Latest-only report admission: failed enqueue never acknowledges a mapping.
  * Retry spacing100ms; accepted unchanged mappings refresh every1000ms. */
@@ -71,6 +71,7 @@ typedef struct {
   uint8_t kind; /* main-owned metadata, never inferred by decoding normal wire */
   uint8_t data[RUNTIME_TX_MAX_BYTES];
   uint8_t group; /* finite atomic generation; 0 means independent report */
+  uint8_t prefix_kind; /* preceding delimited frame in this same physical TX */
 } runtime_tx_slot_t;
 typedef struct {
   runtime_tx_slot_t slots[RUNTIME_TX_SLOTS];

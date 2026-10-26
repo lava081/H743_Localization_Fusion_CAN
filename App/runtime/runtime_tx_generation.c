@@ -3,18 +3,21 @@
 _Static_assert(RUNTIME_GENERATION_WIRE_BYTES<=RUNTIME_LOCALIZATION_RESERVE_BYTES,"generation credit reservation too small");
 _Static_assert(RUNTIME_GENERATION_WIRE_BYTES<=RUNTIME_TX_BURST_BYTES,"generation must fit finite burst credit");
 _Static_assert(RUNTIME_LOC_WIRE_BYTES>=WIRE_PAYLOAD_LOCALIZATION_BYTES+WIRE_V3_HEADER_BYTES+WIRE_V3_CRC_BYTES+2U,"LOC bound changed");
+_Static_assert(RUNTIME_CLOCK_REF_WIRE_BYTES>=WIRE_PAYLOAD_CLOCK_REF_BYTES+WIRE_V3_HEADER_BYTES+WIRE_V3_CRC_BYTES+2U,"CLOCK_REF bound changed");
+_Static_assert(RUNTIME_REF_LOC_WIRE_BYTES<=RUNTIME_TX_MAX_BYTES,"prefixed slot exceeds queue storage");
 _Static_assert(RUNTIME_HEAD_WIRE_BYTES>=WIRE_PAYLOAD_HEADING_FUSION_BYTES+WIRE_V3_HEADER_BYTES+WIRE_V3_CRC_BYTES+2U,"HEAD bound changed");
 _Static_assert(RUNTIME_TIMED_WIRE_BYTES>=WIRE_PAYLOAD_TIMED_STATE_BYTES+WIRE_V3_HEADER_BYTES+WIRE_V3_CRC_BYTES+4U,"TIMED bound changed");
 int runtime_tx_generation_offer(runtime_tx_generation_t *g,runtime_tx_queue_t *q,
- const uint8_t *loc,size_t nl,const uint8_t *timed,size_t nt,const uint8_t *head,size_t nh,uint32_t now)
+ const uint8_t *loc,size_t nl,const uint8_t *timed,size_t nt,const uint8_t *head,size_t nh,uint32_t now,uint8_t prefix_kind)
 {
  if(g->pending){g->expired_generations++;q->stale_drops+=3U;g->pending=0;}
- if(!loc||!timed||!head||!nl||nl>sizeof(g->loc)||!nt||nt>sizeof(g->timed)||!nh||nh>sizeof(g->heading)) {
+ if(!loc||!timed||!head||!nl||nl>sizeof(g->loc)||!nt||nt>sizeof(g->timed)||!nh||nh>sizeof(g->heading)||
+    (prefix_kind!=0 && prefix_kind!=WIRE_KIND_CLOCK_REF)||(!prefix_kind && nl>RUNTIME_LOC_WIRE_BYTES)) {
   g->invalid_generations++;q->invalid_drops+=3U;return 0;
  }
  memcpy(g->loc,loc,nl);memcpy(g->timed,timed,nt);memcpy(g->heading,head,nh);
  g->length[0]=(uint16_t)nl;g->length[1]=(uint16_t)nt;g->length[2]=(uint16_t)nh;
- g->born_ms=now;g->pending=1;return 1;
+ g->born_ms=now;g->prefix_kind=prefix_kind;g->pending=1;return 1;
 }
 int runtime_tx_generation_admit(runtime_tx_generation_t *g,runtime_tx_queue_t *q,uint32_t now)
 {
@@ -27,7 +30,10 @@ int runtime_tx_generation_admit(runtime_tx_generation_t *g,runtime_tx_queue_t *q
   {g->timed,g->length[1],WIRE_KIND_TIMED_STATE,group},
   {g->heading,g->length[2],WIRE_KIND_HEADING_FUSION,group}};
  int accepted=runtime_tx_try_batch(q,items,3U,now,0);
- if(accepted)for(unsigned i=0;i<3U;i++)q->slots[(q->head+RUNTIME_TX_SLOTS-3U+i)%RUNTIME_TX_SLOTS].enqueued_ms=g->born_ms;
+ if(accepted)for(unsigned i=0;i<3U;i++) {
+  runtime_tx_slot_t *slot=&q->slots[(q->head+RUNTIME_TX_SLOTS-3U+i)%RUNTIME_TX_SLOTS];
+  slot->enqueued_ms=g->born_ms;slot->prefix_kind=i?0:g->prefix_kind;
+ }
  if(accepted){g->pending=0;g->next_group=group;}return accepted;
 }
 void runtime_tx_generation_cancel(runtime_tx_generation_t *g,runtime_tx_queue_t *q)

@@ -148,6 +148,17 @@ EraseChip 审核及当前现场门控，模板本身不能直接烧录。新执�
 `failure_action=root_owned_halt_or_unknown`。旧 v1 合同仅用于只读核对历史收据，不能执行。入口复用同目录固定 SHA 的
 `h743_flash_publisher_sector.py` 中已审身份/只读/复位 backend，**不调用其扇区擦除或补丁路径**。
 
+维护观察使用 `capture_maintenance_guard.py` 时，主机控制与独立 INS 可分别以
+`--abi/--abi-sha256`、`--ins-abi/--ins-abi-sha256` 绑定。若当前原生控制执行器来自
+独立部署的 control-status overlay，另显式传入 `--control-overlay-manifest` 与
+`--control-overlay-sha256`：工具核对该清单的文件闭包、原生 ELF、base ABI 和当前
+profile 依赖，再绑定实际运行的控制路径/hash；不能用旧 ABI 中的控制二进制替代
+在线 overlay。原 base/INS 的协议、ROS 布局及新鲜度/停车/唯一发送源检查保留，
+维护证据明确记录 overlay descriptor，不将 overlay 伪装为新的完整 ABI。
+这些校验只读取文件和被动维护证据，工具不发送 CAN 控制命令。
+
+实测 ROS 运行收据观察须以与线上节点相同的 UID 运行（本机 `nvidia`，UID 1000），root 仅用于烧录与全系统身份核查；root 生成的非私密读回及结果证据须受控授予该观察者只读权限，不改私密 profile 权限。
+
 已确认的工具注意事项：本机 pyOCD 显式系统复位枚举是 `SYSRESETREQ`，不是
 `SW_SYSRESETREQ`。调试暂停前保存 `DBGMCU_APB4FZ1`（`0x5c001054`），仅临时设置
 bit18 并读回，防 IWDG 在长读回期间复位；确认应用重新 `RUNNING` 后才恢复原位。

@@ -3,6 +3,30 @@
 #include "telemetry_v3.h"
 #include <math.h>
 #include <string.h>
+void telemetry_v3_clock_capture(telemetry_v3_clock_snapshot_t *snapshot,const mcu_time_ref_t *s,uint64_t tick)
+{
+  telemetry_v3_clock_ref(&snapshot->reference,s);
+  snapshot->evaluation_tick_us=tick;snapshot->captured=1;
+}
+size_t telemetry_v3_clock_prefix(const telemetry_v3_clock_snapshot_t *snapshot,const mcu_time_ref_t *live,fusion_timing_snapshot_t *t,
+  const wire_v3_header_t *header,uint8_t *out,size_t capacity)
+{
+  const wire_payload_clock_ref_t *r=&snapshot->reference;
+  size_t n=0;
+  if(snapshot->captured && header && header->kind==WIRE_KIND_CLOCK_REF &&
+     live && r->counter_epoch==live->counter_epoch && r->reference_epoch==live->reference_epoch &&
+     r->mapping_epoch==live->mapping_epoch && r->source_epoch==live->source_epoch &&
+     (!r->tai_valid || live->tai_valid) && (!r->utc_valid || live->utc_valid) &&
+     snapshot->evaluation_tick_us==t->evaluation_tick_us &&
+     r->counter_epoch==t->counter_epoch && r->reference_epoch==t->reference_epoch &&
+     r->mapping_epoch==t->mapping_epoch && r->map_sequence==t->map_sequence) {
+    uint8_t payload[WIRE_PAYLOAD_CLOCK_REF_BYTES];
+    n=wire_schema_encode_clock_ref(payload,sizeof(payload),r);
+    if(n)n=wire_v3_encode(out,capacity,header,payload,n);
+  }
+  if(!n){t->tai_valid=0;t->utc_valid=0;t->tai_ns=0;}
+  return n;
+}
 void telemetry_v3_clock_ref(wire_payload_clock_ref_t *v,const mcu_time_ref_t *s)
 {
   int64_t rate=s->period_us?((INT64_C(1000000)-(int64_t)s->period_us)*1000000000)/(int64_t)s->period_us:0;

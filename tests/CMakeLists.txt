@@ -121,6 +121,10 @@ host_test(test_gnss_epoch_confirmation test_gnss_epoch_confirmation.c
 
 host_test(test_tx_generation test_tx_generation.c ${APP}/runtime/runtime_budget.c
   ${APP}/runtime/runtime_tx_generation.c ${APP}/protocol/wire_v3.c)
+host_test(test_tx_clock_order test_tx_clock_order.c ${APP}/runtime/runtime_budget.c
+  ${APP}/runtime/runtime_tx_generation.c ${APP}/runtime/telemetry_v3.c ${APP}/runtime/wire_session.c ${APP}/protocol/wire_v3.c
+  ${APP}/fusion/fusion_pipeline.c ${APP}/fusion/fusion_timing.c ${APP}/fusion/fusion_gyro_calibration.c
+  ${APP}/fusion/fusion_aiding.c ${APP}/fusion/fusion_dr.c ${APP}/fusion/fusion_output.c ${APP}/runtime/fusion_debug.c)
 
 host_test(test_gnss_readonly_audit test_gnss_readonly_audit.c ${APP}/runtime/gnss_readonly_audit.c)
 host_test(test_tx_schedule test_tx_schedule.c ${APP}/runtime/runtime_budget.c

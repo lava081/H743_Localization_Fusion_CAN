@@ -1,4 +1,5 @@
-/* USART1 canonical contract: main repository protocol/h743/v3/h743.proto.
+/* USART1 canonical contract (workspace root):
+ * yinxicar-tree-support-main/protocol/h743/v3/h743.proto.
  * Generated typed payload/codec: App/protocol/wire_schema_generated.h, wire_pb_codec.c. */
 #include "main.h"
 #include "yb_mra02.h"
@@ -86,13 +87,13 @@ static void Gnss_Support_Service(uint64_t);
 static int Gnss_Relay_Send(uint8_t,const uint8_t *,size_t,void *);
 static uint32_t serviced_pps_sequence,serviced_overcapture;
 static uint8_t serviced_pps_seen;
-static runtime_report_tracker_t clock_ref_tracker;
+static telemetry_v3_clock_snapshot_t evaluation_reference;
+static uint32_t timed_reference_degraded; /* RAM audit: LOC still emitted without absolute qualification. */
 static uint8_t suppress_inflight_completion;
 static uint8_t counter_observed;
 static uint64_t previous_counter_us;
 static uint32_t previous_counter_ms;
 static void Time_Core_Service(uint32_t now);
-static void Clock_Reference_Report(uint32_t now);
 static void Evaluation_Clock(fusion_timing_snapshot_t *);
 static int Gnss_Measurement_Clock(unsigned,uint32_t,uint64_t,uint64_t *);
 static FusionPose_t pending_timed_pose;
@@ -133,6 +134,8 @@ static __attribute__((noinline)) void USART1_TxService(uint32_t now)
     if (tx_error) (void)HAL_UART_AbortTransmit_IT(&huart1);
     if(!suppress_inflight_completion && !tx_error) {
       uint8_t kind=tx_queue.slots[tx_queue.tail].kind;
+      uint8_t prefix=tx_queue.slots[tx_queue.tail].prefix_kind;
+      if(prefix)wire_session_tx_completed(&wire_session,prefix);
       wire_session_tx_completed(&wire_session,kind);
       if(kind==WIRE_KIND_PROBE_REPLY && inflight_probe_valid)
         wire_session_probe_delivered(&wire_session,inflight_probe_id,inflight_probe_m2);
@@ -200,22 +203,26 @@ static void Localization_Report(void)
   wire_v3_header_t lh=wire_session_header(&wire_session,WIRE_KIND_LOCALIZATION,pps_pa15_clock_us());
   wire_v3_header_t hh=wire_session_header(&wire_session,WIRE_KIND_HEADING_FUSION,pps_pa15_clock_us());
   wire_v3_header_t th=wire_session_header(&wire_session,WIRE_KIND_TIMED_STATE,pps_pa15_clock_us());
+  wire_v3_header_t rh=wire_session_header(&wire_session,WIRE_KIND_CLOCK_REF,pps_pa15_clock_us());
   wire_payload_heading_fusion_t head={.ts=p.timestamp_ms,.seq=heading_seq,
     .imu=hi,.dual=hd,.dual_valid=hv,.dual_carr=hc,.dual_age=ha,.error=he,
     .fused=p.fused_heading_valid?hf:NAN,.source=telemetry_v3_heading_source(hs)};
   pending_timed_pose=p;
   uint8_t lp[WIRE_PAYLOAD_LOCALIZATION_BYTES],hp[WIRE_PAYLOAD_HEADING_FUSION_BYTES],tp[WIRE_PAYLOAD_TIMED_STATE_BYTES];
-  uint8_t lw[RUNTIME_LOC_WIRE_BYTES],hw[RUNTIME_HEAD_WIRE_BYTES],tw[RUNTIME_TIMED_WIRE_BYTES];
+  uint8_t lw[RUNTIME_REF_LOC_WIRE_BYTES],hw[RUNTIME_HEAD_WIRE_BYTES],tw[RUNTIME_TIMED_WIRE_BYTES];
+  size_t nr=telemetry_v3_clock_prefix(&evaluation_reference,&mcu_reference,&pending_timed_pose.timing,&rh,lw,RUNTIME_CLOCK_REF_WIRE_BYTES);
+  if(!nr)timed_reference_degraded++;
   size_t nl=wire_schema_encode_localization(lp,sizeof(lp),&loc);
   size_t nh=wire_schema_encode_heading_fusion(hp,sizeof(hp),&head);
   size_t nt=Timed_State_Encode(tp,sizeof(tp));
-  nl=nl?wire_v3_encode(lw,sizeof(lw),&lh,lp,nl):0;
+  nl=nl?wire_v3_encode(lw+nr,sizeof(lw)-nr,&lh,lp,nl):0;
+  if(nl)nl+=nr;
   nh=nh?wire_v3_encode(hw,sizeof(hw),&hh,hp,nh):0;
   nt=nt?wire_v3_encode(tw,sizeof(tw),&th,tp,nt):0;
-  /* One frozen generation, finite730B aggregate. LOC -> TIMED minimizes
-   * the host's unchanged20ms pairing interval; HEAD is independent diagnosis.
-   * No arbitrary7ms delay and no partial queue admission. */
-  (void)runtime_tx_generation_offer(&tx_generation,&tx_queue,lw,nl,tw,nt,hw,nh,HAL_GetTick());
+  /* Frozen exact REF -> LOC share one physical TX, then TIMED and HEAD.
+   * Finite961B/three slots; the fourth remains available for urgent probes.
+   * Missing/mismatched REF explicitly dequalifies TIMED, never hides LOC. */
+  (void)runtime_tx_generation_offer(&tx_generation,&tx_queue,lw,nl,tw,nt,hw,nh,HAL_GetTick(),nr?WIRE_KIND_CLOCK_REF:0);
 }
 
 static void UART_Recover(void);
@@ -265,7 +272,6 @@ int main(void)
   WheelSpeedManager_Init();
   UART_Init(&huart1, USART1, RUNTIME_UART_BAUD);
   runtime_tx_init(&tx_queue, HAL_GetTick());
-  runtime_tx_watch_report(&tx_queue,WIRE_KIND_CLOCK_REF,&clock_ref_tracker);
   UART_Init(&huart2, USART2, 115200U);
   UART_Init(&huart3, USART3, 115200U);
   UART_Init(&huart6, USART6, IMU_BAUD_RATE);
@@ -348,7 +354,6 @@ int main(void)
       } else dwt_invalid++;
     }
     if (runtime_due(now, &next_localization, 50U, &localization_skipped)) Localization_Report();
-    Clock_Reference_Report(now);
     /* Retain each nominal due while pressured, generate only with room.
      * No extra payload queue: at most one periodic diagnostic per loop.
      * runtime_due exposes skipped periods via report_skip after overload. */
@@ -889,7 +894,7 @@ static void Time_Core_Service(uint32_t now)
       WheelSpeedManager_Init();wheel_speed=(WheelSpeedData){0};
       fusion_pipeline_set_wheel_speed(&wheel_speed);
       fusion_pipeline_invalidate_timing();
-      clock_ref_tracker=(runtime_report_tracker_t){0};Hello_Report();Clock_Reference_Report(now);
+      evaluation_reference=(telemetry_v3_clock_snapshot_t){0};Hello_Report();
       pps_pa15_event_t old;pps_pa15_event_snapshot(&old);
       serviced_pps_seen=1;serviced_pps_sequence=old.sequence;serviced_overcapture=old.overcapture;
     }
@@ -947,6 +952,7 @@ static void Evaluation_Clock(fusion_timing_snapshot_t *t)
   t->mapping_epoch=mcu_reference.mapping_epoch;t->map_sequence=mcu_reference.map_sequence;
   t->tai_valid=mcu_time_ref_evaluate(&mcu_reference,tick,&t->tai_ns);
   t->utc_valid=t->tai_valid && mcu_reference.utc_valid;
+  telemetry_v3_clock_capture(&evaluation_reference,&mcu_reference,tick);
 }
 static int Gnss_Measurement_Clock(unsigned source,uint32_t tow,uint64_t now,uint64_t *tick)
 {
@@ -957,18 +963,6 @@ static int Gnss_Measurement_Clock(unsigned source,uint32_t tow,uint64_t now,uint
   const gnss_time_decode_t *time=gnss_time_decode_latest((f9p_id_t)source);
   if(!time || *tick>time->gps_received_us)return -1;
   return 1;
-}
-static void Clock_Reference_Report(uint32_t now)
-{
-  if(!runtime_report_due(&clock_ref_tracker,now,mcu_reference.map_sequence) ||
-     !Report_Ready(REPORT_WIRE_BOUND(CLOCK_REF)))return;
-  /* Latest-only immutable scalar copy; no queue/history of old mappings. */
-  const mcu_time_ref_t *s=&mcu_reference;
-  wire_payload_clock_ref_t v;telemetry_v3_clock_ref(&v,s);
-  wire_v3_header_t h=wire_session_header(&wire_session,WIRE_KIND_CLOCK_REF,pps_pa15_clock_us());
-  uint8_t payload[WIRE_PAYLOAD_CLOCK_REF_BYTES];size_t n=wire_schema_encode_clock_ref(payload,sizeof(payload),&v);
-  int accepted=Wire_Send(WIRE_KIND_CLOCK_REF,payload,n,h,0);
-  runtime_report_attempt(&clock_ref_tracker,now,s->map_sequence,accepted);
 }
 #define TIMED_INPUT(prefix,input) do { \
   v.prefix##_source_id=(input).source_id;v.prefix##_source_epoch=(input).source_epoch; \

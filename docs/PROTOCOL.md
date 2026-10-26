@@ -302,3 +302,35 @@ CLOSE对最近退休nonce幂等，ACK保留原session targetepoch；重试不再
 查询只用RAM CFG-VALGET，一次一组，共享relay原CONTROL buffer/physical TC所有权；queued RTCM先于optional audit，等待audit RX不占TX。失败不改变ready proof、3s host lease或1s frame TTL。receiver UART2的组0与ready CFG同keyset，复用其原raw_cfg及原verified_us，防止无事务ID的重复VALGET被误当proof续期；其余迟到exact audit keyset也不续期。
 
 kind14上限92 B/frame、1Hz即92 B/s；source10/epoch1/group0/READBACK/age20ms/values{115200,1,1,1,1,1}实测编码62 B/frame（PB payload26B）。这些是新增预算，不减少现有诊断频率。GNSS_RELAY_STATUS/GGA普通队列拒绝时保留当前period due，每5ms重试；周期被新周期替代计入status_skipped/gga_skipped，失败尝试计status_deferred/gga_deferred；source轮换与GGA有效状态仅在admit成功后更新。
+
+## 2026-10-26 exact CLOCK_REF 与定位发送顺序
+
+公共 UART 协议路径（工作区根目录）为
+`yinxicar-tree-support-main/protocol/h743/v3/h743.proto`。本次不改变该协议或任何
+Protobuf 字段：每代先输出完整标准 `CLOCK_REF` COBS 帧，再输出独立完整
+`LOCALIZATION` 帧，随后是原 `TIMED_STATE`、`HEADING_FUSION` 帧。
+
+100Hz 融合求值时同时冻结该 pose 引用的 CLOCK_REF 标量；20Hz 输出使用同一
+求值 tick、counter/reference/mapping epoch 和 map_sequence 的精确副本。
+不能用稍后的 live 映射替换旧 pose 引用，也不能仅以独立最新映射报告的成功入队
+作为主机已有映射的证明。删除独立 live CLOCK_REF 报告，避免先推进主机映射序号
+再发送旧 pose。冻结副本与当前来源/参考 epoch 不符或资格已撤销时，明确撤销该
+sidecar 的 TAI/UTC，LOC 仍按原周期输出；下一融合求值可正常接管新参考。
+
+CLOCK_REF 与 LOC 在同一物理 TX 槽中包含两个以 0 分隔的标准线帧，最大分别
+231/133B、合计 364B。TIMED/HEAD 仍各占一个槽，整代固定最大 961B；四槽队列
+和 2048B 突发信用不变，第 4 槽保留 urgent probe 的插入能力。定位信用预留为
+961B，准入不足沿原有限待发/50ms 淘汰策略，不忙等、不积累历史代、不降低周期。
+硬件发送失败不能发送该代孤立的 TIMED/HEAD 尾部。前缀槽 TC 成功后分别向 session
+报告 CLOCK_REF 与 LOC 完成，不能把失败或未资格参考声明为已资格。
+
+20Hz 最坏 schema 字节预算为 19,220B/s，比原三帧增加 4,620B/s；USART1 保持
+1M/8N1、90,000B/s 准入。首槽最大物理占线 3.64ms，未超过既有 TIMED 最大
+5.16ms 的单槽不可抢占占线；REF+LOC+TIMED 最大 8.8ms，仍须另计调度/IRQ/驱动
+延迟与 probe 插入，不能当作实机最坏时延保证。RUNTIME tx_ok/错误/丢弃统计仍按
+物理发送槽计数，首槽含两个线帧，不能据此推导线帧总数或录制无丢失。
+
+冷启动无有效 IMU/GNSS/位置时，100Hz 管线仍发布带求值快照的 NO_SENSORS pose，
+20Hz 仍携带未资格 CLOCK_REF；HELLO 与首个前缀 TC 可打开 probe/seed barrier，
+不以 UTC 或位置先有效作为发送参考的前提。counter 重建仍清待发/排队旧代，
+清冻结参考并轮换 boot 身份。离线与实板证据以对应 sync9 发布 HANDOFF 为准。
