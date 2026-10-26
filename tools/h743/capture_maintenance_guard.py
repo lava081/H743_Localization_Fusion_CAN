@@ -177,8 +177,77 @@ def split_compatibility(abi_path, trusted_sha):
             'source_manifest': descriptor(source_path), 'ros_layouts': layouts}
 
 
-def load_roles(abi_path, trusted_sha, profile_path, ins_abi=None, ins_sha=None):
+def control_overlay(manifest_path, trusted_sha, abi_path, abi_sha, profile_path):
+    """Bind a deployed executor overlay without pretending it is a full ABI stage.
+
+    The format/closure follows the reviewed control-status overlay verifier.
+    Its launch drop-in is inventoried, but never loaded or executed here.
+    """
+    raw = regular(manifest_path)
+    require(re.fullmatch('[0-9a-f]{64}', trusted_sha or '') and sha(raw) == trusted_sha,
+            'control overlay trusted SHA differs')
+    manifest = read_json(raw)
+    root = Path(manifest_path).parent
+    require(Path(manifest_path) == root / 'manifest.json' and root.resolve() == root,
+            'control overlay manifest/root is not canonical')
+    require(manifest.get('schema') == 'control-status-runtime-overlay-v1',
+            'unsupported control overlay schema')
+    files = manifest.get('files')
+    require(isinstance(files, dict) and 1 <= len(files) <= 512,
+            'control overlay file inventory budget')
+    total = 0
+    for name, row in files.items():
+        require(isinstance(name, str) and name and not Path(name).is_absolute() and
+                all(part not in ('', '.', '..') for part in name.split('/')),
+                'control overlay file escaped root')
+        path = root / name
+        require(path.resolve() == path and path.is_relative_to(root),
+                'control overlay file is not canonical')
+        data = regular(path)
+        require(len(data) == row.get('bytes') and sha(data) == row.get('sha256') and
+                not path.stat().st_mode & 0o022, 'control overlay artifact differs')
+        total += len(data)
+        require(total <= 64 * 1024 * 1024, 'control overlay total byte budget')
+    # These two control-plane files are excluded by the existing manifest
+    # format: the manifest is trusted by the caller's SHA; the drop-in is not
+    # an input to this observer. Reject all other unlisted entries and links.
+    allowed = set(files) | {'manifest.json', 'zzz-control-status-overlay.conf'}
+    actual = set()
+    for count, path in enumerate(root.rglob('*'), 1):
+        require(count <= 1024, 'control overlay entry budget')
+        require(not path.is_symlink(), 'control overlay contains a symlink')
+        if path.is_file():
+            actual.add(str(path.relative_to(root)))
+    require(actual == allowed, 'control overlay closure differs')
+    dependencies = manifest.get('dependencies')
+    require(isinstance(dependencies, list) and 2 <= len(dependencies) <= 64,
+            'control overlay dependency budget')
+    seen = set()
+    for row in dependencies:
+        path = Path(row['path'])
+        require(str(path) not in seen, 'duplicate control overlay dependency')
+        seen.add(str(path))
+        data = regular(path)
+        require(len(data) == row.get('bytes') and sha(data) == row.get('sha256'),
+                'control overlay dependency differs')
+    for path, digest in ((Path(abi_path), abi_sha), (Path(profile_path), sha(regular(profile_path)))):
+        matches = [row for row in dependencies if row['path'] == str(path)]
+        require(len(matches) == 1 and matches[0] ==
+                {'path': str(path), 'bytes': len(regular(path)), 'sha256': digest},
+                'control overlay base ABI/current profile binding differs')
+    name = 'install/' + CONTROL
+    require(name in files, 'control overlay executor absent')
+    data = regular(root / name)
+    require(data.startswith(b'\x7fELF') and manifest.get('native_sha256') == sha(data),
+            'control overlay native ELF identity differs')
+    return {'exe': str(root / name), 'sha256': sha(data)}
+
+
+def load_roles(abi_path, trusted_sha, profile_path, ins_abi=None, ins_sha=None,
+               control_overlay_manifest=None, control_overlay_sha=None):
     require((ins_abi is None) == (ins_sha is None), 'INS ABI path and SHA must be paired')
+    require((control_overlay_manifest is None) == (control_overlay_sha is None),
+            'control overlay manifest and SHA must be paired')
     profile, expected = load_stage(abi_path, trusted_sha, profile_path,
                                    (CONTROL,) if ins_abi is not None else (CONTROL, H743))
     bindings = {'mode': 'single_abi', 'control_abi': descriptor(abi_path),
@@ -199,6 +268,13 @@ def load_roles(abi_path, trusted_sha, profile_path, ins_abi=None, ins_sha=None):
                                        'ros_layout_sha256': sha(json.dumps(base_compat['ros_layouts'],
                                                                           sort_keys=True).encode()),
                                        'scope': 'maintenance health only; no fusion or firmware acceptance'})
+    if control_overlay_manifest is not None:
+        expected[CONTROL] = control_overlay(control_overlay_manifest, control_overlay_sha,
+                                            abi_path, trusted_sha, profile_path)
+        bindings.update(mode=bindings['mode'] + '_with_control_overlay',
+                        control_overlay_manifest=descriptor(control_overlay_manifest),
+                        control_abi_scope='reused base dependencies; actual executor bound by control overlay',
+                        native_artifacts=expected.copy())
     return profile, expected, bindings
 
 
@@ -473,6 +549,9 @@ def main(argv=None):
     parser.add_argument('--abi-sha256', required=True)
     parser.add_argument('--ins-abi', type=Path)
     parser.add_argument('--ins-abi-sha256')
+    parser.add_argument('--control-overlay-manifest', type=Path,
+                        help='optional reviewed deployed control-status overlay; base ABI remains required')
+    parser.add_argument('--control-overlay-sha256', help='trusted SHA256 paired with control overlay manifest')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--paused-pid', type=int)
     parser.add_argument('--collection-url', default='http://127.0.0.1:4911/api/state')
@@ -482,7 +561,8 @@ def main(argv=None):
     require(args.execute_observe and args.operator_maintains_parking and os.geteuid() == 0,
             'explicit root observation and operator-maintained parking required')
     profile, expected, bindings = load_roles(args.abi, args.abi_sha256, args.profile,
-                                             args.ins_abi, args.ins_abi_sha256)
+                                             args.ins_abi, args.ins_abi_sha256,
+                                             args.control_overlay_manifest, args.control_overlay_sha256)
     require(args.output.is_absolute() and args.output.resolve() == args.output,
             'canonical output directory required')
     args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -502,7 +582,8 @@ def main(argv=None):
     validate_process_pair(process_before, process_after)
     # Detect changed trust inputs during the observation without printing them.
     _, expected_after, bindings_after = load_roles(args.abi, args.abi_sha256, args.profile,
-                                                    args.ins_abi, args.ins_abi_sha256)
+                                                    args.ins_abi, args.ins_abi_sha256,
+                                                    args.control_overlay_manifest, args.control_overlay_sha256)
     require(expected_after == expected and bindings_after == bindings, 'trusted native artifacts changed')
     observed = last[0]
     evidence = {'schema': 'h743-normal-stationary-passive-safety-v1', 'observed_at_unix': observed,

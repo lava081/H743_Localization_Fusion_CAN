@@ -383,6 +383,130 @@ class FilesAndProcessTest(unittest.TestCase):
                 with self.assertRaises(guard.Reject): guard.main(args + [flag, value])
                 observe.assert_not_called()
 
+    def make_overlay(self, abi, profile):
+        root = self.root / 'control-overlay'
+        binary = root / 'install' / guard.CONTROL
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b'\x7fELFnew control executor')
+        binary.chmod(0o755)
+        (root / 'zzz-control-status-overlay.conf').write_text('not executed by observer')
+        manifest = root / 'manifest.json'
+        manifest.write_text(json.dumps({
+            'schema': 'control-status-runtime-overlay-v1',
+            'native_sha256': guard.sha(binary.read_bytes()),
+            'files': {'install/' + guard.CONTROL: {
+                'bytes': binary.stat().st_size, 'sha256': guard.sha(binary.read_bytes())}},
+            'dependencies': [guard.descriptor(abi), guard.descriptor(profile)]}))
+        return manifest
+
+    def overlay_roles(self, abi, ins, profile, manifest):
+        return guard.load_roles(abi, guard.sha(abi.read_bytes()), profile,
+                                ins, guard.sha(ins.read_bytes()),
+                                manifest, guard.sha(manifest.read_bytes()))
+
+    def test_overlay_binds_real_executor_and_retains_split_abi_layout_checks(self):
+        abi, ins, profile = self.make_split()
+        manifest = self.make_overlay(abi, profile)
+        _, expected, bindings = self.overlay_roles(abi, ins, profile, manifest)
+        self.assertEqual(expected[guard.CONTROL]['exe'],
+                         str(manifest.parent / 'install' / guard.CONTROL))
+        self.assertEqual(bindings['mode'], 'split_abi_with_control_overlay')
+        self.assertEqual(bindings['control_abi'], guard.descriptor(abi))
+        self.assertEqual(bindings['control_overlay_manifest'], guard.descriptor(manifest))
+        self.assertEqual(bindings['native_artifacts'], expected)
+        # The base executable cannot stand in for the explicitly bound overlay.
+        with self.assertRaises(guard.Reject):
+            guard.process_snapshot(expected, '/dev/null', 'vehicle-bringup.service', None, self.proc)
+        p = self.proc / '10' / 'exe'; p.unlink(); p.symlink_to(expected[guard.CONTROL]['exe'])
+        guard.process_snapshot(expected, '/dev/null', 'vehicle-bringup.service', None, self.proc)
+        value = json.loads(ins.read_bytes())
+        value['types']['vehicle_time_msgs__MeasurementTime']['fields'] = {'wrong': 'uint8'}
+        ins.write_text(json.dumps(value))
+        with self.assertRaises(guard.Reject): self.overlay_roles(abi, ins, profile, manifest)
+
+    def test_overlay_rejects_wrong_manifest_hash_and_incomplete_flags(self):
+        abi, trusted, profile = self.make_stage()
+        manifest = self.make_overlay(abi, profile)
+        for m, digest in ((manifest, '0'*64), (manifest, None), (None, guard.sha(manifest.read_bytes()))):
+            with self.subTest(manifest=m, digest=digest), self.assertRaises(guard.Reject):
+                guard.load_roles(abi, trusted, profile, control_overlay_manifest=m,
+                                 control_overlay_sha=digest)
+
+    def test_overlay_rejects_wrong_profile_or_base_abi_dependency(self):
+        abi, trusted, profile = self.make_stage()
+        manifest = self.make_overlay(abi, profile)
+        original = manifest.read_bytes()
+        for index in (0, 1):
+            for cause in ('hash', 'path', 'size', 'missing', 'duplicate'):
+                with self.subTest(index=index, cause=cause):
+                    value = json.loads(original)
+                    if cause == 'hash': value['dependencies'][index]['sha256'] = '0'*64
+                    elif cause == 'path':
+                        other = self.root / ('other-' + str(index))
+                        other.write_bytes(Path(value['dependencies'][index]['path']).read_bytes())
+                        value['dependencies'][index] = guard.descriptor(other)
+                    elif cause == 'size': value['dependencies'][index]['bytes'] += 1
+                    elif cause == 'missing': value['dependencies'].pop(index)
+                    else: value['dependencies'].append(value['dependencies'][index])
+                    manifest.write_text(json.dumps(value))
+                    with self.assertRaises(guard.Reject):
+                        guard.load_roles(abi, trusted, profile, control_overlay_manifest=manifest,
+                                         control_overlay_sha=guard.sha(manifest.read_bytes()))
+        manifest.write_bytes(original)
+
+    def test_overlay_rejects_escape_symlink_extra_or_replaced_elf(self):
+        abi, trusted, profile = self.make_stage()
+        manifest = self.make_overlay(abi, profile)
+        original = manifest.read_bytes()
+        binary = manifest.parent / 'install' / guard.CONTROL
+        old = binary.read_bytes()
+        def load():
+            return guard.load_roles(abi, trusted, profile, control_overlay_manifest=manifest,
+                                    control_overlay_sha=guard.sha(manifest.read_bytes()))
+        for name in ('../outside', str(binary), 'install/../outside', 'install//outside'):
+            value = json.loads(original)
+            value['files'][name] = next(iter(value['files'].values()))
+            manifest.write_text(json.dumps(value))
+            with self.subTest(name=name), self.assertRaises(guard.Reject): load()
+        manifest.write_bytes(original)
+        binary.write_bytes(b'\x7fELFreplaced')
+        with self.assertRaises(guard.Reject): load()
+        binary.write_bytes(old)
+        binary.chmod(0o775)
+        with self.assertRaises(guard.Reject): load()
+        binary.chmod(0o755)
+        binary.unlink(); binary.symlink_to(self.expected[guard.CONTROL]['exe'])
+        with self.assertRaises(guard.Reject): load()
+        binary.unlink(); binary.write_bytes(old); binary.chmod(0o755)
+        extra = manifest.parent / 'unlisted'; extra.write_bytes(b'x')
+        with self.assertRaises(guard.Reject): load()
+        extra.unlink(); link = manifest.parent / 'hidden-link'; link.symlink_to(self.root)
+        with self.assertRaises(guard.Reject): load()
+
+    def test_overlay_cli_rechecks_binding_after_observation(self):
+        abi, ins, profile = self.make_split()
+        manifest = self.make_overlay(abi, profile)
+        args = ['--profile', str(profile), '--abi', str(abi), '--abi-sha256', guard.sha(abi.read_bytes()),
+                '--ins-abi', str(ins), '--ins-abi-sha256', guard.sha(ins.read_bytes()),
+                '--control-overlay-manifest', str(manifest), '--control-overlay-sha256', guard.sha(manifest.read_bytes()),
+                '--output', str(self.root / 'overlay-output'), '--execute-observe', '--operator-maintains-parking']
+        with patch.object(guard.os, 'geteuid', return_value=0), \
+             patch.object(guard, 'process_snapshot', return_value=self.snapshot()), \
+             patch.object(guard, 'tcp_status', return_value={'healthy': True}), \
+             patch.object(guard, 'idle_http', return_value={'recording_state': 'completed'}), \
+             patch.object(guard, 'observe_can', return_value={'frames': {}, 'sample_seconds': 3.}), \
+             patch('builtins.print'):
+            guard.main(args)
+            result = json.loads((self.root / 'overlay-output/fresh-flash-guard.json').read_bytes())
+            self.assertEqual(result['abi_bindings']['mode'], 'split_abi_with_control_overlay')
+            args[args.index('--output') + 1] = str(self.root / 'overlay-changed')
+            def replaced(_):
+                (manifest.parent / 'install' / guard.CONTROL).write_bytes(b'changed')
+                return {'frames': {}, 'sample_seconds': 3.}
+            with patch.object(guard, 'observe_can', side_effect=replaced):
+                with self.assertRaises(guard.Reject): guard.main(args)
+            self.assertFalse((self.root / 'overlay-changed/fresh-flash-guard.json').exists())
+
     def test_split_rejects_unfinalized_missing_layout_and_hash_mismatch(self):
         abi, ins, profile = self.make_split()
         original = ins.read_bytes()
