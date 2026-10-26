@@ -4,7 +4,6 @@
 #include "main.h"
 #include "yb_mra02.h"
 #include "zed_f9p.h"
-#include "soft_uart_imu2.h"
 #include "navigation_protocol.h"
 #include "fusion_pipeline.h"
 #include "fusion_nav_config.h"
@@ -45,10 +44,10 @@ static void Dual_Gnss_Report(uint32_t now);
 #define WHEEL_TIMEOUT_MS 500U
 #define REPORT_PERIOD_MS 500U
 
-UART_HandleTypeDef huart1,huart2,huart3,huart8,huart6; DMA_HandleTypeDef hdma_usart1_rx,hdma_usart2_rx,hdma_usart3_rx,hdma_uart8_rx,hdma_usart6_rx;
+UART_HandleTypeDef huart1,huart2,huart3,huart6; DMA_HandleTypeDef hdma_usart1_rx,hdma_usart2_rx,hdma_usart3_rx,hdma_usart6_rx;
 volatile uint32_t hardfault_pc,hardfault_lr;
-volatile uint32_t usart6_total_rx,uart8_total_rx,uart8_rx_bytes,imu2_frame_ok; volatile uint16_t usart6_dma_pos,uart8_dma_pos;
-volatile uint16_t uart8_last_ndtr; volatile uint32_t uart8_consume_count; static uint32_t fusion_skipped, wheel_skipped, localization_skipped, report_skipped;
+volatile uint32_t usart6_total_rx; volatile uint16_t usart6_dma_pos;
+static uint32_t fusion_skipped, wheel_skipped, localization_skipped, report_skipped;
 static uint32_t rx_budget_hits, rx_overruns, loop_max_cycles, fusion_max_cycles, dwt_invalid;
 static volatile uint32_t rx_turns[3];
 static uint32_t rx_consumed[3], rx_poll_ms[3];
@@ -277,9 +276,6 @@ int main(void)
   UART_Init(&huart3, USART3, 115200U);
   UART_Init(&huart6, USART6, IMU_BAUD_RATE);
   IWDG_Init();
-#if FUSION_IMU2_SOFT_UART_ENABLE
-  imu2_soft_uart_init();
-#endif
   yb_mra02_init(); fusion_debug_init(); fusion_pipeline_init();
   can_available = (chassis_can_init(&hfdcan1, &hfdcan2) == 0U);
   can_boot_status=can_available?1U:2U;
@@ -291,8 +287,7 @@ int main(void)
   static const uint8_t moving_uid[5]={0x5d,0x4c,0xf2,0x49,0x58};
   static const uint8_t rover_uid[5]={0x59,0x4c,0x2a,0xcf,0x1c};
   gnss_relay_init(&gnss_correction_relay,Gnss_Relay_Send,0,moving_uid,rover_uid,pps_pa15_clock_us());
-  /* Fixed temporary B-only observation: 180s ready delay, 120s RAM window. */
-  gnss_relay_rtcm_observation_arm(&gnss_correction_relay);
+  /* RTCM observation remains disabled on normal startup. */
   gnss_time_config_init(&gnss_time_configuration,Gnss_Config_Send,0,pps_pa15_clock_us());
   gnss_tx_guard_init(&gnss_tx_guard,&gnss_correction_relay,&gnss_time_configuration,Gnss_Tx_Abort,0);
   zed_f9p_set_observer(Gnss_Time_Observer);
@@ -487,20 +482,6 @@ static void IMU_Consume(uint32_t now)
     if(i<count)rx_budget_hits++;
     usart6_dma_pos=(uint16_t)(rx_consumed[0]%sizeof(imu_dma));
   }
-  static uint32_t last_imu2_faults;
-  imu2_soft_uart_stats_t imu2_stats;
-  imu2_soft_uart_get_stats(&imu2_stats);
-  uint32_t faults=imu2_stats.framing_errors+imu2_stats.fifo_overflows+imu2_stats.timer_errors;
-  if (faults!=last_imu2_faults) {
-    yb_mra02_context_init(&imu2_context);
-    imu2_soft_uart_discard();
-    last_imu2_faults=faults;
-  }
-  uint8_t su[64]; uint16_t sn=imu2_soft_uart_read(su,sizeof(su));
-  for(uint16_t i=0U;i<sn;++i)yb_mra02_parse_byte(&imu2_context,su[i],now);
-  yb_mra02_context_poll(&imu2_context,now);
-  imu2_frame_ok=imu2_context.stats.valid_frame_count;
-  imu2_state.sample=imu2_context.sample; imu2_state.state=imu2_context.sample.state;
 }
 static void F9P_Consume(f9p_id_t id, uint32_t now)
 {
@@ -592,8 +573,8 @@ uint32_t wheel_left_pulses(void){return wheel_left.total;} uint32_t wheel_right_
 
 static void SystemClock_Config(void){RCC_OscInitTypeDef o={0};RCC_ClkInitTypeDef c={0};HAL_PWREx_ConfigSupply(PWR_LDO_SUPPLY);__HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);while(!__HAL_PWR_GET_FLAG(PWR_FLAG_VOSRDY)){}o.OscillatorType=RCC_OSCILLATORTYPE_HSE|RCC_OSCILLATORTYPE_LSE;o.HSEState=RCC_HSE_ON;o.LSEState=RCC_LSE_ON;o.PLL.PLLState=RCC_PLL_ON;o.PLL.PLLSource=RCC_PLLSOURCE_HSE;o.PLL.PLLM=5;o.PLL.PLLN=160;o.PLL.PLLP=2;o.PLL.PLLQ=4;o.PLL.PLLR=2;o.PLL.PLLRGE=RCC_PLL1VCIRANGE_2;o.PLL.PLLVCOSEL=RCC_PLL1VCOWIDE;o.PLL.PLLFRACN=0;if(HAL_RCC_OscConfig(&o)!=HAL_OK)Error_Handler();c.ClockType=RCC_CLOCKTYPE_SYSCLK|RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_D1PCLK1|RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2|RCC_CLOCKTYPE_D3PCLK1;c.SYSCLKSource=RCC_SYSCLKSOURCE_PLLCLK;c.SYSCLKDivider=RCC_SYSCLK_DIV1;c.AHBCLKDivider=RCC_HCLK_DIV2;c.APB3CLKDivider=RCC_APB3_DIV2;c.APB1CLKDivider=RCC_APB1_DIV2;c.APB2CLKDivider=RCC_APB2_DIV2;c.APB4CLKDivider=RCC_APB4_DIV2;if(HAL_RCC_ClockConfig(&c,FLASH_LATENCY_4)!=HAL_OK)Error_Handler();RCC_PeriphCLKInitTypeDef pclk={0};pclk.PeriphClockSelection=RCC_PERIPHCLK_ADC|RCC_PERIPHCLK_FDCAN;pclk.FdcanClockSelection=RCC_FDCANCLKSOURCE_PLL2;pclk.PLL2.PLL2M=5U;pclk.PLL2.PLL2N=64U;pclk.PLL2.PLL2P=8U;pclk.PLL2.PLL2Q=4U;pclk.PLL2.PLL2R=2U;pclk.PLL2.PLL2RGE=RCC_PLL2VCIRANGE_2;pclk.PLL2.PLL2VCOSEL=RCC_PLL2VCOWIDE;pclk.PLL2.PLL2FRACN=0U;pclk.AdcClockSelection=RCC_ADCCLKSOURCE_PLL2;if(HAL_RCCEx_PeriphCLKConfig(&pclk)!=HAL_OK){g_boot_fault_code=0xDA08U;g_boot_hal_status=HAL_ERROR;Error_Handler();}}
 static void GPIO_Init(void){GPIO_InitTypeDef g={0};__HAL_RCC_GPIOA_CLK_ENABLE();g.Pin=GPIO_PIN_2;g.Mode=GPIO_MODE_INPUT;g.Pull=GPIO_NOPULL;g.Speed=GPIO_SPEED_FREQ_HIGH;HAL_GPIO_Init(GPIOA,&g);}
-static void DMA_Init(void){__HAL_RCC_DMA1_CLK_ENABLE();HAL_NVIC_SetPriority(DMA1_Stream0_IRQn,2,0);HAL_NVIC_EnableIRQ(DMA1_Stream0_IRQn);HAL_NVIC_SetPriority(DMA1_Stream1_IRQn,2,0);HAL_NVIC_EnableIRQ(DMA1_Stream1_IRQn);HAL_NVIC_SetPriority(DMA1_Stream2_IRQn,2,0);HAL_NVIC_EnableIRQ(DMA1_Stream2_IRQn);HAL_NVIC_SetPriority(DMA1_Stream3_IRQn,2,0);HAL_NVIC_EnableIRQ(DMA1_Stream3_IRQn);HAL_NVIC_SetPriority(DMA1_Stream4_IRQn,2,0);HAL_NVIC_EnableIRQ(DMA1_Stream4_IRQn);HAL_NVIC_SetPriority(DMA1_Stream5_IRQn,6,0);HAL_NVIC_EnableIRQ(DMA1_Stream5_IRQn);}
-static void UART_Init(UART_HandleTypeDef*u,USART_TypeDef*i,uint32_t baud){u->Instance=i;u->Init.BaudRate=baud;u->Init.WordLength=UART_WORDLENGTH_8B;u->Init.StopBits=UART_STOPBITS_1;u->Init.Parity=UART_PARITY_NONE;u->Init.Mode=UART_MODE_TX_RX;u->Init.HwFlowCtl=UART_HWCONTROL_NONE;u->Init.OverSampling=UART_OVERSAMPLING_16;u->Init.OneBitSampling=UART_ONE_BIT_SAMPLE_DISABLE;u->Init.ClockPrescaler=UART_PRESCALER_DIV1;if(HAL_UART_Init(u)!=HAL_OK){g_boot_hal_status=HAL_ERROR;g_boot_fault_code=(i==USART2)?0xE202U:((i==USART3)?0xE303U:((i==USART6)?0xE606U:((i==UART8)?0xE808U:0xE101U)));Error_Handler();}}
+static void DMA_Init(void){__HAL_RCC_DMA1_CLK_ENABLE();HAL_NVIC_SetPriority(DMA1_Stream0_IRQn,2,0);HAL_NVIC_EnableIRQ(DMA1_Stream0_IRQn);HAL_NVIC_SetPriority(DMA1_Stream1_IRQn,2,0);HAL_NVIC_EnableIRQ(DMA1_Stream1_IRQn);HAL_NVIC_SetPriority(DMA1_Stream2_IRQn,2,0);HAL_NVIC_EnableIRQ(DMA1_Stream2_IRQn);HAL_NVIC_SetPriority(DMA1_Stream4_IRQn,2,0);HAL_NVIC_EnableIRQ(DMA1_Stream4_IRQn);HAL_NVIC_SetPriority(DMA1_Stream5_IRQn,6,0);HAL_NVIC_EnableIRQ(DMA1_Stream5_IRQn);}
+static void UART_Init(UART_HandleTypeDef*u,USART_TypeDef*i,uint32_t baud){u->Instance=i;u->Init.BaudRate=baud;u->Init.WordLength=UART_WORDLENGTH_8B;u->Init.StopBits=UART_STOPBITS_1;u->Init.Parity=UART_PARITY_NONE;u->Init.Mode=UART_MODE_TX_RX;u->Init.HwFlowCtl=UART_HWCONTROL_NONE;u->Init.OverSampling=UART_OVERSAMPLING_16;u->Init.OneBitSampling=UART_ONE_BIT_SAMPLE_DISABLE;u->Init.ClockPrescaler=UART_PRESCALER_DIV1;if(HAL_UART_Init(u)!=HAL_OK){g_boot_hal_status=HAL_ERROR;g_boot_fault_code=(i==USART2)?0xE202U:((i==USART3)?0xE303U:((i==USART6)?0xE606U:0xE101U));Error_Handler();}}
 static void IWDG_Init(void){hiwdg1.Instance=IWDG1;hiwdg1.Init.Prescaler=IWDG_PRESCALER_64;hiwdg1.Init.Window=4095;hiwdg1.Init.Reload=2000;if(HAL_IWDG_Init(&hiwdg1)!=HAL_OK)Error_Handler();}
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *u)
 {

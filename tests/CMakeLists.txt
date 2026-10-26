@@ -41,8 +41,6 @@ host_test(test_sensors test_sensors.c ${APP}/drivers/yb_mra02/yb_mra02.c
   ${APP}/drivers/chassis_can/chassis_can.c)
 host_test(test_physical_wheel test_physical_wheel.c ${APP}/drivers/wheel_speed/physical_wheel_speed.c)
 target_compile_definitions(test_physical_wheel PRIVATE WHEEL_SPEED_HOST_TEST)
-host_test(test_soft_uart test_soft_uart.c ../Core/Src/soft_uart_imu2.c)
-target_include_directories(test_soft_uart BEFORE PRIVATE soft_uart_stubs)
 
 host_test(test_debug test_debug.c ${APP}/runtime/fusion_debug.c)
 target_compile_definitions(test_debug PRIVATE FUSION_FAULT_INJECTION_ENABLE=1)

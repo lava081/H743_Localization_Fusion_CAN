@@ -102,10 +102,10 @@ static void test_imu(void)
   yb_mra02_context_poll(&c, 51U);
   assert(!c.sample.raw_valid && c.sample.state == SENSOR_TIMEOUT);
   yb_mra02_init();
-  imu2_context.sample.raw_valid = true;
-  imu2_context.stats.valid_frame_count = 22U;
+  imu1_context.sample.raw_valid = true;
+  imu1_context.stats.valid_frame_count = 22U;
   yb_mra02_init();
-  assert(!imu2_context.sample.raw_valid && imu2_context.stats.valid_frame_count == 0U && imu2_state.state == SENSOR_OFFLINE);
+  assert(!imu1_context.sample.raw_valid && imu1_context.stats.valid_frame_count == 0U && imu1_state.state == SENSOR_OFFLINE);
   /* Fixed-size parser must tolerate arbitrary byte streams and oversized lengths. */
   uint32_t rng = 42U;
   for (uint32_t i = 0U; i < 20000U; i++) {

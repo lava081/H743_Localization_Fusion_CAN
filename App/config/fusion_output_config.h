@@ -9,10 +9,4 @@
 #define FUSION_DEBUG_OUTPUT_ENABLE 0
 #endif
 
-/* IMU2 software UART is diagnostic only, never selected by fusion. At 115200
- * it can consume >100k timer IRQ/s. Enable explicitly only after timing tests. */
-#ifndef FUSION_IMU2_SOFT_UART_ENABLE
-#define FUSION_IMU2_SOFT_UART_ENABLE 0
-#endif
-
 #endif

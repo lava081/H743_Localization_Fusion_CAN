@@ -648,7 +648,20 @@ static void obs_rx(fixture_t *f,uint8_t flags,uint16_t type,uint16_t station,uin
 }
 static void test_rtcm_observation(void)
 {
-  fixture_t f;unsigned before;obs_start(&f);gnss_rtcm_observation_t *o=&f.relay.rtcm_observation;
+  fixture_t f;unsigned before;
+  /* Normal init never enables the optional receiver-B RAM observation, even
+   * with exact ready proof and elapsed delay/window. Explicit arm tests follow. */
+  prove(&f,0,1);
+  f.relay.receiver[1].receiver_uart=1;
+  before=f.calls;
+  for(unsigned i=0;i<4;i++) {
+    f.now+=GNSS_RTCM_OBSERVE_DELAY_US+GNSS_RTCM_OBSERVE_WINDOW_US;
+    obs_service(&f);
+    assert(f.relay.rtcm_observation.state==GNSS_RTCM_OBS_DISABLED);
+    assert(!f.relay.rtcm_observation.may_be_enabled && !f.relay.rtcm_observation.baseline_verified);
+    assert(f.calls==before);
+  }
+  obs_start(&f);gnss_rtcm_observation_t *o=&f.relay.rtcm_observation;
   assert(sizeof(*o)<=640 && sizeof(o->slots)/sizeof(o->slots[0])==9);
   obs_rx(&f,4,1074,0,0);obs_rx(&f,2,1074,0,0);obs_rx(&f,0,1074,0,0);
   assert(o->slots[2].seen==3 && o->slots[2].used==1 && o->slots[2].not_used==1 && o->slots[2].unknown==1);

@@ -99,7 +99,7 @@ make test-sanitize BUILD=build/validation
 python3 tests/test_host_contract.py --replay build/validation/host/test_navigation_replay --host-repository /path/to/yinxicar-tree-support
 ```
 
-仅调试固件包含带 60 秒最大租期的 SWD GNSS 屏蔽邮箱；正式固件不存在该可写符号。使用方式见协议文档。默认禁用不参与融合的第二路 IMU 软串口，以避免约十万次/秒的潜在定时中断；启用前需实测采样抖动与 MCU 负载。
+仅调试固件包含带 60 秒最大租期的 SWD GNSS 屏蔽邮箱；正式固件不存在该可写符号。使用方式见协议文档。现有单路 IMU 由 USART6 硬件 UART/DMA 接收；源码仅保留该路采集、解析与融合，不配置 PE2/PE3、EXTI3 或 TIM6 软件串口资源。
 
 ## 部署与失败处置
 

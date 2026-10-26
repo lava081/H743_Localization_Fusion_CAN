@@ -31,9 +31,7 @@ typedef struct {
   uint32_t last_byte_ms;
 } yb_mra02_context_t;
 extern yb_mra02_context_t imu1_context;
-extern yb_mra02_context_t imu2_context;
 extern imu_state_t imu1_state;
-extern imu_state_t imu2_state;
 
 void yb_mra02_init(void);
 void yb_mra02_set_clock(sensor_clock_fn_t clock);

@@ -15,8 +15,8 @@
 #define G 9.80665F
 #define PI 3.14159265358979323846F
 
-yb_mra02_context_t imu1_context, imu2_context;
-imu_state_t imu1_state, imu2_state;
+yb_mra02_context_t imu1_context;
+imu_state_t imu1_state;
 static sensor_clock_fn_t event_clock;
 static uint32_t source_epoch_generation;
 void yb_mra02_set_clock(sensor_clock_fn_t clock){event_clock=clock;}
@@ -196,9 +196,7 @@ const yb_mra02_stats_t *yb_mra02_get_stats(const yb_mra02_context_t *c) { return
 void yb_mra02_init(void)
 {
   yb_mra02_context_init(&imu1_context);
-  yb_mra02_context_init(&imu2_context);
   imu1_state = (imu_state_t){ .sample = imu1_context.sample, .state = SENSOR_OFFLINE };
-  imu2_state = (imu_state_t){ .sample = imu2_context.sample, .state = SENSOR_OFFLINE };
 }
 void yb_mra02_rx_byte(uint8_t byte, uint32_t now)
 {
