@@ -17,6 +17,14 @@ typedef struct {
   int32_t support_tai_minus_utc;
   uint8_t support_valid,ls_seen;
   uint32_t ls_tow_ms;
+  /* Bounded RAM diagnostics, including rejected packets; not a time witness.
+   * Disposition: 0 observed,1 accepted,2 duplicate,3 backward,4 candidate,
+   * 5 startup resynchronised,6 invalid iTOW. No wire protocol fields change. */
+  uint64_t ls_raw_received_us,ls_candidate_received_us;
+  uint32_t ls_raw_tow_ms,ls_raw_count,ls_resync_count,ls_candidate_tow_ms;
+  int32_t ls_candidate_current_ls,ls_candidate_event_seconds;
+  uint8_t ls_raw_version,ls_raw_valid_flags,ls_raw_current_ls,ls_raw_change;
+  uint8_t ls_raw_disposition,ls_candidate_seen,ls_resync_pending,ls_reference_qualified;
 } gnss_time_decode_t;
 void gnss_time_decode_init(void);
 void gnss_time_decode_observe(f9p_id_t,uint8_t,uint8_t,const uint8_t *,uint16_t,uint64_t,uint8_t,uint32_t);

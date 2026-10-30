@@ -222,10 +222,15 @@ int mcu_time_ref_label_next(mcu_time_ref_t *s,uint64_t rx,int64_t tai,uint32_t e
   /* TP may have been received before a later PVT completes its proof. The
    * stored event timestamp is not a backwards counter observation. */
   if(!s->pps_seen || rx>=s->last_edge_us)mcu_time_ref_expire(s,rx);
+  /* Before an integer seed and qualified support, no absolute label can be
+   * consumed. In particular an unset offset (zero) is not a locked context
+   * against which TIM-TP's real offset may trigger SOURCE_RESET. Support/PPS
+   * invalidation above still runs; labels never create or renew qualification. */
+  if(!s->tai_valid || !supported(s,rx))return 0;
   if(s->support_seen && (epoch!=s->source_epoch || offset!=s->tai_minus_utc_s || leap!=0)) {
     mcu_time_ref_invalidate(s,MCU_TIME_REASON_SOURCE_RESET);return 0;
   }
-  if(!s->tai_valid || !supported(s,rx) || tai<=0 || tai%NS_PER_SECOND ||
+  if(tai<=0 || tai%NS_PER_SECOND ||
       !gps_seq || !tp_seq || tp_seq<=s->timtp_sequence)return 0;
   /* Old valid labels, including labels no longer retained, neither refresh
    * diagnostic sequences nor modify the seed/reference epochs. */

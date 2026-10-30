@@ -38,6 +38,40 @@ static void reject(f9p_id_t id,uint32_t reason)
   states[id].rejected++;states[id].support_valid=0;
   if(id==F9P_A && reference)mcu_time_ref_invalidate(reference,reason);
 }
+static int navigation_utc_cohort(const gnss_time_decode_t *s,uint64_t now)
+{
+  if(!s->gps_valid || !s->leap_offset_valid || !s->pvt_utc_valid ||
+      s->pvt_tow_ms!=s->tow_ms || !fresh(now,s->gps_received_us) ||
+      !fresh(now,s->pvt_received_us))return 0;
+  int64_t delta=s->gps_tai_ns-(int64_t)(s->gps_minus_utc+19)*INT64_C(1000000000)-s->pvt_utc_ns;
+  return delta>=-200000 && delta<=200000;
+}
+static int try_ls_resync(gnss_time_decode_t *s,uint64_t now)
+{
+  if(!s->ls_resync_pending)return 0;
+  if(!fresh(now,s->ls_candidate_received_us)) {s->ls_resync_pending=0;return 0;}
+  if(s->ls_reference_qualified || (s->ls_valid && s->ls_event_valid) ||
+      !navigation_utc_cohort(s,now) || s->ls_candidate_tow_ms!=s->tow_ms ||
+      s->ls_candidate_current_ls!=s->gps_minus_utc)return 0;
+  /* A cold-start invalid iTOW never established an ordering reference. A
+   * fresh, independently matched UTC epoch may replace it once. Keep the
+   * candidate's original receive time; replays cannot renew its lifetime. */
+  s->ls_seen=1;s->ls_tow_ms=s->ls_candidate_tow_ms;
+  s->leap_received_us=s->ls_candidate_received_us;
+  s->current_ls=s->ls_candidate_current_ls;s->leap_event_seconds=s->ls_candidate_event_seconds;
+  s->ls_valid=1;s->ls_event_valid=1;s->leap_state=0;
+  s->ls_reference_qualified=1;s->ls_resync_pending=0;
+  s->ls_resync_count++;s->ls_raw_disposition=5;return 1;
+}
+static void accept_ls(gnss_time_decode_t *s,const uint8_t *p,uint64_t rx)
+{
+  s->ls_seen=1;s->ls_tow_ms=wire_v3_read_u32(p);
+  s->leap_received_us=rx;s->current_ls=signed8(p[9]);s->leap_event_seconds=signed32(p+12);
+  int32_t change=signed8(p[11]);s->ls_valid=p[4]==0 && (p[23]&1U) && !(p[23]&0xfcU);
+  s->ls_event_valid=(p[23]&2U)!=0;s->leap_state=(change>=-1 && change<=1)?(int16_t)change:2;
+  if(s->leap_state==2)s->ls_valid=0;
+  s->ls_raw_disposition=1;
+}
 static void try_arm(f9p_id_t id,uint64_t now)
 {
   gnss_time_decode_t *s=&states[id];const uint8_t *p=s->tp_payload;
@@ -95,16 +129,41 @@ void gnss_time_decode_observe(f9p_id_t id,uint8_t cls,uint8_t msg,const uint8_t 
     if(!s->pvt_utc_valid)s->support_valid=0;
   } else if(cls==1 && msg==0x26 && len==24) {
     uint32_t ls_tow=wire_v3_read_u32(p);
-    if(ls_tow>=604800000U){s->support_valid=0;s->rejected++;return;}
+    s->ls_raw_received_us=rx;s->ls_raw_tow_ms=ls_tow;s->ls_raw_count++;
+    s->ls_raw_version=p[4];s->ls_raw_valid_flags=p[23];
+    s->ls_raw_current_ls=p[9];s->ls_raw_change=p[11];s->ls_raw_disposition=0;
+    if(ls_tow>=604800000U){s->support_valid=0;s->rejected++;s->ls_resync_pending=0;s->ls_raw_disposition=6;return;}
+    if(p[4]!=0 || p[23]!=3 || signed8(p[11])!=0 ||
+        (s->leap_offset_valid && signed8(p[9])!=s->gps_minus_utc))s->ls_resync_pending=0;
     if(s->ls_seen) {
       uint32_t advance=(ls_tow+604800000U-s->ls_tow_ms)%604800000U;
-      if(!advance || advance>=302400000U){s->duplicates++;return;}
-    }
-    s->ls_seen=1;s->ls_tow_ms=ls_tow;
-    s->leap_received_us=rx;s->current_ls=signed8(p[9]);s->leap_event_seconds=signed32(p+12);
-    int32_t change=signed8(p[11]);s->ls_valid=p[4]==0 && (p[23]&1U) && !(p[23]&0xfcU);
-    s->ls_event_valid=(p[23]&2U)!=0;s->leap_state=(change>=-1 && change<=1)?(int16_t)change:2;
-    if(s->leap_state==2)s->ls_valid=0;
+      if(!advance){s->duplicates++;s->ls_raw_disposition=2;return;}
+      if(advance>=302400000U) {
+        s->ls_raw_disposition=3;
+        /* Only unqualified startup state can acquire a fresh LS epoch from
+         * independently valid navigation UTC. Keep one candidate across
+         * packet ordering; candidates must be new and at most the next GPS
+         * second, with the original receive time and unchanged validity gate. */
+        uint32_t ahead=(ls_tow+604800000U-s->tow_ms)%604800000U;
+        uint32_t candidate_advance=(ls_tow+604800000U-s->ls_candidate_tow_ms)%604800000U;
+        if(!s->ls_reference_qualified && (!s->ls_valid || !s->ls_event_valid) &&
+            p[4]==0 && p[23]==3 && signed8(p[11])==0 &&
+            s->gps_valid && s->leap_offset_valid && fresh(rx,s->gps_received_us) &&
+            signed8(p[9])==s->gps_minus_utc && ahead<=1000U &&
+            (!s->ls_candidate_seen || (candidate_advance && candidate_advance<302400000U))) {
+          s->ls_candidate_tow_ms=ls_tow;s->ls_candidate_received_us=rx;
+          s->ls_candidate_current_ls=signed8(p[9]);s->ls_candidate_event_seconds=signed32(p+12);
+          s->ls_candidate_seen=1;s->ls_resync_pending=1;s->ls_raw_disposition=4;
+        }
+        if(!try_ls_resync(s,rx)) {
+          s->duplicates++;
+          if(s->ls_reference_qualified) {
+            s->ls_valid=0;reject(id,MCU_TIME_REASON_TIME_JUMP);
+          }
+          return;
+        }
+      } else accept_ls(s,p,rx);
+    } else accept_ls(s,p,rx);
     if(!s->ls_valid || !s->ls_event_valid || s->leap_state ||
         (s->leap_offset_valid && s->current_ls!=s->gps_minus_utc))s->support_valid=0;
   } else if(cls==0x0d && msg==1 && len==16) {
@@ -124,6 +183,10 @@ void gnss_time_decode_observe(f9p_id_t id,uint8_t cls,uint8_t msg,const uint8_t 
     }
     memcpy(s->tp_payload,p,16);s->tp_bound=0;s->tp_sequence++;s->tp_received_us=rx;s->have_tp=1;
   }
+  (void)try_ls_resync(s,rx);
+  if(s->ls_seen && s->ls_valid && s->ls_event_valid && !s->leap_state &&
+      s->ls_tow_ms==s->tow_ms && s->current_ls==s->gps_minus_utc &&
+      fresh(rx,s->leap_received_us) && navigation_utc_cohort(s,rx))s->ls_reference_qualified=1;
   /* Do not revoke on a new TIMEGPS arriving before the matching PVT. Only a
    * complete cross-checked cohort extends the previous independent deadline. */
   if(!s->leap_offset_valid || (s->support_valid &&

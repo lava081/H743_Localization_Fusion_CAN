@@ -245,6 +245,41 @@ static void absolute_labels_and_nonrenewal(void)
   }
   cases++;
 }
+static void unqualified_labels_preserve_acquisition(void)
+{
+  mcu_time_ref_t s;mcu_time_ref_init(&s,7);
+  /* Live failure: source is known but no complete UTC cohort exists yet.
+   * Its unset offset is zero; valid TIM-TP labels carry TAI-UTC=37. Those
+   * unusable labels must not repeatedly revoke every collected PPS triplet. */
+  mcu_time_ref_support_t p=proof(10000000);p.qualified=0;p.tai_minus_utc_s=0;
+  mcu_time_ref_support(&s,0,&p);
+  for(unsigned pulse=0;pulse<5;++pulse) {
+    assert(!mcu_time_ref_pps(&s,(uint64_t)pulse*1000000,pulse,0));
+    uint32_t reference=s.reference_epoch,mapping=s.mapping_epoch;
+    uint64_t revision=s.map_sequence,deadline=s.support_expires_tick_us;
+    uint8_t captures=s.captures_used;
+    assert(!mcu_time_ref_label_next(&s,(uint64_t)pulse*1000000+100000,
+      TAI+(int64_t)(pulse+1)*NS,11,pulse+1,pulse+1,37,1,0,42,1));
+    assert(s.reference_epoch==reference && s.mapping_epoch==mapping && s.map_sequence==revision);
+    assert(s.captures_used==captures && s.support_expires_tick_us==deadline);
+    assert(s.state==MCU_TIME_ACQUIRING && !s.tai_valid && !s.utc_valid && !s.pending);
+    assert(!s.integer_contract_verified && !s.qerr_valid && !s.uncertainty_known && !s.rate_bound_known);
+  }
+  /* Even with qualified support, a label cannot precede the actual integer
+   * seed. In particular it cannot retire that seed while awaiting its edge. */
+  begin(&s);assert(seed(&s,1600000,1500000));
+  uint32_t reference=s.reference_epoch,mapping=s.mapping_epoch;
+  uint64_t revision=s.map_sequence,high=s.seed_highwater_us;
+  assert(!mcu_time_ref_label_next(&s,1700000,TAI+NS,12,1,1,38,1,1,42,1));
+  assert(s.pending && !s.tai_valid && s.reference_epoch==reference && s.mapping_epoch==mapping);
+  assert(s.map_sequence==revision && s.seed_highwater_us==high && s.captures_used==2);
+  assert(mcu_time_ref_pps(&s,2000000,2,0));
+  assert(s.tai_valid && s.utc_valid && s.integer_contract_verified);
+  /* The identical context mismatch after real lock still revokes promptly. */
+  assert(!mcu_time_ref_label_next(&s,2100000,TAI+NS,12,2,2,38,1,1,42,1));
+  revoked(&s);assert(s.reason_flags==MCU_TIME_REASON_SOURCE_RESET);
+  cases++;
+}
 static void positive_reference_projection(void)
 {
   mcu_time_ref_t s;mcu_time_ref_init(&s,7);
@@ -428,7 +463,7 @@ int main(void)
   startup_and_absolute_arithmetic();ordinary_seed_and_continuation();
   seed_after_following_edge();same_second_closed_interval();middle_quarter_guard();
   period_and_capture_faults();seed_replay_and_ttl();support_and_epoch_gates();
-  freshness_and_expiry();absolute_labels_and_nonrenewal();positive_reference_projection();semantic_state_revisions();counter_and_sequence_wrap();
+  freshness_and_expiry();absolute_labels_and_nonrenewal();unqualified_labels_preserve_acquisition();positive_reference_projection();semantic_state_revisions();counter_and_sequence_wrap();
   label_ordering();arithmetic_limits();gps_epoch_seed_domain();
   printf("mcu time: %u groups passed (production PPS integer seed, support, nonrenewal, absolute labels, overflow/wrap)\n",cases);
   return 0;
