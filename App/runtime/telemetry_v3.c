@@ -164,6 +164,11 @@ void telemetry_v3_gnss_pvt(wire_payload_gnss_pvt_t *v,const gnss_sample_t *s,
     .receive_time_valid=seen && s->receive_time_valid};
 }
 
+uint32_t telemetry_v3_collector_capabilities(uint8_t rx_dma_available)
+{
+  return 2U | (rx_dma_available?1U:0U);
+}
+
 void telemetry_v3_raw_imu(wire_payload_raw_imu_t *v,const imu_sample_t *s,uint32_t counter,uint32_t now)
 {
   uint8_t seen=s->raw_sequence!=0;

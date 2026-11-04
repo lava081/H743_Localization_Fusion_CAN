@@ -34,8 +34,11 @@ CRC32C(4B LE)，整体COBS并以零分隔。raw容量768B、wire容量774B，所
 HELLO及真实接收器/运行时健康诊断1Hz；旧融合kind仅保留schema用于历史解码。
 所有报告序列在编码/准入前消耗，队满也可被对端识别为缺失。POSE kind11未启用。
 
-HELLO含UID、build、线速和时钟来源。完整128bit随机nonce来自最多10ms、带轮询次数上限的
-硬件RNG；失败boot_valid=0，不使用UID/tick伪造随机值，也不停止采集。counter epoch改变时
+HELLO含UID、build、线速和时钟来源。
+HELLO capabilities bit0=主机RX DMA、bit1=collector-only；当前固件报告3或2。主机必须
+核对bit1，不能把旧融合固件仅因桥接进程处于raw-only模式就声明为collector-only。
+完整128bit随机nonce来自最多10ms、带轮询次数上限的硬件RNG；失败boot_valid=0，
+不使用UID/tick伪造随机值，也不停止采集。counter epoch改变时
 nonce旋转、待发帧清除，保留已经物理在途的一帧；旧完成不能满足新会话门控。
 新HELLO随后CLOCK_REF都必须HAL物理发送完成，才接纳probe。重复nonce/旧seq不续期。
 

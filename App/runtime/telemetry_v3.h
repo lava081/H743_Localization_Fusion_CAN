@@ -12,6 +12,8 @@
 #include "mcu_time_ref.h"
 #include "zed_f9p.h"
 #include "physical_wheel_speed.h"
+/* HELLO bit0 retains RX-DMA availability; bit1 identifies collector firmware. */
+uint32_t telemetry_v3_collector_capabilities(uint8_t rx_dma_available);
 void telemetry_v3_raw_imu(wire_payload_raw_imu_t *,const imu_sample_t *,uint32_t,uint32_t);
 void telemetry_v3_raw_wheel(wire_payload_raw_wheel_t *,const PhysicalWheelSpeed *,uint32_t,uint32_t);
 void telemetry_v3_gnss_pvt(wire_payload_gnss_pvt_t *,const gnss_sample_t *,const zed_f9p_stats_t *,uint16_t,uint32_t,uint32_t);

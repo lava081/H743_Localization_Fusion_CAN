@@ -7,6 +7,14 @@
 static uint64_t imu_test_clock(void){return 1234567;}
 static void collector_raw_test(void)
 {
+  assert(telemetry_v3_collector_capabilities(0)==2U);
+  assert(telemetry_v3_collector_capabilities(1)==3U);
+  wire_payload_hello_t hello={.build="collector-test",
+    .capabilities=telemetry_v3_collector_capabilities(1)},hello_read;
+  uint8_t hello_bytes[WIRE_PAYLOAD_HELLO_BYTES];
+  size_t hello_n=wire_schema_encode_hello(hello_bytes,sizeof(hello_bytes),&hello);
+  assert(hello_n&&wire_schema_decode_hello(hello_bytes,hello_n,&hello_read));
+  assert(hello_read.capabilities==3U); /* Actual wire preserves both role and DMA. */
   /* Actual parser -> raw snapshot: original axes and SI units survive without
    * a heading reference, calibration observer, wheel selection or fusion. */
   yb_mra02_context_t c;yb_mra02_context_init(&c);yb_mra02_set_clock(imu_test_clock);

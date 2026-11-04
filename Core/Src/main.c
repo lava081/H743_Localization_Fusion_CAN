@@ -651,7 +651,8 @@ static void Hello_Report(void)
 {
   wire_payload_hello_t v={.boot_valid=wire_session.boot_valid,.build=FUSION_BUILD_ID,
     .uart_baud=RUNTIME_UART_BAUD,.tick_hz=pps_pa15_clock_ready()?1000000U:0U,
-    .capabilities=huart1.hdmarx?1U:0U,.clock_provenance=pps_pa15_clock_ready()?1U:0U,.init_status=can_boot_status};
+    .capabilities=telemetry_v3_collector_capabilities(huart1.hdmarx!=0),
+    .clock_provenance=pps_pa15_clock_ready()?1U:0U,.init_status=can_boot_status};
   uint32_t uid[3]={HAL_GetUIDw0(),HAL_GetUIDw1(),HAL_GetUIDw2()};
   for(unsigned i=0;i<3;++i)wire_v3_write_u32(v.device_uid+4U*i,uid[i]);
   WIRE_REPORT(HELLO,hello,v);

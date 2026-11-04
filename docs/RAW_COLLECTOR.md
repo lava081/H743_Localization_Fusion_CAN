@@ -5,6 +5,9 @@ pipeline、gyro observer、DR、轮速选择或融合位置/航向输出。旧�
 不会在原始观测缺失或Jetson故障时启动。源码未烧录，未作车辆或代表性负载验收。
 
 唯一协议源仍为主工程`protocol/h743/v3/h743.proto`；全部C/C++/Python副本由其生成。
+HELLO capabilities bit1（0x2）明确声明固件为collector-only，bit0（0x1）仍表示主机RX DMA
+可用；本固件分别报告3或2。接收方不能仅凭自身桥接模式推断旧固件角色，缺bit1时须
+拒绝原始观测/relay资格并报告需要配套collector固件，保留HELLO诊断，不自动回退。
 kind16 GNSS_PVT的含义保持不变，不把MCU融合位置重复输入Jetson。GNSS配置、RTCM/NTRIP
 中继、接收器健康诊断、PPS/probe/coarse seed保留。CAN接收硬件及IRQ配置不变，main不再
 轮询转换CAN车速，不输出selected速度或融合CAN状态。
