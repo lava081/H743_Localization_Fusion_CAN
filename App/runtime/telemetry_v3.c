@@ -140,3 +140,26 @@ void telemetry_v3_heading_diag(wire_payload_heading_diag_t *v,const fusion_headi
     .cal_scale=s->observer_scale,.cal_bias_dps=s->observer_bias_dps,.cal_updates=s->observer_updates,
     .cal_rejected=s->observer_rejected,.cal_window_count=s->observer_count,.cal_stable_intervals=s->observer_stable_intervals};
 }
+
+/* Bounded latest snapshot; raw identity never advances on report/timeout. */
+void telemetry_v3_gnss_pvt(wire_payload_gnss_pvt_t *v,const gnss_sample_t *s,
+  const zed_f9p_stats_t *d,uint16_t source,uint32_t counter,uint32_t now)
+{
+  uint8_t seen=s->source_sequence!=0;
+  uint32_t age=seen?(uint32_t)(now-s->timestamp_ms):UINT32_MAX;
+  uint8_t valid=seen && d->pvt_valid && s->state==SENSOR_ONLINE && age<=ZED_F9P_DATA_MAX_AGE_MS;
+  *v=(wire_payload_gnss_pvt_t){.source_id=source,.counter_epoch=counter,
+    .source_epoch=s->source_epoch,.source_sequence=s->source_sequence,.itow_ms=seen?s->itow_ms:0,
+    .received_tick_us=s->receive_tick_us,.receive_age_ms=age,
+    .latitude_deg=seen?s->latitude_deg:NAN,.longitude_deg=seen?s->longitude_deg:NAN,
+    .ellipsoid_height_m=seen?s->ellipsoid_height_m:NAN,
+    .velocity_east_mps=seen?s->velocity_east_mps:NAN,.velocity_north_mps=seen?s->velocity_north_mps:NAN,
+    .velocity_up_mps=seen?-s->velocity_down_mps:NAN,
+    .horizontal_accuracy_m=seen?s->horizontal_accuracy_m:NAN,
+    .vertical_accuracy_m=seen?s->vertical_accuracy_m:NAN,
+    .speed_accuracy_mps=seen?s->velocity_accuracy_mps:NAN,
+    .fix_type=d->fix_type,.rtk_status=d->rtk_state,.num_sv=d->num_sv,
+    .fix_ok=d->gnss_fix_ok,.differential=d->diff_soln,.position_valid=valid,
+    .velocity_valid=valid && s->velocity_vector_valid,
+    .receive_time_valid=seen && s->receive_time_valid};
+}

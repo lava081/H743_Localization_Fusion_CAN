@@ -32,6 +32,7 @@ typedef struct {
   uint8_t receive_time_valid;
   double latitude_deg, longitude_deg;
   float height_m;
+  double ellipsoid_height_m; /* Raw NAV-PVT height, distinct from business hMSL. */
   float horizontal_accuracy_m, vertical_accuracy_m;
   float heading_deg, ground_speed_mps; float velocity_accuracy_mps;
   float velocity_north_mps, velocity_east_mps, velocity_down_mps;

@@ -125,7 +125,7 @@ static int Wire_Send(uint8_t kind,const uint8_t *payload,size_t length,wire_v3_h
 
 static volatile uint32_t usart1_tx_error;
 
-static void Wheel_Report(uint32_t);static void SystemClock_Config(void);static void GPIO_Init(void);static void DMA_Init(void);static void UART_Init(UART_HandleTypeDef*,USART_TypeDef*,uint32_t);static void IWDG_Init(void);static void IMU_Consume(uint32_t);static void F9P_Consume(f9p_id_t,uint32_t);static void F9P_Diag_Report(uint32_t);static void RTK_Diag_Report(uint32_t);static void Wheel_Sample_1ms(uint32_t);static void Localization_Report(void);
+static void Gnss_Pvt_Report(uint32_t);static void Wheel_Report(uint32_t);static void SystemClock_Config(void);static void GPIO_Init(void);static void DMA_Init(void);static void UART_Init(UART_HandleTypeDef*,USART_TypeDef*,uint32_t);static void IWDG_Init(void);static void IMU_Consume(uint32_t);static void F9P_Consume(f9p_id_t,uint32_t);static void F9P_Diag_Report(uint32_t);static void RTK_Diag_Report(uint32_t);static void Wheel_Sample_1ms(uint32_t);static void Localization_Report(void);
 
 /* Queue ownership stays in main; ISR never copies payloads or starts a retry. */
 static __attribute__((noinline)) void USART1_TxService(uint32_t now)
@@ -306,6 +306,7 @@ int main(void)
   Hello_Report();
   uint32_t start = HAL_GetTick();
   uint32_t next_wheel=start+10U, next_fusion=start+10U, next_localization=start+50U;
+  uint32_t next_gnss_pvt=start+35U;
   uint32_t next_wheel_report=start+15U, next_f9p=start+225U, next_rtk=start+325U;
   uint32_t next_time=start+725U, next_audit=start+525U, next_heading_diag=start+125U;
   uint32_t next_dual=start+425U, next_runtime=start+625U, next_alive=start+825U, next_nav=start+925U;
@@ -363,6 +364,7 @@ int main(void)
        runtime_due(now,&next,period,&report_skipped)) { call; report_generated=1; } \
 } while(0)
     DUE_REPORT(next_wheel_report,50U,WHEEL,Wheel_Report(now));
+    DUE_REPORT(next_gnss_pvt,100U,GNSS_PVT,Gnss_Pvt_Report(now));
     DUE_REPORT(next_heading_diag,1000U,HEADING_DIAG,Heading_Diag_Report());
     DUE_REPORT(next_f9p,1000U,F9P_DIAG,F9P_Diag_Report(now));
     DUE_REPORT(next_rtk,1000U,RTK_DIAG,RTK_Diag_Report(now));
@@ -380,6 +382,17 @@ int main(void)
       if(loop_cycles>loop_max_cycles)loop_max_cycles=loop_cycles;
     } else dwt_invalid++;
   }
+}
+
+static void Gnss_Pvt_Report(uint32_t now)
+{
+  static uint8_t receiver_index;
+  f9p_id_t id=receiver_index?F9P_B:F9P_A;
+  wire_payload_gnss_pvt_t v;
+  telemetry_v3_gnss_pvt(&v,zed_f9p_latest(id),zed_f9p_stats(id),
+    receiver_index?11U:10U,mcu_reference.counter_epoch,now);
+  WIRE_REPORT(GNSS_PVT,gnss_pvt,v);
+  receiver_index^=1U;
 }
 
 static void Wheel_Report(uint32_t now)

@@ -8,8 +8,8 @@
 typedef struct { uint16_t size; uint8_t bytes[64]; } wire_blob64_t;
 typedef struct { uint16_t size; uint8_t bytes[128]; } wire_blob128_t;
 #include "wire_pb_codec.h"
-#define WIRE_SCHEMA_SHA256 "63ec776fe6d2927b15ec71c03725e48f9bc51ff38138496c4b66703cd95b7165"
-#define WIRE_PROTO_SHA256 "fe430723b613019a5964e46dedf2a3056031bbc652c6efcba76b823664f5ba2d"
+#define WIRE_SCHEMA_SHA256 "73059fd6799ec2f2ae34e013bd5b57c44908f4a44df24c91ceab2f4e964afffc"
+#define WIRE_PROTO_SHA256 "4f3bb03cbd2b040d11f36a42c576ff9db761990e10d8fbff91e6b54d9d10cab2"
 _Static_assert(sizeof(float)==4 && sizeof(double)==8, "IEEE float width");
 static inline int wire_schema_ascii_valid(const uint8_t *p,size_t n) {
  size_t i=0;
@@ -2162,6 +2162,124 @@ static inline int wire_schema_decode_gnss_relay_close(const uint8_t *in,size_t n
  if(!wire_pb_decode(248,in,n,canonical,sizeof(canonical),&result))return 0;
  return wire_canonical_decode_gnss_relay_close(canonical,result,p);
 }
+#define WIRE_KIND_GNSS_PVT 16U
+#define WIRE_PAYLOAD_GNSS_PVT_BYTES 132U
+#define WIRE_CANONICAL_GNSS_PVT_BYTES 90U
+typedef struct {
+ uint16_t source_id;
+ uint32_t counter_epoch;
+ uint32_t source_epoch;
+ uint64_t source_sequence;
+ uint32_t itow_ms;
+ uint64_t received_tick_us;
+ uint32_t receive_age_ms;
+ double latitude_deg;
+ double longitude_deg;
+ double ellipsoid_height_m;
+ float velocity_east_mps;
+ float velocity_north_mps;
+ float velocity_up_mps;
+ float horizontal_accuracy_m;
+ float vertical_accuracy_m;
+ float speed_accuracy_mps;
+ uint8_t fix_type;
+ uint8_t rtk_status;
+ uint8_t num_sv;
+ uint8_t fix_ok;
+ uint8_t differential;
+ uint8_t position_valid;
+ uint8_t velocity_valid;
+ uint8_t receive_time_valid;
+} wire_payload_gnss_pvt_t;
+static inline int wire_schema_valid_gnss_pvt(const wire_payload_gnss_pvt_t *p) {
+ if(!p)return 0;
+ if(p->source_id!=10U && p->source_id!=11U)return 0;
+ if(p->itow_ms>604799999U)return 0;
+ if(isinf(p->latitude_deg))return 0;
+ if(isinf(p->longitude_deg))return 0;
+ if(isinf(p->ellipsoid_height_m))return 0;
+ if(isinf(p->velocity_east_mps))return 0;
+ if(isinf(p->velocity_north_mps))return 0;
+ if(isinf(p->velocity_up_mps))return 0;
+ if(isinf(p->horizontal_accuracy_m))return 0;
+ if(isinf(p->vertical_accuracy_m))return 0;
+ if(isinf(p->speed_accuracy_mps))return 0;
+ if(p->rtk_status!=0U && p->rtk_status!=1U && p->rtk_status!=2U && p->rtk_status!=3U)return 0;
+ if(p->fix_ok!=0U && p->fix_ok!=1U)return 0;
+ if(p->differential!=0U && p->differential!=1U)return 0;
+ if(p->position_valid!=0U && p->position_valid!=1U)return 0;
+ if(p->velocity_valid!=0U && p->velocity_valid!=1U)return 0;
+ if(p->receive_time_valid!=0U && p->receive_time_valid!=1U)return 0;
+ return 1;
+}
+static inline size_t wire_canonical_encode_gnss_pvt(uint8_t *out,size_t cap,const wire_payload_gnss_pvt_t *p) {
+ if(!out || cap<90U || !wire_schema_valid_gnss_pvt(p))return 0;
+ wire_v3_write_u16(out+0,(uint16_t)p->source_id);
+ wire_v3_write_u32(out+2,(uint32_t)p->counter_epoch);
+ wire_v3_write_u32(out+6,(uint32_t)p->source_epoch);
+ wire_v3_write_u64(out+10,(uint64_t)p->source_sequence);
+ wire_v3_write_u32(out+18,(uint32_t)p->itow_ms);
+ wire_v3_write_u64(out+22,(uint64_t)p->received_tick_us);
+ wire_v3_write_u32(out+30,(uint32_t)p->receive_age_ms);
+ wire_schema_put_f64(out+34,p->latitude_deg);
+ wire_schema_put_f64(out+42,p->longitude_deg);
+ wire_schema_put_f64(out+50,p->ellipsoid_height_m);
+ wire_schema_put_f32(out+58,p->velocity_east_mps);
+ wire_schema_put_f32(out+62,p->velocity_north_mps);
+ wire_schema_put_f32(out+66,p->velocity_up_mps);
+ wire_schema_put_f32(out+70,p->horizontal_accuracy_m);
+ wire_schema_put_f32(out+74,p->vertical_accuracy_m);
+ wire_schema_put_f32(out+78,p->speed_accuracy_mps);
+ out[82]=p->fix_type;
+ out[83]=p->rtk_status;
+ out[84]=p->num_sv;
+ out[85]=p->fix_ok;
+ out[86]=p->differential;
+ out[87]=p->position_valid;
+ out[88]=p->velocity_valid;
+ out[89]=p->receive_time_valid;
+ return 90U;
+}
+static inline int wire_canonical_decode_gnss_pvt(const uint8_t *in,size_t n,wire_payload_gnss_pvt_t *p) {
+ if(!p || n!=90U || !in)return 0;
+ p->source_id=wire_v3_read_u16(in+0);
+ p->counter_epoch=wire_v3_read_u32(in+2);
+ p->source_epoch=wire_v3_read_u32(in+6);
+ p->source_sequence=wire_v3_read_u64(in+10);
+ p->itow_ms=wire_v3_read_u32(in+18);
+ p->received_tick_us=wire_v3_read_u64(in+22);
+ p->receive_age_ms=wire_v3_read_u32(in+30);
+ p->latitude_deg=wire_schema_get_f64(in+34);
+ p->longitude_deg=wire_schema_get_f64(in+42);
+ p->ellipsoid_height_m=wire_schema_get_f64(in+50);
+ p->velocity_east_mps=wire_schema_get_f32(in+58);
+ p->velocity_north_mps=wire_schema_get_f32(in+62);
+ p->velocity_up_mps=wire_schema_get_f32(in+66);
+ p->horizontal_accuracy_m=wire_schema_get_f32(in+70);
+ p->vertical_accuracy_m=wire_schema_get_f32(in+74);
+ p->speed_accuracy_mps=wire_schema_get_f32(in+78);
+ p->fix_type=in[82];
+ p->rtk_status=in[83];
+ p->num_sv=in[84];
+ p->fix_ok=in[85];
+ p->differential=in[86];
+ p->position_valid=in[87];
+ p->velocity_valid=in[88];
+ p->receive_time_valid=in[89];
+ return wire_schema_valid_gnss_pvt(p);
+}
+static inline size_t wire_schema_encode_gnss_pvt(uint8_t *out,size_t cap,const wire_payload_gnss_pvt_t *p) {
+ uint8_t canonical[90]; size_t result=0;
+ if(!wire_schema_valid_gnss_pvt(p))return 0;
+ (void)wire_canonical_encode_gnss_pvt(canonical,sizeof(canonical),p);
+ if(!wire_pb_encode(16,canonical,90,out,cap,&result))return 0;
+ return result;
+}
+static inline int wire_schema_decode_gnss_pvt(const uint8_t *in,size_t n,wire_payload_gnss_pvt_t *p) {
+ uint8_t canonical[90]; size_t result=0;
+ if(!wire_pb_decode(16,in,n,canonical,sizeof(canonical),&result))return 0;
+ return wire_canonical_decode_gnss_pvt(canonical,result,p);
+}
 static inline uint16_t wire_schema_payload_size(uint8_t kind) { switch(kind) {
  case WIRE_KIND_HELLO: return WIRE_PAYLOAD_HELLO_BYTES;
  case WIRE_KIND_LOCALIZATION: return WIRE_PAYLOAD_LOCALIZATION_BYTES;
@@ -2187,5 +2305,6 @@ static inline uint16_t wire_schema_payload_size(uint8_t kind) { switch(kind) {
  case WIRE_KIND_GNSS_GGA: return WIRE_PAYLOAD_GNSS_GGA_BYTES;
  case WIRE_KIND_GNSS_RELAY_STATUS: return WIRE_PAYLOAD_GNSS_RELAY_STATUS_BYTES;
  case WIRE_KIND_GNSS_RELAY_CLOSE: return WIRE_PAYLOAD_GNSS_RELAY_CLOSE_BYTES;
+ case WIRE_KIND_GNSS_PVT: return WIRE_PAYLOAD_GNSS_PVT_BYTES;
  default:return UINT16_MAX; } }
 #endif

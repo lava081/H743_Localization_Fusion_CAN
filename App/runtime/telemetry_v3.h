@@ -10,6 +10,8 @@
 #include "pps_time.h"
 #include "yb_mra02.h"
 #include "mcu_time_ref.h"
+#include "zed_f9p.h"
+void telemetry_v3_gnss_pvt(wire_payload_gnss_pvt_t *,const gnss_sample_t *,const zed_f9p_stats_t *,uint16_t,uint32_t,uint32_t);
 void telemetry_v3_localization(wire_payload_localization_t *,const FusionPose_t *,float,uint8_t,float);
 void telemetry_v3_navigation(wire_payload_nav_diag_t *,uint32_t,const fusion_nav_diag_t *,const fusion_frame_t *,const WheelSpeedData *,const FusionPose_t *,const yb_mra02_stats_t *,uint32_t);
 /*1Hz captured evaluation diagnostic; report TIM2 tick is its envelope clock. */

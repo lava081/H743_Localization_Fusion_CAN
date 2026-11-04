@@ -2,7 +2,8 @@
 
 产物用途及目录约定见[构建、安装、日志与发布产物层级](../docs/artifact-layout.md)。
 
-GPS 解码、轮速选择、航向融合、ENU 预测、失锁 DR、异常恢复和质量判断均在 H743 内完成。主机接收 20Hz 业务帧及低频诊断，不重复进行融合积分。
+GPS 解码、轮速选择、航向融合、ENU 预测、失锁 DR、异常恢复和质量判断均在 H743 内完成。主机接收20Hz既有业务帧；新增独立原始GNSS接口供Jetson雷达惯性/全局显示估计，
+不把MCU融合输出重复作为GNSS观测。见[原始GNSS接口](docs/RAW_GNSS_HOST_FUSION.md)。
 
 2026-10-24已写入并完成全片读回的固件使用标准 Google Protobuf v3 payload（统一 COBS/CRC32C/session envelope），替代全部 USART1 文本与启动日志；
 20Hz 三类业务、1Hz 诊断和1M线速保持。规范与边界见 [协议](docs/PROTOCOL.md)。

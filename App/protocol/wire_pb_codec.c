@@ -554,6 +554,33 @@ static const wire_pb_field fields_GNSS_RELAY_CLOSE[]={
 {NULL,NULL,0,0,5,16,0,0},
 };
 static const wire_pb_spec spec_GNSS_RELAY_CLOSE={fields_GNSS_RELAY_CLOSE,1,0};
+static const wire_pb_field fields_GNSS_PVT[]={
+{NULL,allowed_9,0,0,0,16,2,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,604799999,0,0,32,0,1},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,3,1,0,0},
+{NULL,NULL,0,0,3,1,0,0},
+{NULL,NULL,0,0,3,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,allowed_5,0,0,0,8,4,0},
+{NULL,NULL,0,0,0,8,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+};
+static const wire_pb_spec spec_GNSS_PVT={fields_GNSS_PVT,24,0};
 int wire_pb_admit(uint8_t kind,const uint8_t *in,size_t n) {
  if(n>732)return 0;
  switch(kind) {
@@ -580,6 +607,7 @@ int wire_pb_admit(uint8_t kind,const uint8_t *in,size_t n) {
  case 246:return n<=198U && wire_pb_scan(&spec_GNSS_GGA,in,n,0);
  case 247:return n<=63U && wire_pb_scan(&spec_GNSS_RELAY_STATUS,in,n,0);
  case 248:return n<=18U && wire_pb_scan(&spec_GNSS_RELAY_CLOSE,in,n,0);
+ case 16:return n<=132U && wire_pb_scan(&spec_GNSS_PVT,in,n,0);
  default:return 0;
  }
 }
@@ -1817,6 +1845,75 @@ static int decode_GNSS_RELAY_CLOSE(const uint8_t *in,size_t n,uint8_t *out,size_
  memcpy(out+0,p.relay_nonce,16);
  *written=16;return 1;
 }
+static int encode_GNSS_PVT(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=90U || (!in && n) || (!out && cap))return 0;
+ h743_v3_GNSS_PVT p=h743_v3_GNSS_PVT_init_zero;
+ (void)in;
+ p.source_id=wire_pb_le(in+0,2);
+ p.counter_epoch=wire_pb_le(in+2,4);
+ p.source_epoch=wire_pb_le(in+6,4);
+ p.source_sequence=wire_pb_le(in+10,8);
+ p.itow_ms=wire_pb_le(in+18,4);
+ p.received_tick_us=wire_pb_le(in+22,8);
+ p.receive_age_ms=wire_pb_le(in+30,4);
+ { uint64_t bits=(uint64_t)wire_pb_le(in+34,8);memcpy(&p.latitude_deg,&bits,8); }
+ { uint64_t bits=(uint64_t)wire_pb_le(in+42,8);memcpy(&p.longitude_deg,&bits,8); }
+ { uint64_t bits=(uint64_t)wire_pb_le(in+50,8);memcpy(&p.ellipsoid_height_m,&bits,8); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+58,4);memcpy(&p.velocity_east_mps,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+62,4);memcpy(&p.velocity_north_mps,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+66,4);memcpy(&p.velocity_up_mps,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+70,4);memcpy(&p.horizontal_accuracy_m,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+74,4);memcpy(&p.vertical_accuracy_m,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+78,4);memcpy(&p.speed_accuracy_mps,&bits,4); }
+ p.fix_type=wire_pb_le(in+82,1);
+ p.rtk_status=wire_pb_le(in+83,1);
+ p.num_sv=wire_pb_le(in+84,1);
+ if(wire_pb_le(in+85,1)>1)return 0;
+ p.fix_ok=wire_pb_le(in+85,1);
+ if(wire_pb_le(in+86,1)>1)return 0;
+ p.differential=wire_pb_le(in+86,1);
+ if(wire_pb_le(in+87,1)>1)return 0;
+ p.position_valid=wire_pb_le(in+87,1);
+ if(wire_pb_le(in+88,1)>1)return 0;
+ p.velocity_valid=wire_pb_le(in+88,1);
+ if(wire_pb_le(in+89,1)>1)return 0;
+ p.receive_time_valid=wire_pb_le(in+89,1);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_GNSS_PVT_fields,&p) || !wire_pb_admit(16,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_GNSS_PVT(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<90U || (!out && cap))return 0;
+ h743_v3_GNSS_PVT p=h743_v3_GNSS_PVT_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_GNSS_PVT_fields,&p))return 0;
+ (void)out;
+ wire_pb_put(out+0,(uint64_t)p.source_id,2);
+ wire_pb_put(out+2,(uint64_t)p.counter_epoch,4);
+ wire_pb_put(out+6,(uint64_t)p.source_epoch,4);
+ wire_pb_put(out+10,(uint64_t)p.source_sequence,8);
+ wire_pb_put(out+18,(uint64_t)p.itow_ms,4);
+ wire_pb_put(out+22,(uint64_t)p.received_tick_us,8);
+ wire_pb_put(out+30,(uint64_t)p.receive_age_ms,4);
+ { uint64_t bits;memcpy(&bits,&p.latitude_deg,8);wire_pb_put(out+34,bits,8); }
+ { uint64_t bits;memcpy(&bits,&p.longitude_deg,8);wire_pb_put(out+42,bits,8); }
+ { uint64_t bits;memcpy(&bits,&p.ellipsoid_height_m,8);wire_pb_put(out+50,bits,8); }
+ { uint32_t bits;memcpy(&bits,&p.velocity_east_mps,4);wire_pb_put(out+58,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.velocity_north_mps,4);wire_pb_put(out+62,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.velocity_up_mps,4);wire_pb_put(out+66,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.horizontal_accuracy_m,4);wire_pb_put(out+70,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.vertical_accuracy_m,4);wire_pb_put(out+74,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.speed_accuracy_mps,4);wire_pb_put(out+78,bits,4); }
+ wire_pb_put(out+82,(uint64_t)p.fix_type,1);
+ wire_pb_put(out+83,(uint64_t)p.rtk_status,1);
+ wire_pb_put(out+84,(uint64_t)p.num_sv,1);
+ wire_pb_put(out+85,(uint64_t)p.fix_ok,1);
+ wire_pb_put(out+86,(uint64_t)p.differential,1);
+ wire_pb_put(out+87,(uint64_t)p.position_valid,1);
+ wire_pb_put(out+88,(uint64_t)p.velocity_valid,1);
+ wire_pb_put(out+89,(uint64_t)p.receive_time_valid,1);
+ *written=90;return 1;
+}
 int wire_pb_encode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
  if(!written)return 0;
  if(cap>742)cap=742;
@@ -1844,6 +1941,7 @@ int wire_pb_encode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t c
  case 246:return encode_GNSS_GGA(in,n,out,cap,written);
  case 247:return encode_GNSS_RELAY_STATUS(in,n,out,cap,written);
  case 248:return encode_GNSS_RELAY_CLOSE(in,n,out,cap,written);
+ case 16:return encode_GNSS_PVT(in,n,out,cap,written);
  default:return 0;
  }}
 int wire_pb_decode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
@@ -1874,5 +1972,6 @@ int wire_pb_decode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t c
  case 246:return decode_GNSS_GGA(in,n,out,cap,written);
  case 247:return decode_GNSS_RELAY_STATUS(in,n,out,cap,written);
  case 248:return decode_GNSS_RELAY_CLOSE(in,n,out,cap,written);
+ case 16:return decode_GNSS_PVT(in,n,out,cap,written);
  default:return 0;
  }}

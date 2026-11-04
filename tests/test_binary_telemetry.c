@@ -4,6 +4,30 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+static void gnss_raw_test(void)
+{
+  gnss_sample_t s={.timestamp_ms=UINT32_MAX-100,.source_epoch=3,.source_sequence=UINT64_C(9007199254740993),
+    .itow_ms=604799000,.receive_tick_us=123456,.receive_time_valid=1,.state=SENSOR_ONLINE,
+    .latitude_deg=31.23,.longitude_deg=121.47,.ellipsoid_height_m=123.456,.height_m=99,
+    .velocity_north_mps=-3,.velocity_east_mps=4,.velocity_down_mps=-0.5F,.velocity_vector_valid=1,
+    .horizontal_accuracy_m=.02F,.vertical_accuracy_m=.04F,.velocity_accuracy_mps=.1F};
+  zed_f9p_stats_t d={.pvt_valid=1,.gnss_fix_ok=1,.diff_soln=1,.rtk_state=3,.fix_type=3,.num_sv=20};
+  wire_payload_gnss_pvt_t v,r;uint8_t b[WIRE_PAYLOAD_GNSS_PVT_BYTES];
+  telemetry_v3_gnss_pvt(&v,&s,&d,10,7,49);
+  assert(v.position_valid&&v.velocity_valid&&v.receive_age_ms==150&&v.velocity_up_mps==.5F);
+  assert(v.ellipsoid_height_m==123.456&&v.source_sequence==s.source_sequence&&v.counter_epoch==7);
+  size_t n=wire_schema_encode_gnss_pvt(b,sizeof(b),&v);assert(n&&wire_schema_decode_gnss_pvt(b,n,&r));
+  assert(r.source_sequence==s.source_sequence&&r.received_tick_us==123456);
+  telemetry_v3_gnss_pvt(&v,&s,&d,11,7,2000);
+  assert(!v.position_valid&&!v.velocity_valid&&v.source_sequence==s.source_sequence);
+  d.pvt_valid=0;telemetry_v3_gnss_pvt(&v,&s,&d,10,7,49);assert(!v.position_valid);
+  s.source_epoch=4;s.source_sequence=0;s.receive_time_valid=0;
+  telemetry_v3_gnss_pvt(&v,&s,&d,10,7,50);
+  assert(!v.position_valid&&!v.receive_time_valid&&v.receive_age_ms==UINT32_MAX&&isnan(v.latitude_deg));
+  assert(wire_schema_encode_gnss_pvt(b,sizeof(b),&v));
+  s.source_sequence=1;s.timestamp_ms=51;d.pvt_valid=1;s.receive_time_valid=1;
+  telemetry_v3_gnss_pvt(&v,&s,&d,10,7,51);assert(v.position_valid&&v.source_epoch==4);
+}
 static void heading_diag_test(void)
 {
   fusion_heading_observation_t s={.timestamp_ms=123,.source_epoch=7,.counter_epoch=3,
@@ -41,6 +65,7 @@ static void heading_diag_test(void)
 }
 int main(void)
 {
+  gnss_raw_test();
   heading_diag_test();
   uint8_t bytes[768];wire_payload_localization_t loc,read;
   FusionPose_t p={.timestamp_ms=UINT32_MAX,.mode=FUSION_MODE_IMU_WHEEL};

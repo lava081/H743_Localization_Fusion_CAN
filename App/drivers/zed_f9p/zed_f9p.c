@@ -186,6 +186,8 @@ static bool resync_epoch(f9p_id_t id, uint32_t itow, uint32_t now,
   invalidate_pvt(id);
   invalidate_heading(id);
   t->epoch_resyncs++;
+  source_epoch[id]++;sample[id].source_epoch=source_epoch[id];sample[id].source_sequence=0;
+  if(ubx_observer)ubx_observer(id,0xff,0xff,0,0,event_clock?event_clock():0,event_clock!=0,source_epoch[id]);
   return true;
 }
 static int32_t normalize_heading(int64_t heading)
@@ -240,6 +242,7 @@ static void parse_pvt(f9p_id_t id, const uint8_t *p, uint32_t now)
   s->latitude_deg = (double)lat * 1e-7;
   /* Existing LOCALIZATION alt contract is mean-sea-level height (hMSL). */
   s->height_m = (float)i32(p + 36) * 0.001F;
+  s->ellipsoid_height_m = (double)i32(p + 32) * 0.001;
   s->horizontal_accuracy_m = (float)t->h_acc_mm * 0.001F;
   s->vertical_accuracy_m = (float)t->v_acc_mm * 0.001F;
   s->position_observed = (uint8_t)(lon >= -1800000000L && lon <= 1800000000L &&
@@ -411,6 +414,7 @@ void zed_f9p_init(void)
   memset(parser, 0, sizeof(parser));
   memset(receiver, 0, sizeof(receiver));
   memset(sample, 0, sizeof(sample));
+  sample[0].source_epoch=sample[1].source_epoch=1;
   memset(stats, 0, sizeof(stats));
   pps_last = 0U;
   pps_seen = false;

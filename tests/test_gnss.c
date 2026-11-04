@@ -73,6 +73,8 @@ static void test_pvt_fields_and_timeout(void)
   assert(fabs(s->latitude_deg - 32.1234567) < 1e-8);
   assert(fabs(s->longitude_deg + 12.3456789) < 1e-8);
   assert(fabsf(s->height_m - 654.321F) < 0.001F);
+  assert(fabs(s->ellipsoid_height_m - 123.456) < 1e-9);
+  assert(s->source_epoch==1 && s->source_sequence==1 && s->itow_ms==0);
   assert(s->ground_speed_valid && fabsf(s->ground_speed_mps - 5.0F) < 1e-5F);
   assert(s->velocity_vector_valid && fabsf(s->velocity_north_mps + 3.0F) < 1e-5F);
   assert(fabsf(s->velocity_east_mps - 4.0F) < 1e-5F);
@@ -315,6 +317,7 @@ static void test_epoch_reacquisition(void)
       }
     }
     assert(s->pvt_valid && s->epoch_resyncs == 1U);
+    assert(zed_f9p_latest(id)->source_epoch==2 && zed_f9p_latest(id)->source_sequence==1);
     assert(zed_f9p_latest(id)->timestamp_ms == 4000U);
     assert(!zed_f9p_heading_is_fresh(id, 4000U));
     rel_payload(rel, new_times[k] + 2000U);
