@@ -4,10 +4,6 @@
 #include "main.h"
 #include "yb_mra02.h"
 #include "zed_f9p.h"
-#include "navigation_protocol.h"
-#include "fusion_pipeline.h"
-#include "fusion_nav_config.h"
-#include "fusion_output.h"
 #include "fusion_output_config.h"
 #include "runtime_budget.h"
 #include "runtime_tx_generation.h"
@@ -22,11 +18,8 @@
 #include "gnss_relay_wire.h"
 #include "gnss_tx_guard.h"
 #include "uart_rx_recovery.h"
-#include "fusion_debug.h"
 #include "chassis_can.h"
 #include "physical_wheel_speed.h"
-#include "wheel_speed_manager.h"
-#include "../../App/localization/localization_protocol.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -47,8 +40,8 @@ static void Dual_Gnss_Report(uint32_t now);
 UART_HandleTypeDef huart1,huart2,huart3,huart6; DMA_HandleTypeDef hdma_usart1_rx,hdma_usart2_rx,hdma_usart3_rx,hdma_usart6_rx;
 volatile uint32_t hardfault_pc,hardfault_lr;
 volatile uint32_t usart6_total_rx; volatile uint16_t usart6_dma_pos;
-static uint32_t fusion_skipped, wheel_skipped, localization_skipped, report_skipped;
-static uint32_t rx_budget_hits, rx_overruns, loop_max_cycles, fusion_max_cycles, dwt_invalid;
+static uint32_t wheel_skipped, report_skipped;
+static uint32_t rx_budget_hits, rx_overruns, loop_max_cycles, dwt_invalid;
 static volatile uint32_t rx_turns[3];
 static uint32_t rx_consumed[3], rx_poll_ms[3];
 static uint8_t rx_seen[3],rx_resync[3];
@@ -60,15 +53,12 @@ static uart_rx_recovery_t sensor_rx_recovery[3];
 enum { RX_ABORT_IDLE, RX_ABORT_DMA_WAIT, RX_ABORT_DMA_DONE, RX_ABORT_UART_WAIT };
 static volatile uint8_t sensor_rx_abort_phase[3];
 volatile uint32_t g_boot_fault_code=0U; volatile uint32_t g_boot_hal_status=0U; volatile uint32_t g_boot_dma_error=0U; FDCAN_HandleTypeDef hfdcan1,hfdcan2; TIM_HandleTypeDef htim3; IWDG_HandleTypeDef hiwdg1;
-static PhysicalWheelSpeed physical_wheels; static WheelSpeedData wheel_speed;
 typedef struct{volatile uint32_t total,last_ms,period_ms,raw_fall,raw_rise,reject_width,reject_debounce,duplicate_irq;uint32_t previous_total;uint8_t stable_high,last_level,high_samples,low_samples;}wheel_counter_t;
 static wheel_counter_t wheel_left,wheel_right; static uint8_t imu_dma[256],f9p_a_dma[1024],f9p_b_dma[1024]; 
 static runtime_tx_queue_t tx_queue;
-static runtime_tx_generation_t tx_generation;
 static runtime_probe_pending_t tx_probe;
 static volatile uint8_t tx_busy, tx_done, tx_error;
 static uint32_t tx_started_ms;
-static uint32_t heading_frame_seq;
 static wire_session_t wire_session;
 static mcu_time_ref_t mcu_reference;
 static gnss_time_config_t gnss_time_configuration;
@@ -86,18 +76,11 @@ static void Gnss_Support_Service(uint64_t);
 static int Gnss_Relay_Send(uint8_t,const uint8_t *,size_t,void *);
 static uint32_t serviced_pps_sequence,serviced_overcapture;
 static uint8_t serviced_pps_seen;
-static telemetry_v3_clock_snapshot_t evaluation_reference;
-static uint32_t timed_reference_degraded; /* RAM audit: LOC still emitted without absolute qualification. */
 static uint8_t suppress_inflight_completion;
 static uint8_t counter_observed;
 static uint64_t previous_counter_us;
 static uint32_t previous_counter_ms;
 static void Time_Core_Service(uint32_t now);
-static void Evaluation_Clock(fusion_timing_snapshot_t *);
-static int Gnss_Measurement_Clock(unsigned,uint32_t,uint64_t,uint64_t *);
-static FusionPose_t pending_timed_pose;
-static uint32_t pending_loc_sequence,pending_head_sequence;
-static __attribute__((noinline)) size_t Timed_State_Encode(uint8_t *,size_t);
 static uint8_t uart1_rx_dma[RUNTIME_UART_RX_DMA_BYTES],uart1_rx_seen,uart1_rx_resync;
 _Static_assert(RUNTIME_UART_RX_DMA_BYTES<=UINT16_MAX,"HAL DMA length must fit uint16");
 static volatile uint8_t uart1_rx_ready;
@@ -110,10 +93,9 @@ static uint8_t can_boot_status;
 static void Probe_Consume(uint32_t now);
 static void Hello_Report(void);
 static void Gnss_Config_Audit_Report(uint32_t);
-static void Heading_Diag_Report(void);
 #define REPORT_WIRE_BOUND(kind) (WIRE_PAYLOAD_##kind##_BYTES+WIRE_V3_HEADER_BYTES+WIRE_V3_CRC_BYTES+8U)
 static int Report_Ready(size_t bytes)
-{ return !tx_generation.pending && runtime_tx_report_ready(&tx_queue,bytes,HAL_GetTick()); }
+{ return runtime_tx_report_ready(&tx_queue,bytes,HAL_GetTick()); }
 static int Wire_Send(uint8_t kind,const uint8_t *payload,size_t length,wire_v3_header_t header,int urgent);
 /* Each typed generation consumes its per-kind sequence before validation. */
 #define WIRE_REPORT(kind,name,value) do { \
@@ -125,7 +107,7 @@ static int Wire_Send(uint8_t kind,const uint8_t *payload,size_t length,wire_v3_h
 
 static volatile uint32_t usart1_tx_error;
 
-static void Gnss_Pvt_Report(uint32_t);static void Wheel_Report(uint32_t);static void SystemClock_Config(void);static void GPIO_Init(void);static void DMA_Init(void);static void UART_Init(UART_HandleTypeDef*,USART_TypeDef*,uint32_t);static void IWDG_Init(void);static void IMU_Consume(uint32_t);static void F9P_Consume(f9p_id_t,uint32_t);static void F9P_Diag_Report(uint32_t);static void RTK_Diag_Report(uint32_t);static void Wheel_Sample_1ms(uint32_t);static void Localization_Report(void);
+static void Gnss_Pvt_Report(uint32_t);static void Raw_Imu_Report(uint32_t);static void Raw_Wheel_Report(uint32_t);static void Clock_Ref_Report(void);static void SystemClock_Config(void);static void GPIO_Init(void);static void DMA_Init(void);static void UART_Init(UART_HandleTypeDef*,USART_TypeDef*,uint32_t);static void IWDG_Init(void);static void IMU_Consume(uint32_t);static void F9P_Consume(f9p_id_t,uint32_t);static void F9P_Diag_Report(uint32_t);static void RTK_Diag_Report(uint32_t);static void Wheel_Sample_1ms(uint32_t);
 
 /* Queue ownership stays in main; ISR never copies payloads or starts a retry. */
 static __attribute__((noinline)) void USART1_TxService(uint32_t now)
@@ -140,8 +122,6 @@ static __attribute__((noinline)) void USART1_TxService(uint32_t now)
       if(kind==WIRE_KIND_PROBE_REPLY && inflight_probe_valid)
         wire_session_probe_delivered(&wire_session,inflight_probe_id,inflight_probe_m2);
     }
-    if(!tx_error && !suppress_inflight_completion)
-      runtime_tx_generation_completed(&tx_generation,&tx_queue.slots[tx_queue.tail],pps_pa15_clock_us());
     suppress_inflight_completion=0;inflight_probe_valid=0;
     runtime_tx_complete(&tx_queue, !tx_error);
     tx_busy = tx_done = tx_error = 0U;
@@ -155,16 +135,11 @@ static __attribute__((noinline)) void USART1_TxService(uint32_t now)
     usart1_tx_error++;
   }
   runtime_probe_admit(&tx_probe,&tx_queue,now);
-  runtime_tx_generation_admit(&tx_generation,&tx_queue,now);
   if (!tx_busy) {
     const runtime_tx_slot_t *slot = runtime_tx_front(&tx_queue, now);
     if (slot) {
       inflight_probe_valid=0;
       runtime_tx_slot_t *mutable=(runtime_tx_slot_t *)(void *)slot;
-      uint64_t start_us=pps_pa15_clock_us();
-      if(!runtime_tx_generation_start(&tx_generation,slot,start_us)) {
-        tx_queue.stale_drops++;runtime_tx_complete(&tx_queue,0);return;
-      }
       if(slot->kind==WIRE_KIND_PROBE_REPLY) {
         if(!runtime_probe_encode_head(mutable,pps_pa15_clock_us(),&inflight_probe_id,&inflight_probe_m2)) {
           tx_queue.stale_drops++;runtime_tx_complete(&tx_queue,0);return;
@@ -189,53 +164,17 @@ static __attribute__((noinline)) void USART1_TxService(uint32_t now)
 
 
 
-static void Localization_Report(void)
-{
-  uint32_t heading_seq=heading_frame_seq++;
-  FusionPose_t p;
-  float hi,hd,he,hf;uint8_t hv,hc;uint32_t ha;const char *hs;
-  if(!Fusion_GetPose(&p))return;
-  fusion_heading_diag(&hi,&hd,&hv,&hc,&ha,&he,&hf,&hs);
-  wire_payload_localization_t loc;
-  telemetry_v3_localization(&loc,&p,hd,hv,hf);
-  pending_loc_sequence=wire_session.sequence[WIRE_KIND_LOCALIZATION];
-  pending_head_sequence=wire_session.sequence[WIRE_KIND_HEADING_FUSION];
-  wire_v3_header_t lh=wire_session_header(&wire_session,WIRE_KIND_LOCALIZATION,pps_pa15_clock_us());
-  wire_v3_header_t hh=wire_session_header(&wire_session,WIRE_KIND_HEADING_FUSION,pps_pa15_clock_us());
-  wire_v3_header_t th=wire_session_header(&wire_session,WIRE_KIND_TIMED_STATE,pps_pa15_clock_us());
-  wire_v3_header_t rh=wire_session_header(&wire_session,WIRE_KIND_CLOCK_REF,pps_pa15_clock_us());
-  wire_payload_heading_fusion_t head={.ts=p.timestamp_ms,.seq=heading_seq,
-    .imu=hi,.dual=hd,.dual_valid=hv,.dual_carr=hc,.dual_age=ha,.error=he,
-    .fused=p.fused_heading_valid?hf:NAN,.source=telemetry_v3_heading_source(hs)};
-  pending_timed_pose=p;
-  uint8_t lp[WIRE_PAYLOAD_LOCALIZATION_BYTES],hp[WIRE_PAYLOAD_HEADING_FUSION_BYTES],tp[WIRE_PAYLOAD_TIMED_STATE_BYTES];
-  uint8_t lw[RUNTIME_REF_LOC_WIRE_BYTES],hw[RUNTIME_HEAD_WIRE_BYTES],tw[RUNTIME_TIMED_WIRE_BYTES];
-  size_t nr=telemetry_v3_clock_prefix(&evaluation_reference,&mcu_reference,&pending_timed_pose.timing,&rh,lw,RUNTIME_CLOCK_REF_WIRE_BYTES);
-  if(!nr)timed_reference_degraded++;
-  size_t nl=wire_schema_encode_localization(lp,sizeof(lp),&loc);
-  size_t nh=wire_schema_encode_heading_fusion(hp,sizeof(hp),&head);
-  size_t nt=Timed_State_Encode(tp,sizeof(tp));
-  nl=nl?wire_v3_encode(lw+nr,sizeof(lw)-nr,&lh,lp,nl):0;
-  if(nl)nl+=nr;
-  nh=nh?wire_v3_encode(hw,sizeof(hw),&hh,hp,nh):0;
-  nt=nt?wire_v3_encode(tw,sizeof(tw),&th,tp,nt):0;
-  /* Frozen exact REF -> LOC share one physical TX, then TIMED and HEAD.
-   * Finite961B/three slots; the fourth remains available for urgent probes.
-   * Missing/mismatched REF explicitly dequalifies TIMED, never hides LOC. */
-  (void)runtime_tx_generation_offer(&tx_generation,&tx_queue,lw,nl,tw,nt,hw,nh,HAL_GetTick(),nr?WIRE_KIND_CLOCK_REF:0);
-}
-
 static void UART_Recover(void);
 static void Runtime_Report(uint32_t now)
 {
   wire_payload_runtime_diag_t v={.ts=now,.protocol=2,.build=FUSION_BUILD_ID,
     .tx_ok=tx_queue.completed,.tx_full=tx_queue.full_drops,.tx_stale=tx_queue.stale_drops,
     .tx_rate=tx_queue.rate_drops,.tx_invalid=tx_queue.invalid_drops,.tx_error=tx_queue.errors,
-    .tx_age_max=tx_queue.max_start_age_ms,.fusion_skip=fusion_skipped,.wheel_skip=wheel_skipped,
-    .loc_skip=localization_skipped,.report_skip=report_skipped,.rx_budget=rx_budget_hits,
+    .tx_age_max=tx_queue.max_start_age_ms,.fusion_skip=0,.wheel_skip=wheel_skipped,
+    .loc_skip=0,.report_skip=report_skipped,.rx_budget=rx_budget_hits,
     .rx_overrun=rx_overruns,.loop_us_max=loop_max_cycles/(SystemCoreClock/1000000U),
-    .fusion_us_max=fusion_max_cycles/(SystemCoreClock/1000000U),.dwt_invalid=dwt_invalid,
-    .debug_build=FUSION_FAULT_INJECTION_ENABLE};
+    .fusion_us_max=0,.dwt_invalid=dwt_invalid,
+    .debug_build=0}; /* Collector has no navigation fault-injection execution path. */
   WIRE_REPORT(RUNTIME_DIAG,runtime_diag,v);
 }
 static void Time_Report(void)
@@ -244,21 +183,12 @@ static void Time_Report(void)
   pps_pa15_snapshot(&p);telemetry_v3_time(&v,&p);
   WIRE_REPORT(TIME_DIAG,time_diag,v);
 }
-static void Navigation_Report(uint32_t now)
-{
-  FusionPose_t p;wire_payload_nav_diag_t v;
-  if(!Fusion_GetPose(&p))return;
-  telemetry_v3_navigation(&v,now,fusion_navigation_diag(),fusion_pipeline_output(),
-    &wheel_speed,&p,yb_mra02_stats(),fusion_debug_mask());
-  WIRE_REPORT(NAV_DIAG,nav_diag,v);
-}
-
 int main(void)
 {
   uint8_t can_available = 0U;
   HAL_Init(); SystemClock_Config();
   /* Bounded hardware entropy startup precedes DMA/interrupt-driven sensors;
-   * it cannot consume their RX buffers or postpone an active fusion cycle. */
+   * it cannot consume their RX buffers or postpone an active acquisition cycle. */
   uint8_t nonce[16];uint8_t nonce_valid=boot_nonce_generate(nonce);
   GPIO_Init(); DMA_Init();
   uart_rx_cache_ccr=SCB->CCR; /* D-cache is not enabled by this application. */
@@ -269,14 +199,13 @@ int main(void)
     PhysicalWheelSpeed_SetClock(pps_pa15_clock_us);Vehicle_CAN_State_SetClock(pps_pa15_clock_us);
   }
   if (PhysicalWheelSpeed_Init() != HAL_OK) Error_Handler();
-  WheelSpeedManager_Init();
   UART_Init(&huart1, USART1, RUNTIME_UART_BAUD);
   runtime_tx_init(&tx_queue, HAL_GetTick());
   UART_Init(&huart2, USART2, 115200U);
   UART_Init(&huart3, USART3, 115200U);
   UART_Init(&huart6, USART6, IMU_BAUD_RATE);
   IWDG_Init();
-  yb_mra02_init(); fusion_debug_init(); fusion_pipeline_init();
+  yb_mra02_init(); /* Collector firmware never initializes or runs navigation fusion. */
   can_available = (chassis_can_init(&hfdcan1, &hfdcan2) == 0U);
   can_boot_status=can_available?1U:2U;
   __HAL_UART_CLEAR_FLAG(&huart6, UART_CLEAR_OREF|UART_CLEAR_NEF|UART_CLEAR_PEF|UART_CLEAR_FEF);
@@ -291,7 +220,6 @@ int main(void)
   gnss_time_config_init(&gnss_time_configuration,Gnss_Config_Send,0,pps_pa15_clock_us());
   gnss_tx_guard_init(&gnss_tx_guard,&gnss_correction_relay,&gnss_time_configuration,Gnss_Tx_Abort,0);
   zed_f9p_set_observer(Gnss_Time_Observer);
-  fusion_pipeline_set_time_interfaces(Evaluation_Clock,Gnss_Measurement_Clock);
   if(pps_pa15_clock_ready()){zed_f9p_set_clock(pps_pa15_clock_us);yb_mra02_set_clock(pps_pa15_clock_us);}
   rx_seen[1]=1;rx_poll_ms[1]=HAL_GetTick();
   if (HAL_UART_Receive_DMA(&huart2, f9p_a_dma, sizeof(f9p_a_dma)) != HAL_OK) Error_Handler();
@@ -305,11 +233,11 @@ int main(void)
   uart1_rx_seen=uart1_rx_ready && pps_pa15_clock_ready();uart1_rx_poll_us=probe_arm_us;
   Hello_Report();
   uint32_t start = HAL_GetTick();
-  uint32_t next_wheel=start+10U, next_fusion=start+10U, next_localization=start+50U;
+  uint32_t next_wheel=start+10U, next_raw_imu=start+12U, next_clock_ref=start+25U;
   uint32_t next_gnss_pvt=start+35U;
-  uint32_t next_wheel_report=start+15U, next_f9p=start+225U, next_rtk=start+325U;
-  uint32_t next_time=start+725U, next_audit=start+525U, next_heading_diag=start+125U;
-  uint32_t next_dual=start+425U, next_runtime=start+625U, next_alive=start+825U, next_nav=start+925U;
+  uint32_t next_raw_wheel=start+15U, next_f9p=start+225U, next_rtk=start+325U;
+  uint32_t next_time=start+725U, next_audit=start+525U;
+  uint32_t next_dual=start+425U, next_runtime=start+625U, next_alive=start+825U;
   for (;;) {
     uint32_t loop_tick=HAL_GetTick();
     uint32_t loop_began=DWT->CYCCNT;
@@ -334,25 +262,10 @@ int main(void)
     }
     UART_Recover(); /* An error interrupt during parsing must invalidate that parse. */
     now = HAL_GetTick();
-    yb_mra02_poll(now); zed_f9p_poll(now); fusion_debug_poll(now);
-    if (can_available) chassis_can_poll(now);
+    yb_mra02_poll(now); zed_f9p_poll(now);
     if (runtime_due(now, &next_wheel, 10U, &wheel_skipped)) {
-      PhysicalWheelSpeed_Update(now); PhysicalWheelSpeed_GetLatest(now, &physical_wheels);
-      const imu_sample_t *imu=yb_mra02_latest();
-      WheelSpeedManager_SetNavigationContext(now,zed_f9p_latest(F9P_A),zed_f9p_latest(F9P_B),imu);
-      WheelSpeedManager_Update(now, &physical_wheels, chassis_can_latest());
-      WheelSpeedManager_GetLatest(&wheel_speed); fusion_pipeline_set_wheel_speed(&wheel_speed);
+      PhysicalWheelSpeed_Update(now);
     }
-    if (runtime_due(now, &next_fusion, 10U, &fusion_skipped)) {
-      uint32_t began_tick=HAL_GetTick();
-      uint32_t began=DWT->CYCCNT;
-      fusion_pipeline_step_100hz(now);
-      uint32_t cycles=DWT->CYCCNT-began;
-      if(runtime_cycle_sample_valid(cycles,HAL_GetTick()-began_tick,SystemCoreClock)) {
-        if(cycles>fusion_max_cycles)fusion_max_cycles=cycles;
-      } else dwt_invalid++;
-    }
-    if (runtime_due(now, &next_localization, 50U, &localization_skipped)) Localization_Report();
     /* Retain each nominal due while pressured, generate only with room.
      * No extra payload queue: at most one periodic diagnostic per loop.
      * runtime_due exposes skipped periods via report_skip after overload. */
@@ -363,16 +276,16 @@ int main(void)
     if(!report_generated && Report_Ready(REPORT_WIRE_BOUND(kind)) && \
        runtime_due(now,&next,period,&report_skipped)) { call; report_generated=1; } \
 } while(0)
-    DUE_REPORT(next_wheel_report,50U,WHEEL,Wheel_Report(now));
+    DUE_REPORT(next_raw_imu,10U,RAW_IMU,Raw_Imu_Report(now));
+    DUE_REPORT(next_raw_wheel,50U,RAW_WHEEL,Raw_Wheel_Report(now));
+    DUE_REPORT(next_clock_ref,50U,CLOCK_REF,Clock_Ref_Report());
     DUE_REPORT(next_gnss_pvt,100U,GNSS_PVT,Gnss_Pvt_Report(now));
-    DUE_REPORT(next_heading_diag,1000U,HEADING_DIAG,Heading_Diag_Report());
     DUE_REPORT(next_f9p,1000U,F9P_DIAG,F9P_Diag_Report(now));
     DUE_REPORT(next_rtk,1000U,RTK_DIAG,RTK_Diag_Report(now));
     DUE_REPORT(next_dual,1000U,DUAL_GNSS,Dual_Gnss_Report(now));
     DUE_REPORT(next_audit,1000U,GNSS_CONFIG_AUDIT,Gnss_Config_Audit_Report(now));
     DUE_REPORT(next_runtime,1000U,RUNTIME_DIAG,Runtime_Report(now));
     DUE_REPORT(next_time,1000U,TIME_DIAG,Time_Report());
-    DUE_REPORT(next_nav,1000U,NAV_DIAG,Navigation_Report(now));
     DUE_REPORT(next_alive,1000U,HELLO,Hello_Report());
 #undef DUE_REPORT
     USART1_TxService(HAL_GetTick());
@@ -384,6 +297,25 @@ int main(void)
   }
 }
 
+static void Raw_Imu_Report(uint32_t now)
+{
+  wire_payload_raw_imu_t v;
+  telemetry_v3_raw_imu(&v,yb_mra02_latest(),mcu_reference.counter_epoch,now);
+  WIRE_REPORT(RAW_IMU,raw_imu,v);
+}
+static void Raw_Wheel_Report(uint32_t now)
+{
+  PhysicalWheelSpeed s;PhysicalWheelSpeed_GetObservation(&s);
+  wire_payload_raw_wheel_t v;
+  telemetry_v3_raw_wheel(&v,&s,mcu_reference.counter_epoch,now);
+  WIRE_REPORT(RAW_WHEEL,raw_wheel,v);
+}
+static void Clock_Ref_Report(void)
+{
+  wire_payload_clock_ref_t v;telemetry_v3_clock_ref(&v,&mcu_reference);
+  WIRE_REPORT(CLOCK_REF,clock_ref,v);
+}
+
 static void Gnss_Pvt_Report(uint32_t now)
 {
   static uint8_t receiver_index;
@@ -393,22 +325,6 @@ static void Gnss_Pvt_Report(uint32_t now)
     receiver_index?11U:10U,mcu_reference.counter_epoch,now);
   WIRE_REPORT(GNSS_PVT,gnss_pvt,v);
   receiver_index^=1U;
-}
-
-static void Wheel_Report(uint32_t now)
-{
-  WheelSpeedData w;float gnss;uint8_t gnss_valid;uint32_t sequence;
-  WheelSpeedManager_DiagnosticSnapshot(&w,&gnss,&gnss_valid,&sequence);
-  wire_payload_wheel_t v={.ts=now,.seq=sequence,
-    .selected_ts=w.valid?w.timestamp_ms:UINT32_MAX,
-    .selected_age=w.valid?now-w.timestamp_ms:UINT32_MAX,.selected_valid=w.valid,
-    .FL=w.physical_fl_mps,.FR=w.physical_fr_mps,.FL_VALID=w.physical_fl_valid,.FR_VALID=w.physical_fr_valid,
-    .PHYSICAL=w.physical_vehicle_speed_mps,.CAN=w.can_vehicle_speed_mps,.CAN_VALID=w.can_valid,
-    .GNSS_SPEED=gnss,.GNSS_SPEED_VALID=gnss_valid,.OUT=w.vehicle_speed_mps,.SRC=w.source,
-    .SINGLE=w.single_wheel_mode,.LR_DELTA=w.lr_delta_mps,.LR_RATIO=w.lr_delta_ratio,
-    .LR_MISMATCH=w.wheel_speed_mismatch,.PC_DELTA=w.physical_can_delta_mps,
-    .PC_MISMATCH=w.physical_can_mismatch,.SLIP_SUSPECTED=w.slip_suspected,.SLIP_REASON=w.slip_reason};
-  WIRE_REPORT(WHEEL,wheel,v);
 }
 
 static uint32_t UART_Produced(unsigned index, UART_HandleTypeDef *u, uint16_t size, uint32_t now,int *valid)
@@ -526,7 +442,6 @@ static void Dual_Gnss_Report(uint32_t now)
     .raw_rel_heading_1e5deg=b->raw_relpos_heading_1e5deg,.raw_acc_heading_1e5deg=b->raw_relpos_accuracy_1e5deg,
     .raw_itow_ms=b->raw_relpos_itow_ms,.raw_age_ms=b->raw_relpos_count?now-b->raw_relpos_received_ms:UINT32_MAX,
     .reject_reason=b->raw_relpos_reject_reason |
-      ((b->raw_relpos_count && b->raw_relpos_accuracy_1e5deg>FUSION_DUAL_MAX_ACCURACY_1E5DEG)?ZED_RELPOS_REJECT_FUSION_ACCURACY:0U) |
       ((b->raw_relpos_count && (uint32_t)(now-b->raw_relpos_received_ms)>ZED_F9P_DATA_MAX_AGE_MS)?ZED_RELPOS_REJECT_STALE:0U)};
   WIRE_REPORT(DUAL_GNSS,dual_gnss,v);
 }
@@ -548,15 +463,6 @@ static void Gnss_Config_Audit_Report(uint32_t now)
     .value4=r->audit_values[group][4],.value5=r->audit_values[group][5]};
   (void)now;WIRE_REPORT(GNSS_CONFIG_AUDIT,gnss_config_audit,v);
 }
-static void Heading_Diag_Report(void)
-{
-  fusion_heading_observation_t snapshot;fusion_heading_observation(&snapshot);
-  wire_v3_header_t h=wire_session_header(&wire_session,WIRE_KIND_HEADING_DIAG,pps_pa15_clock_us());
-  wire_payload_heading_diag_t v;telemetry_v3_heading_diag(&v,&snapshot,h.clock_us,mcu_reference.counter_epoch);
-  uint8_t bytes[WIRE_PAYLOAD_HEADING_DIAG_BYTES];
-  size_t n=wire_schema_encode_heading_diag(bytes,sizeof(bytes),&v);
-  Wire_Send(WIRE_KIND_HEADING_DIAG,bytes,n,h,0);
-}
 static void RTK_Diag_Report(uint32_t now)
 {
   const zed_f9p_stats_t *a=zed_f9p_stats(F9P_A),*b=zed_f9p_stats(F9P_B);
@@ -573,8 +479,8 @@ static void F9P_Diag_Report(uint32_t now)
     .A_RESTART=a->dma_restart_count,.A_AGE=now-a->last_rx_ms,.A_PVT_AGE=now-a->last_pvt_ms,
     .B_BYTES=b->rx_bytes,.B_PVT=b->nav_pvt_frames,.B_ERR=b->uart_error_count,.B_RESTART=b->dma_restart_count,
     .B_AGE=now-b->last_rx_ms,.B_PVT_AGE=now-b->last_pvt_ms,
-    .A_HACC=a->nav_pvt_frames && (uint32_t)(now-a->last_pvt_ms)<=FUSION_GNSS_MAX_AGE_MS?a->h_acc_mm*0.001F:NAN,
-    .B_HACC=b->nav_pvt_frames && (uint32_t)(now-b->last_pvt_ms)<=FUSION_GNSS_MAX_AGE_MS?b->h_acc_mm*0.001F:NAN,
+    .A_HACC=a->nav_pvt_frames && (uint32_t)(now-a->last_pvt_ms)<=ZED_F9P_DATA_MAX_AGE_MS?a->h_acc_mm*0.001F:NAN,
+    .B_HACC=b->nav_pvt_frames && (uint32_t)(now-b->last_pvt_ms)<=ZED_F9P_DATA_MAX_AGE_MS?b->h_acc_mm*0.001F:NAN,
     .A_SV=a->num_sv,.B_SV=b->num_sv};
   WIRE_REPORT(F9P_DIAG,f9p_diag,v);
 }
@@ -728,7 +634,7 @@ static __attribute__((noinline)) int Wire_Send(uint8_t kind,const uint8_t *paylo
   size_t n=wire_v3_encode(encoded,sizeof(encoded),&header,payload,length);
   if(!n){tx_queue.invalid_drops++;return 0;}
   if(urgent)return runtime_tx_push_urgent_tagged(&tx_queue,encoded,n,HAL_GetTick(),kind);
-  return runtime_tx_push_tagged(&tx_queue,encoded,n,HAL_GetTick(),kind==WIRE_KIND_LOCALIZATION,kind);
+  return runtime_tx_push_tagged(&tx_queue,encoded,n,HAL_GetTick(),0,kind);
 }
 static int Relay_Wire_Send(uint8_t kind,const uint8_t *payload,size_t length,
   uint32_t request_id,uint8_t transaction,void *unused)
@@ -890,7 +796,7 @@ static void Time_Core_Service(uint32_t now)
     if(current<previous_counter_us || difference>3000U) {
       uint32_t next_epoch=mcu_reference.counter_epoch+1U;
       runtime_tx_purge_pending(&tx_queue);
-      runtime_tx_generation_cancel(&tx_generation,&tx_queue);runtime_probe_cancel(&tx_probe,&tx_queue);
+      runtime_probe_cancel(&tx_probe,&tx_queue);
       gnss_relay_wire_reset(&gnss_relay_wire);
       suppress_inflight_completion=tx_busy;
       (void)wire_session_rotate_counter(&wire_session,next_epoch);
@@ -898,10 +804,7 @@ static void Time_Core_Service(uint32_t now)
       gnss_time_decode_init();gnss_time_decode_bind(&mcu_reference);
       yb_mra02_context_init(&imu1_context);zed_f9p_reset_stream(F9P_A);zed_f9p_reset_stream(F9P_B);
       PhysicalWheelSpeed_InvalidateTimeline();Vehicle_CAN_State_InvalidateTime();
-      WheelSpeedManager_Init();wheel_speed=(WheelSpeedData){0};
-      fusion_pipeline_set_wheel_speed(&wheel_speed);
-      fusion_pipeline_invalidate_timing();
-      evaluation_reference=(telemetry_v3_clock_snapshot_t){0};Hello_Report();
+      Hello_Report();
       pps_pa15_event_t old;pps_pa15_event_snapshot(&old);
       serviced_pps_seen=1;serviced_pps_sequence=old.sequence;serviced_overcapture=old.overcapture;
     }
@@ -950,47 +853,4 @@ static void Gnss_Time_Observer(f9p_id_t id,uint8_t cls,uint8_t msg,const uint8_t
   gnss_relay_observe(&gnss_correction_relay,(uint8_t)id,cls,msg,bytes,length,received,valid,epoch);
   gnss_time_decode_observe(id,cls,msg,bytes,length,received,valid,epoch);
   Gnss_Support_Service(received);
-}
-static void Evaluation_Clock(fusion_timing_snapshot_t *t)
-{
-  uint64_t tick=pps_pa15_clock_us();
-  t->evaluation_tick_us=tick;t->evaluation_time_valid=pps_pa15_clock_ready();
-  t->counter_epoch=mcu_reference.counter_epoch;t->reference_epoch=mcu_reference.reference_epoch;
-  t->mapping_epoch=mcu_reference.mapping_epoch;t->map_sequence=mcu_reference.map_sequence;
-  t->tai_valid=mcu_time_ref_evaluate(&mcu_reference,tick,&t->tai_ns);
-  t->utc_valid=t->tai_valid && mcu_reference.utc_valid;
-  telemetry_v3_clock_capture(&evaluation_reference,&mcu_reference,tick);
-}
-static int Gnss_Measurement_Clock(unsigned source,uint32_t tow,uint64_t now,uint64_t *tick)
-{
-  int64_t tai;
-  if(source>1U || !gnss_time_decode_measurement((f9p_id_t)source,tow,now,&tai))return 0;
-  if(!mcu_reference.tai_valid)return 0;
-  if(!mcu_time_ref_inverse(&mcu_reference,tai,tick) || *tick>now)return -1;
-  const gnss_time_decode_t *time=gnss_time_decode_latest((f9p_id_t)source);
-  if(!time || *tick>time->gps_received_us)return -1;
-  return 1;
-}
-#define TIMED_INPUT(prefix,input) do { \
-  v.prefix##_source_id=(input).source_id;v.prefix##_source_epoch=(input).source_epoch; \
-  v.prefix##_source_sequence=(input).source_sequence;v.prefix##_event=(input).event; \
-  v.prefix##_event_tick_us=(input).event_tick_us;v.prefix##_receive_tick_us=(input).receive_tick_us; \
-  v.prefix##_interval_start_tick_us=(input).interval_start_tick_us;v.prefix##_interval_end_tick_us=(input).interval_end_tick_us; \
-  v.prefix##_event_time_valid=(input).event_time_valid;v.prefix##_physical_event_verified=(input).physical_event_verified; \
-  v.prefix##_uncertainty_known=(input).uncertainty_known;v.prefix##_uncertainty_ns=(input).uncertainty_ns; \
-} while(0)
-/* Keep the typed/canonical encoding temporaries off the later TX/COBS stack
- * chain. Ordinary main-loop code only; no shared scratch or IRQ encoding. */
-static __attribute__((noinline)) size_t Timed_State_Encode(uint8_t *payload,size_t capacity)
-{
-  const fusion_timing_snapshot_t *t=&pending_timed_pose.timing;
-  wire_payload_timed_state_t v={.localization_sequence=pending_loc_sequence,.heading_sequence=pending_head_sequence,
-    .pose_sequence=t->pose_sequence,.evaluation_tick_us=t->evaluation_tick_us,.counter_epoch=t->counter_epoch,
-    .origin_epoch=t->origin_epoch,.origin_valid=t->origin_valid,.origin_lat=t->origin_lat,.origin_lon=t->origin_lon,
-    .continuous=t->continuous,.heading_reliable=t->heading_reliable,.estimate_flags=pending_timed_pose.estimate_flags,
-    .map_sequence=t->map_sequence,.reference_epoch=t->reference_epoch,.mapping_epoch=t->mapping_epoch,
-    .tai_valid=t->tai_valid,.tai_ns=t->tai_ns,.utc_valid=t->utc_valid,.input_time_qualified=t->input_time_qualified,
-    .input_uncertainty_known=t->input_uncertainty_known,.input_uncertainty_ns=t->input_uncertainty_ns};
-  TIMED_INPUT(imu_raw,t->imu_raw);TIMED_INPUT(imu_euler,t->imu_euler);TIMED_INPUT(wheel,t->wheel);TIMED_INPUT(gnss_aid,t->gnss_aid);
-  return wire_schema_encode_timed_state(payload,capacity,&v);
 }

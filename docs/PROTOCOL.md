@@ -1,6 +1,15 @@
 # MCU 输出与调试接口
 
-## 当前候选：Google Protobuf v3（2026-10-24，源码与离线构建）
+## 当前生产源码：采集转发（2026-11-04，未烧录）
+
+当前H743只采集转发：GNSS_PVT kind16（A/B各5Hz）、RAW_IMU kind17（100Hz）、
+物理RAW_WHEEL kind18（20Hz）和独立CLOCK_REF kind12（20Hz），另保留健康诊断与
+配置/NTRIP/时钟事务。导航pipeline、gyro observer、DR、轮速选择及融合输出均不运行。
+kind2/3/4/5/13/15/POSE不再生产，也没有融合CAN或失败fallback。
+完整当前契约以[RAW_COLLECTOR.md](RAW_COLLECTOR.md)为准；下文按日期保留的融合任务、
+LOC配对、历史发布与旧预算说明只适用于此前版本，不能据此恢复当前已停的生产路径。
+
+## Google Protobuf v3外层与历史接口
 
 唯一公共协议源是主仓库 `protocol/h743/v3/h743.proto`。从本独立工程到主仓库的
 当前可访问路径为 `/home/nvidia/Intelligent-Autonomous-Vehicle/yinxicar-tree-support-main/protocol/h743/v3/h743.proto`。
@@ -21,14 +30,12 @@ CRC32C(4B LE)，整体COBS并以零分隔。raw容量768B、wire容量774B，所
 原始浮点精度保留，NaN表示无数值；明确valid位、required presence、允许范围分别校验。
 未知/重复字段、缺required、非规范varint、无穷值、非法枚举、错误bytes长度等失败拒绝。
 
-融合及轮速选择100Hz，LOC/HEAD/WHEEL各20Hz。TIMED_STATE kind13也是20Hz，
-取相同 immutable FusionPose，并引用该次LOC/HEAD的真实生成尝试seq，在LOC后7ms发。
-WHEEL为独立15ms相位；其余现有诊断/HELLO1Hz。CLOCK_REF kind12平稳1Hz，
-映射改变时latest-only重试，尝试间隔至少100ms；失败不确认mapseq，不排队历史映射。
-所有序列在编码/准入前消耗，队满也可被对端识别为缺失。POSE kind11未启用。
+当前观测周期与相位见上述采集契约；CLOCK_REF已独立20Hz，不再依赖融合pose或LOC。
+HELLO及真实接收器/运行时健康诊断1Hz；旧融合kind仅保留schema用于历史解码。
+所有报告序列在编码/准入前消耗，队满也可被对端识别为缺失。POSE kind11未启用。
 
 HELLO含UID、build、线速和时钟来源。完整128bit随机nonce来自最多10ms、带轮询次数上限的
-硬件RNG；失败boot_valid=0，不使用UID/tick伪造随机值，也不停止融合。counter epoch改变时
+硬件RNG；失败boot_valid=0，不使用UID/tick伪造随机值，也不停止采集。counter epoch改变时
 nonce旋转、待发帧清除，保留已经物理在途的一帧；旧完成不能满足新会话门控。
 新HELLO随后CLOCK_REF都必须HAL物理发送完成，才接纳probe。重复nonce/旧seq不续期。
 
@@ -41,12 +48,12 @@ m3在队首读取TIM2，reply以m3-m2表示，解码加法须检查溢出。repl
 这不是物理首bit的时间戳：编码、HAL、中断、USB、调度和链路不对称误差仍在预算内；
 不因短帧或半RTT声称已验证亚毫秒同步。回复内部attempt计数保留，不把request ID当普通流seq。
 
-USART1 RX为256B循环DMA，单主循环最多64B；输入至多126个非分隔符字节（最大127B fragment），
+USART1 RX为1024B循环DMA，单主循环最多64B；输入至多126个非分隔符字节（最大127B fragment），
 超限丢弃至零。健康1ms poll可分两三轮消费一帧，帧处理总跨度不是UART idle timeout。
-2ms及以上真实poll缺口、覆写、错误都丢弃歧义DMA并重同步；不声称2ms停顿仍无丢失。
+8ms及以上真实poll缺口、覆写、错误都丢弃歧义DMA并重同步；不能把容量当作任意停顿无丢失证明。
 同host nonce probe请求号必须前进，准入至少450ms；relay单fragment信用stop-and-wait，超时不算完成。
 仅异步RX abort/restart，恢复尝试100ms，不阻断TX，不在ISR解析或编码。
-TX维持4×1280B、2048B信用、90000B/s准入和512B/1槽LOC预留；150ms队列过期、200ms在途超时。
+TX维持4×1280B、2048B信用、90000B/s准入及既有961B预留；150ms队列过期、200ms在途超时。
 probe只插在实际inflight之后，不抢占、不扩大队列。full/stale/rate/error各有累计计数。
 错相/正常负载的仿真无drop不代表所有相位无drop；ClockRef/probe碰撞、CPU停顿可丢帧，
 资格不能因失败重试或重复帧延长。真正软件/IRQ/链路WCET与在线负载仍待目标硬件验收。
@@ -402,3 +409,10 @@ weak10s租期从真实接纳起，不因积分或缓存续命，断续/源epoch�
 椭球高、ENU速度、精度估计、解状态与失效撤销分别传输。总最大1680B/s，沿用原有界预算。
 时间明确为软件报文验证事件，物理采样总误差界未知，不提升既有融合时间资格。
 完整契约、恢复语义及实车配合项见 [原始GNSS主机融合](RAW_GNSS_HOST_FUSION.md)。
+
+## 当前采集固件（2026-11-04）
+
+正常main仅生产原始观测及独立时钟/健康诊断：RAW_IMU kind17为100Hz，RAW_WHEEL
+kind18为20Hz，CLOCK_REF独立20Hz。已停止融合LOCALIZATION、HEADING_FUSION、
+TIMED_STATE、NAV_DIAG、HEADING_DIAG及旧selected WHEEL生产；旧schema仅供历史解码。
+原始字段、身份、超时和有界预算见[采集转发契约](RAW_COLLECTOR.md)。

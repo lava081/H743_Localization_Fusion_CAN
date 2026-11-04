@@ -222,6 +222,8 @@ void PhysicalWheelSpeed_Update(uint32_t now_ms)
   latest.timestamp_ms = dma_timestamp;
   latest.timing=(fusion_input_time_t){.source_id=30,.source_epoch=epoch,
     .source_sequence=left.sample_count64,.receive_tick_us=dma_tick,.event=7};
+  latest.pulse_count_fl=left.pulse_count;latest.pulse_count_fr=right.pulse_count;
+  latest.receive_time_valid=seen && event_clock!=0 && dma_tick!=0;
   if(origin_valid && live) {
     uint64_t ls=left.interval_start64,le=left.last_edge64,rs=right.interval_start64,re=right.last_edge64;
     /* sample_count64 is a count, while edge fields are zero-based indices.
@@ -258,6 +260,19 @@ void PhysicalWheelSpeed_Update(uint32_t now_ms)
   /* Ages are relative to timestamp_ms; callers add snapshot age exactly once. */
   latest.age_ms_fl = pulse_age(&left, 0U);
   latest.age_ms_fr = pulse_age(&right, 0U);
+}
+
+void PhysicalWheelSpeed_GetObservation(PhysicalWheelSpeed *out)
+{
+  if(out==NULL)return;
+  *out=latest;
+  uint32_t key=__get_PRIMASK();__disable_irq();
+  uint32_t epoch=input_epoch;uint8_t seen=dma_seen;
+  if(!key)__enable_irq();
+  if(!seen || out->timing.source_epoch!=epoch) {
+    out->timing=(fusion_input_time_t){.source_id=30,.source_epoch=epoch};
+    out->wheel_valid_fl=out->wheel_valid_fr=out->receive_time_valid=0;
+  }
 }
 
 void PhysicalWheelSpeed_GetLatest(uint32_t now_ms, PhysicalWheelSpeed *out)

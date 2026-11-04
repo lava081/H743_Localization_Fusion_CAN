@@ -125,6 +125,8 @@ static const int64_t allowed_10[]={0,1,2,3,4,5};
 static const int64_t allowed_11[]={0,64};
 static const int64_t allowed_12[]={0,1,2,3,4,5,6};
 static const int64_t allowed_13[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13};
+static const int64_t allowed_14[]={20};
+static const int64_t allowed_15[]={30};
 static const wire_pb_spec spec_InputTime;
 static const wire_pb_field fields_InputTime[]={
 {NULL,NULL,0,0,0,16,0,0},
@@ -581,6 +583,45 @@ static const wire_pb_field fields_GNSS_PVT[]={
 {NULL,allowed_1,0,0,8,8,2,0},
 };
 static const wire_pb_spec spec_GNSS_PVT={fields_GNSS_PVT,24,0};
+static const wire_pb_field fields_RAW_IMU[]={
+{NULL,allowed_14,0,0,0,16,1,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+};
+static const wire_pb_spec spec_RAW_IMU={fields_RAW_IMU,14,0};
+static const wire_pb_field fields_RAW_WHEEL[]={
+{NULL,allowed_15,0,0,0,16,1,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+};
+static const wire_pb_spec spec_RAW_WHEEL={fields_RAW_WHEEL,19,0};
 int wire_pb_admit(uint8_t kind,const uint8_t *in,size_t n) {
  if(n>732)return 0;
  switch(kind) {
@@ -608,6 +649,8 @@ int wire_pb_admit(uint8_t kind,const uint8_t *in,size_t n) {
  case 247:return n<=63U && wire_pb_scan(&spec_GNSS_RELAY_STATUS,in,n,0);
  case 248:return n<=18U && wire_pb_scan(&spec_GNSS_RELAY_CLOSE,in,n,0);
  case 16:return n<=132U && wire_pb_scan(&spec_GNSS_PVT,in,n,0);
+ case 17:return n<=76U && wire_pb_scan(&spec_RAW_IMU,in,n,0);
+ case 18:return n<=112U && wire_pb_scan(&spec_RAW_WHEEL,in,n,0);
  default:return 0;
  }
 }
@@ -1914,6 +1957,111 @@ static int decode_GNSS_PVT(const uint8_t *in,size_t n,uint8_t *out,size_t cap,si
  wire_pb_put(out+89,(uint64_t)p.receive_time_valid,1);
  *written=90;return 1;
 }
+static int encode_RAW_IMU(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=56U || (!in && n) || (!out && cap))return 0;
+ h743_v3_RAW_IMU p=h743_v3_RAW_IMU_init_zero;
+ (void)in;
+ p.source_id=wire_pb_le(in+0,2);
+ p.counter_epoch=wire_pb_le(in+2,4);
+ p.source_epoch=wire_pb_le(in+6,4);
+ p.source_sequence=wire_pb_le(in+10,8);
+ p.received_tick_us=wire_pb_le(in+18,8);
+ p.receive_age_ms=wire_pb_le(in+26,4);
+ { uint32_t bits=(uint32_t)wire_pb_le(in+30,4);memcpy(&p.accel_x_mps2,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+34,4);memcpy(&p.accel_y_mps2,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+38,4);memcpy(&p.accel_z_mps2,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+42,4);memcpy(&p.gyro_x_rps,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+46,4);memcpy(&p.gyro_y_rps,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+50,4);memcpy(&p.gyro_z_rps,&bits,4); }
+ if(wire_pb_le(in+54,1)>1)return 0;
+ p.raw_valid=wire_pb_le(in+54,1);
+ if(wire_pb_le(in+55,1)>1)return 0;
+ p.receive_time_valid=wire_pb_le(in+55,1);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_RAW_IMU_fields,&p) || !wire_pb_admit(17,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_RAW_IMU(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<56U || (!out && cap))return 0;
+ h743_v3_RAW_IMU p=h743_v3_RAW_IMU_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_RAW_IMU_fields,&p))return 0;
+ (void)out;
+ wire_pb_put(out+0,(uint64_t)p.source_id,2);
+ wire_pb_put(out+2,(uint64_t)p.counter_epoch,4);
+ wire_pb_put(out+6,(uint64_t)p.source_epoch,4);
+ wire_pb_put(out+10,(uint64_t)p.source_sequence,8);
+ wire_pb_put(out+18,(uint64_t)p.received_tick_us,8);
+ wire_pb_put(out+26,(uint64_t)p.receive_age_ms,4);
+ { uint32_t bits;memcpy(&bits,&p.accel_x_mps2,4);wire_pb_put(out+30,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.accel_y_mps2,4);wire_pb_put(out+34,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.accel_z_mps2,4);wire_pb_put(out+38,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.gyro_x_rps,4);wire_pb_put(out+42,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.gyro_y_rps,4);wire_pb_put(out+46,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.gyro_z_rps,4);wire_pb_put(out+50,bits,4); }
+ wire_pb_put(out+54,(uint64_t)p.raw_valid,1);
+ wire_pb_put(out+55,(uint64_t)p.receive_time_valid,1);
+ *written=56;return 1;
+}
+static int encode_RAW_WHEEL(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=75U || (!in && n) || (!out && cap))return 0;
+ h743_v3_RAW_WHEEL p=h743_v3_RAW_WHEEL_init_zero;
+ (void)in;
+ p.source_id=wire_pb_le(in+0,2);
+ p.counter_epoch=wire_pb_le(in+2,4);
+ p.source_epoch=wire_pb_le(in+6,4);
+ p.source_sequence=wire_pb_le(in+10,8);
+ p.received_tick_us=wire_pb_le(in+18,8);
+ p.receive_age_ms=wire_pb_le(in+26,4);
+ p.interval_start_tick_us=wire_pb_le(in+30,8);
+ p.interval_end_tick_us=wire_pb_le(in+38,8);
+ { uint32_t bits=(uint32_t)wire_pb_le(in+46,4);memcpy(&p.left_mps,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+50,4);memcpy(&p.right_mps,&bits,4); }
+ p.left_pulse_count=wire_pb_le(in+54,4);
+ p.right_pulse_count=wire_pb_le(in+58,4);
+ p.left_age_ms=wire_pb_le(in+62,4);
+ p.right_age_ms=wire_pb_le(in+66,4);
+ if(wire_pb_le(in+70,1)>1)return 0;
+ p.left_valid=wire_pb_le(in+70,1);
+ if(wire_pb_le(in+71,1)>1)return 0;
+ p.right_valid=wire_pb_le(in+71,1);
+ if(wire_pb_le(in+72,1)>1)return 0;
+ p.direction_mismatch=wire_pb_le(in+72,1);
+ if(wire_pb_le(in+73,1)>1)return 0;
+ p.event_time_valid=wire_pb_le(in+73,1);
+ if(wire_pb_le(in+74,1)>1)return 0;
+ p.receive_time_valid=wire_pb_le(in+74,1);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_RAW_WHEEL_fields,&p) || !wire_pb_admit(18,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_RAW_WHEEL(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<75U || (!out && cap))return 0;
+ h743_v3_RAW_WHEEL p=h743_v3_RAW_WHEEL_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_RAW_WHEEL_fields,&p))return 0;
+ (void)out;
+ wire_pb_put(out+0,(uint64_t)p.source_id,2);
+ wire_pb_put(out+2,(uint64_t)p.counter_epoch,4);
+ wire_pb_put(out+6,(uint64_t)p.source_epoch,4);
+ wire_pb_put(out+10,(uint64_t)p.source_sequence,8);
+ wire_pb_put(out+18,(uint64_t)p.received_tick_us,8);
+ wire_pb_put(out+26,(uint64_t)p.receive_age_ms,4);
+ wire_pb_put(out+30,(uint64_t)p.interval_start_tick_us,8);
+ wire_pb_put(out+38,(uint64_t)p.interval_end_tick_us,8);
+ { uint32_t bits;memcpy(&bits,&p.left_mps,4);wire_pb_put(out+46,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.right_mps,4);wire_pb_put(out+50,bits,4); }
+ wire_pb_put(out+54,(uint64_t)p.left_pulse_count,4);
+ wire_pb_put(out+58,(uint64_t)p.right_pulse_count,4);
+ wire_pb_put(out+62,(uint64_t)p.left_age_ms,4);
+ wire_pb_put(out+66,(uint64_t)p.right_age_ms,4);
+ wire_pb_put(out+70,(uint64_t)p.left_valid,1);
+ wire_pb_put(out+71,(uint64_t)p.right_valid,1);
+ wire_pb_put(out+72,(uint64_t)p.direction_mismatch,1);
+ wire_pb_put(out+73,(uint64_t)p.event_time_valid,1);
+ wire_pb_put(out+74,(uint64_t)p.receive_time_valid,1);
+ *written=75;return 1;
+}
 int wire_pb_encode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
  if(!written)return 0;
  if(cap>742)cap=742;
@@ -1942,6 +2090,8 @@ int wire_pb_encode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t c
  case 247:return encode_GNSS_RELAY_STATUS(in,n,out,cap,written);
  case 248:return encode_GNSS_RELAY_CLOSE(in,n,out,cap,written);
  case 16:return encode_GNSS_PVT(in,n,out,cap,written);
+ case 17:return encode_RAW_IMU(in,n,out,cap,written);
+ case 18:return encode_RAW_WHEEL(in,n,out,cap,written);
  default:return 0;
  }}
 int wire_pb_decode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
@@ -1973,5 +2123,7 @@ int wire_pb_decode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t c
  case 247:return decode_GNSS_RELAY_STATUS(in,n,out,cap,written);
  case 248:return decode_GNSS_RELAY_CLOSE(in,n,out,cap,written);
  case 16:return decode_GNSS_PVT(in,n,out,cap,written);
+ case 17:return decode_RAW_IMU(in,n,out,cap,written);
+ case 18:return decode_RAW_WHEEL(in,n,out,cap,written);
  default:return 0;
  }}

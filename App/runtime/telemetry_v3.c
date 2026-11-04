@@ -163,3 +163,36 @@ void telemetry_v3_gnss_pvt(wire_payload_gnss_pvt_t *v,const gnss_sample_t *s,
     .velocity_valid=valid && s->velocity_vector_valid,
     .receive_time_valid=seen && s->receive_time_valid};
 }
+
+void telemetry_v3_raw_imu(wire_payload_raw_imu_t *v,const imu_sample_t *s,uint32_t counter,uint32_t now)
+{
+  uint8_t seen=s->raw_sequence!=0;
+  uint32_t age=seen?(uint32_t)(now-s->raw_timestamp_ms):UINT32_MAX;
+  uint8_t valid=seen && s->raw_valid && s->state==SENSOR_ONLINE && age<=100U;
+  *v=(wire_payload_raw_imu_t){.source_id=20,.counter_epoch=counter,.source_epoch=s->source_epoch,
+    .source_sequence=s->raw_sequence,.received_tick_us=s->raw_receive_tick_us,.receive_age_ms=age,
+    .accel_x_mps2=seen?s->accel_mps2[0]:NAN,.accel_y_mps2=seen?s->accel_mps2[1]:NAN,
+    .accel_z_mps2=seen?s->accel_mps2[2]:NAN,.gyro_x_rps=seen?s->gyro_rps[0]:NAN,
+    .gyro_y_rps=seen?s->gyro_rps[1]:NAN,.gyro_z_rps=seen?s->gyro_rps[2]:NAN,
+    .raw_valid=valid,.receive_time_valid=seen && s->raw_receive_time_valid};
+}
+
+void telemetry_v3_raw_wheel(wire_payload_raw_wheel_t *v,const PhysicalWheelSpeed *s,uint32_t counter,uint32_t now)
+{
+  uint8_t seen=s->timing.source_sequence!=0;
+  uint32_t age=seen?(uint32_t)(now-s->timestamp_ms):UINT32_MAX;
+  uint8_t live=seen && age<=PHYSICAL_WHEEL_DMA_TIMEOUT_MS;
+  uint8_t left=live && s->wheel_valid_fl && s->age_ms_fl<PHYSICAL_WHEEL_TIMEOUT_MS &&
+    age<PHYSICAL_WHEEL_TIMEOUT_MS-s->age_ms_fl;
+  uint8_t right=live && s->wheel_valid_fr && s->age_ms_fr<PHYSICAL_WHEEL_TIMEOUT_MS &&
+    age<PHYSICAL_WHEEL_TIMEOUT_MS-s->age_ms_fr;
+  *v=(wire_payload_raw_wheel_t){.source_id=30,.counter_epoch=counter,.source_epoch=s->timing.source_epoch,
+    .source_sequence=s->timing.source_sequence,.received_tick_us=s->timing.receive_tick_us,.receive_age_ms=age,
+    .interval_start_tick_us=s->timing.interval_start_tick_us,.interval_end_tick_us=s->timing.interval_end_tick_us,
+    .left_mps=seen?s->wheel_fl_mps:NAN,.right_mps=seen?s->wheel_fr_mps:NAN,
+    .left_pulse_count=s->pulse_count_fl,.right_pulse_count=s->pulse_count_fr,
+    .left_age_ms=s->age_ms_fl,.right_age_ms=s->age_ms_fr,.left_valid=left,.right_valid=right,
+    .direction_mismatch=left && right && s->direction_mismatch,
+    .event_time_valid=live && (left || right) && s->timing.event_time_valid,
+    .receive_time_valid=seen && s->receive_time_valid};
+}

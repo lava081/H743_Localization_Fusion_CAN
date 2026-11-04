@@ -1,9 +1,15 @@
-# H743 车辆 GNSS / IMU / 轮速融合定位
+# H743 车辆 GNSS / IMU / 物理轮速采集转发
 
 产物用途及目录约定见[构建、安装、日志与发布产物层级](../docs/artifact-layout.md)。
 
-GPS 解码、轮速选择、航向融合、ENU 预测、失锁 DR、异常恢复和质量判断均在 H743 内完成。主机接收20Hz既有业务帧；新增独立原始GNSS接口供Jetson雷达惯性/全局显示估计，
-不把MCU融合输出重复作为GNSS观测。见[原始GNSS接口](docs/RAW_GNSS_HOST_FUSION.md)。
+2026-11-04用户将当前架构更新为H743仅采集转发，Jetson承担空间融合。正常main已移除
+导航pipeline、gyro observer、DR、轮速选择及融合LOC/HEAD/TIMED/NAV/HeadingDiag/旧WHEEL生产。
+原始GNSS kind16保持；新增RAW_IMU kind17（100Hz）、RAW_WHEEL kind18（20Hz），
+独立CLOCK_REF（20Hz）维持时钟握手。配置与NTRIP中继继续运行，不存在融合失败回退旁路。
+接口、预算和离线验证限制见[采集转发契约](docs/RAW_COLLECTOR.md)。
+
+下文导航算法、安装偏移及历史烧录记录描述此前固件和保留的离线算法库，不能据此认为
+当前采集固件仍在生产融合位置。当前源码未烧录或在线验收。
 
 2026-10-24已写入并完成全片读回的固件使用标准 Google Protobuf v3 payload（统一 COBS/CRC32C/session envelope），替代全部 USART1 文本与启动日志；
 20Hz 三类业务、1Hz 诊断和1M线速保持。规范与边界见 [协议](docs/PROTOCOL.md)。

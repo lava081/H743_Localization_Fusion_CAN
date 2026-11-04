@@ -18,7 +18,7 @@ CC := $(TOOL_PREFIX)gcc
 OBJCOPY := $(TOOL_PREFIX)objcopy
 SIZE := $(TOOL_PREFIX)size
 CPU := -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard
-BUILD_ID ?= ins-pb-v3-time-20261023
+BUILD_ID ?= h743-collector-v3-20261104
 DEFS := -DSTM32H743xx -DUSE_HAL_DRIVER -DUSE_USB_FS -DPB_BUFFER_ONLY -DFUSION_BUILD_ID='"$(BUILD_ID)"' $(EXTRA_DEFS) $(WHEEL_DEFS)
 INCS := -ICore/Inc -IApp/runtime -IApp/protocol -IApp/protocol/nanopb -IApp/config -IApp/drivers/yb_mra02 -IApp/drivers/rs485_auto -IApp/drivers/zed_f9p -IApp/drivers/chassis_can -IApp/drivers/wheel_speed -IApp/drivers/usb_cdc -IApp/fusion -IApp/simulation -IApp/diagnostics \
  -IDrivers/STM32H7xx_HAL_Driver/Inc -IDrivers/STM32H7xx_HAL_Driver/Inc/Legacy -IDrivers/CMSIS/Device/ST/STM32H7xx/Include -IDrivers/CMSIS/Include \

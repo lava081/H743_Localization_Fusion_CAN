@@ -5,6 +5,17 @@
 本文件适用于本工程全部源码、测试、工具与文档。修改前同时阅读 README.md、
 docs/INS_REQUIREMENTS.md 和涉及接口的 docs/PROTOCOL.md；保留已有未提交工作。
 
+## 当前采集转发架构（2026-11-04用户更新）
+
+- 当前用户要求H743仅采集与转发原始GNSS、IMU和物理前轮观测；Jetson负责空间融合。
+  正常main不初始化或运行导航pipeline、gyro observer、DR或轮速选择，不输出融合
+  LOCALIZATION、HEADING_FUSION、TIMED_STATE、NAV_DIAG、HEADING_DIAG及旧selected WHEEL。
+  禁止以旧MCU融合输出作为原始观测或在失败时恢复融合旁路。
+- 保留GNSS配置、NTRIP/RTCM中继、原解析器质量/健康诊断、独立CLOCK_REF与probe/seed。
+  原IMU轴向SI值不得先经航向/observer补偿；轮观测只能来自物理解码，不混入CAN/GNSS速度。
+- 本文件后续导航算法、安装和融合条款适用于历史模块及其离线回归，不能据此重新启用
+  当前采集固件的融合。当前接口、预算和验证边界见docs/RAW_COLLECTOR.md。
+
 ## 职责与接口
 
 - H743 负责 GNSS 解码、航向融合、轮速约束、位置推算及质量判断。NTRIP 网络、

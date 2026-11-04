@@ -1,7 +1,6 @@
-# Jetson 独立原始 GNSS 观测接口（离线实现）
+# H743 原始 GNSS 观测与主机定位接口（离线实现）
 
-本次增加独立 GNSS 接口，支持 Jetson 的雷达惯性相对轨迹与绝对位置估计。
-H743 既有导航和控制接口继续保留；MCU 融合位置不能当作独立 GNSS 再融合。
+当前H743为collector-only，车辆fusion pipeline、gyro observer、DR、轮速选择融合和融合CAN已停；旧融合发布不是当前兼容接口。Jetson承担FAST-LIVO2/GNSS定位、完整安装变换和原子`localization/navigation_state`，示教不回退MCU。原始IMU/物理轮速及完整预算见[当前采集转发契约](RAW_COLLECTOR.md)。
 车辆已下线，本次不烧录、不重启车辆服务、不做实车验收。
 
 ## 生产路径与身份
@@ -30,8 +29,8 @@ source_sequence重新开始；MCU重启改变boot，计数器域变化依既有�
 
 ## 空间与时间语义
 
-- 经纬度为原 NAV-PVT WGS84度。`ellipsoid_height_m`来自height字段；既有
-  LOCALIZATION alt仍为hMSL，两者不同。速度为原NED转换到ENU（east,north,-down），
+- 经纬度为原 NAV-PVT WGS84度。`ellipsoid_height_m`来自height字段；历史已停用
+  LOCALIZATION alt为hMSL，两者不同。速度为原NED转换到ENU（east,north,-down），
   不是车头航向或有符号轮速。
 - hAcc/vAcc/sAcc按接收器原估计换算米/米每秒，未经独立整车误差验证；
   RTK状态0/1/2/3为无解/GNSS/Float/Fixed，Fixed不能跳过异常创新检查。
@@ -49,8 +48,8 @@ source_sequence重新开始；MCU重启改变boot，计数器域变化依既有�
 
 kind16内部固定视图90B，标准Protobuf最大132B，带normal header/CRC/COBS最大168B。
 总10Hz最多1680B/s（1M8N1最多1.68%线速，每帧1.68ms）。
-相位35+100n ms，仍受原每main循环最多一条普通报告、业务预留、credit、队列和
-过期策略约束；迟到跳过不追赶，不扩UART队列，不抢占probe/LOC配对。
+仍受每main循环最多一条普通报告、credit、队列和过期策略约束；迟到跳过不追赶，
+不扩UART队列。probe改以独立20Hz CLOCK_REF相位协调，不依赖已停用LOC。
 接收端通过原会话/报告序列/计数器门控，再由独立原PVT身份去重。
 原始COBS继续走既有原生日志；小型typed数据走原生有限发布队列。
 上述字节账本不能证明真实HAL/IRQ/DDS最坏时延。
@@ -65,7 +64,7 @@ kind16内部固定视图90B，标准Protobuf最大132B，带normal header/CRC/CO
    重启；确认有效位撤销、旧seq不续期、epoch切换、另一健康接收器不被污染，
    新独立历元按Jetson恢复迟滞重新入组。
 4. 行驶中遮挡/多路径/误报Fixed、轮滑、长直路/隧道/稀疏点云、倒车转弯及负载
-   同时发生；核对原GNSS、MCU接纳、Jetson接纳和地图估计的不同状态。
+   同时发生；核对接收器原解、MCU解析/有效位、Jetson接纳和地图估计的不同状态。
 5. 百公里代表性道路录制、独立真值/抽查点和失联区间，量化全程误差、恢复时间、
    轨迹连续性和误差模型覆盖率；不能用hAcc或静态平均频率代替验收。
 
@@ -73,7 +72,7 @@ kind16内部固定视图90B，标准Protobuf最大132B，带normal header/CRC/CO
 source epoch重置/恢复及严格Protobuf编解码。构建和测试结果另由提交记录说明；
 源码通过不表示固件已写入或车辆已验收。
 
-## 本次离线检查范围
+## 原始GNSS首阶段离线检查（collector扩展前）
 
 2026-11-04：公共协议`test_contract.py`共11项通过；生产模块的`test_gnss`、
 `test_binary_telemetry`、`test_fusion`、`test_navigation_replay`、`test_mcu_time_ref`、

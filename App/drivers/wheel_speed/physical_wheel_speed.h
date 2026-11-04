@@ -25,6 +25,9 @@ typedef struct {
   uint8_t direction_mismatch;
   uint32_t age_ms_fl;
   uint32_t age_ms_fr;
+  uint32_t pulse_count_fl;
+  uint32_t pulse_count_fr;
+  uint8_t receive_time_valid;
   int32_t fl_rpm_milli;
   int32_t fr_rpm_milli;
   uint32_t fl_frequency_millihz;
@@ -40,6 +43,9 @@ void PhysicalWheelSpeed_InvalidateTimeline(void);
 HAL_StatusTypeDef PhysicalWheelSpeed_Init(void);
 void PhysicalWheelSpeed_ProcessDMA(const uint16_t *samples, uint32_t count);
 void PhysicalWheelSpeed_Update(uint32_t now_ms);
+/* Original fixed decoder snapshot. Does not zero speed values as time passes;
+ * the collector applies age/validity separately. DMA reset revokes identity. */
+void PhysicalWheelSpeed_GetObservation(PhysicalWheelSpeed *out);
 void PhysicalWheelSpeed_GetLatest(uint32_t now_ms, PhysicalWheelSpeed *out);
 ADC_HandleTypeDef *PhysicalWheelSpeed_ADC_Handle(void);
 DMA_HandleTypeDef *PhysicalWheelSpeed_DMA_Handle(void);

@@ -74,6 +74,7 @@ int main(void)
   for(unsigned i=0;i<5;++i){clock_us=origin+(seed+(i+1U)*100U)*10U;period(10,20);}
   PhysicalWheelSpeed timed=read_latest();
   assert(timed.physical_valid && timed.timing.event_time_valid);
+  assert(timed.pulse_count_fl==5&&timed.pulse_count_fr==5&&timed.receive_time_valid);
   assert(timed.timing.source_sequence==seed+500U && timed.timing.source_sequence>UINT32_MAX);
   assert(timed.timing.interval_start_tick_us<timed.timing.interval_end_tick_us);
   assert(timed.timing.interval_end_tick_us<=clock_us);
@@ -86,6 +87,7 @@ int main(void)
   PhysicalWheelSpeed recovered=read_latest();
   assert(recovered.physical_valid && !recovered.timing.event_time_valid);
   assert(recovered.timing.source_epoch!=timed.timing.source_epoch);
+  assert(recovered.pulse_count_fl==3&&recovered.pulse_count_fr==3);
   reset();PhysicalWheelSpeed_HostTimeline(UINT64_C(100000000),0);
   clock_us=1000;
   for(unsigned i=0;i<5;++i)period(10,20);
@@ -102,6 +104,12 @@ int main(void)
   assert(fabsf(out.physical_vehicle_speed_mps - 12.762720155F) < 0.00001F);
   assert(out.fl_frequency_millihz == 1000000U && out.fl_rpm_milli == 375000);
   assert(out.timestamp_ms == 4U && out.age_ms_fl < 2U);
+  assert(out.pulse_count_fl==5&&out.pulse_count_fr==5&&!out.receive_time_valid);
+  PhysicalWheelSpeed original;PhysicalWheelSpeed_GetObservation(&original);
+  tick+=PHYSICAL_WHEEL_DMA_TIMEOUT_MS+1;
+  PhysicalWheelSpeed repeated;PhysicalWheelSpeed_GetObservation(&repeated);
+  assert(repeated.timing.source_sequence==original.timing.source_sequence&&repeated.wheel_fl_mps==original.wheel_fl_mps);
+  tick-=PHYSICAL_WHEEL_DMA_TIMEOUT_MS+1;
   host_irq_mask = 1U; out = read_latest(); assert(host_irq_mask == 1U); host_irq_mask = 0U;
   tick += PHYSICAL_WHEEL_DMA_TIMEOUT_MS;
   out = read_latest(); assert(!out.physical_valid);
@@ -114,6 +122,8 @@ int main(void)
   period(10U, 20U); out = read_latest(); assert(!out.physical_valid);
   period(10U, 20U); out = read_latest(); assert(out.physical_valid && out.physical_vehicle_speed_mps > 0.0F);
   HAL_ADC_ErrorCallback(PhysicalWheelSpeed_ADC_Handle());
+  PhysicalWheelSpeed_GetObservation(&repeated);
+  assert(!repeated.timing.source_sequence&&!repeated.wheel_valid_fl&&!repeated.receive_time_valid);
   out = read_latest(); assert(!out.physical_valid);
   for (unsigned i = 0; i < 3; i++) period(10U, 20U);
   assert(read_latest().physical_valid);
