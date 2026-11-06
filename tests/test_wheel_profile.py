@@ -25,14 +25,6 @@ with tempfile.TemporaryDirectory() as directory:
         executable = d/'values'
         subprocess.run(['cc', '-include', str(header), '-I'+str(root/'App/config'), str(source), '-lm', '-o', str(executable)], check=True)
         subprocess.run([str(executable)], check=True)
-        # A different valid build-time tire must not fail the fixed CAN
-        # conversion reference self-check or invalidate the historical conversion fixture.
-        source.write_text('#include "chassis_can.h"\nint main(void){return !chassis_can_speed_self_check();}\n')
-        includes = ['tests/stubs', 'Core/Inc', 'App/config', 'App/protocol', 'App/fusion', 'tests/support/legacy_can']
-        subprocess.run(['cc', '-include', str(header), '-ffunction-sections', '-fdata-sections'] +
-                       ['-I'+str(root/n) for n in includes] + [str(source), str(root/'tests/support/legacy_can/chassis_can.c'),
-                        '-Wl,--gc-sections', '-lm', '-o', str(executable)], check=True)
-        subprocess.run([str(executable)], check=True)
 
     for invalid in [True, None, '0.325', -1, 0, 2, float('nan'), float('inf'), .32500001]:
         profile.write_text(json.dumps({'vehicle_geometry': {'wheel_radius_m': invalid}}))

@@ -209,20 +209,9 @@ WHEEL、HEADING_FUSION 为 20 Hz（2026-10-23用户授权）；F9P_DIAG、RTK_DI
 
 发送队列四槽，每槽最大 1280B，待发送超过 150ms 丢弃；发送超 200ms 中止。总字节准入限为 90000B/s（1000000/8N1理论链路100000B/s的90%，由RUNTIME_UART_BAUD单常量派生），突发信用容量 2048B（独立于单帧1280B上限），诊断至少预留 512B 信用和一个槽给定位。软件优先权不代表硬件串口即时上线时间。
 
-## 仅调试版的故障注入
+## 已退役的 MCU 融合故障注入
 
-使用 `EXTRA_DEFS=-DFUSION_FAULT_INJECTION_ENABLE=1` 构建。正式版没有可写的 `g_fusion_debug` 符号。调试版通过 SWD SRAM 邮箱注入，业务 UART 不增加命令解析负担。接口只屏蔽融合层观测，接收器仍运行；它不等价于天线断开，不配置/复位 GNSS 硬件。
-
-mask 位：1 屏蔽 A 绝对位置/速度，2 屏蔽 B，4 屏蔽双天线航向；7 模拟整体 GNSS 丢失，0 取消。每次最多 60000ms，租期结束自动取消，复位清零，同序号不能续期。
-
-`tools/debug_control.py` 从指定 ELF 解析邮箱地址，核对目标 Flash 前 1024 字节与相邻 BIN 一致后才写。需用可导入 pyocd 的 Python 环境，示例：
-
-```
-PYTHONPATH=/home/nvidia/h743_flash/pyocd_lib PYOCD_USB_BACKEND=hidapiusb \
-python3 tools/debug_control.py --elf <debug.elf> --nm <arm-none-eabi-nm> --mask 7 --duration-ms 5000
-```
-
-省略 mask 只读邮箱。调试前须满足已建立的现场条件。测试后核对 active_mask=0，并烧录已验证的正式版；保留原板 Flash 备份与 SHA256。当前主机原解析器可接收 23 字段业务帧，新诊断是否进入 UI 取决于主机功能，不假定网页已支持。
+旧 SWD 融合屏蔽邮箱、注入工具和稀疏航向回放不适用于当前 raw collector，已从当前代码树删除。历史格式和验证记录仅用于解释旧发布，可从 Git 历史查阅。当前定位故障应在原始观测与主机融合链路验证，不再使用旧邮箱验收。
 
 ## 2026-10-18扩展
 

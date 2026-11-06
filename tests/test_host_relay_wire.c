@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #ifndef HOST_RX_TEST_CAPACITY
-#define HOST_RX_TEST_CAPACITY 256U
+#define HOST_RX_TEST_CAPACITY RUNTIME_UART_RX_DMA_BYTES
 #endif
 static const uint8_t moving[5]={0x5d,0x4c,0xf2,0x49,0x58};
 static const uint8_t rover[5]={0x59,0x4c,0x2a,0xcf,0x1c};
