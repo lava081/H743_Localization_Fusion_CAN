@@ -1,0 +1,20 @@
+# APP_B maintenance contract
+
+APP_B is temporary, bounded experimental firmware. Keep `h743_app_b::run` as the
+outer loop and supply experiment steps through its hook. The existing USART1
+owner, runtime-v3 Protobuf BootEnter request/ACK, nonce checks and physical-TC
+handoff must remain serviceable during success, failure and idle periods.
+
+A hook returns within 50 microseconds. Split peripheral waits into state-machine
+steps with deadlines; do not busy-wait, disable interrupts for long periods,
+reinitialize the host UART, access another owner's DMA or stop the outer loop.
+The supervisor pauses an over-budget hook while continuing maintenance.
+
+UART1 is 460800 8N1. APP_B never changes the default APP_A slot. A normal reset
+returns through Boot to APP_A; an authenticated BootEnter request commits the
+existing RTC backup-register marker then resets into maintenance.
+
+Do not erase Boot, APP_A or either slot's last 32-byte manifest. Package this
+image with the existing host updater so Boot validates length, image CRC and
+vectors before committing the manifest. Hardware tests and flashing are owned
+by the parent task; host tests alone do not prove on-device acceptance.

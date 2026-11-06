@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import termios
 import time
 import tty
 import unittest
@@ -318,8 +319,8 @@ class PtyTests(unittest.TestCase):
 
 class MaintenanceTests(unittest.TestCase):
     def test_release_same_socket_even_when_flash_fails(self):
-        for fail in (False, True):
-            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as directory:
+        for fail, baud in ((False, 460800), (False, 1000000), (True, 460800)):
+            with self.subTest(fail=fail, baud=baud), tempfile.TemporaryDirectory() as directory:
                 path = str(Path(directory) / 'maintenance.sock')
                 listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 listener.bind(path)
@@ -333,7 +334,7 @@ class MaintenanceTests(unittest.TestCase):
                             request = json.loads(connection.recv(4096))
                             messages.append(request)
                             connection.send(json.dumps({'op': 'ready', 'token': request['token'],
-                                                        'device': '/dev/mock', 'baud': 1000000,
+                                                        'device': '/dev/mock', 'baud': baud,
                                                         'lease_ms': request['lease_ms']}).encode())
                             request = json.loads(connection.recv(4096))
                             messages.append(request)
@@ -361,17 +362,24 @@ class MaintenanceTests(unittest.TestCase):
 class DirectEntryTests(unittest.TestCase):
     def test_cli_direct_app_protobuf_handshake_then_flash_b(self):
         class AppDevice(Device):
-            def __init__(self):
+            def __init__(self, app_baud):
                 super().__init__()
                 tty.setraw(self.slave)
+                self.app_baud = app_baud
                 self.entered = False
                 self.app_resync = True
 
             def serve(self):
                 pending = bytearray()
                 boot_nonce = bytes(range(1, 17))
-                hello = (b'\x08\x01\x12\x0c' + b'U' * 12 + b'\x1a\x04test' +
-                         b'\x20\xc0\x84\x3d\x28\xc0\x84\x3d\x30\x00\x38\x00\x40\x00')
+                def varint(value):
+                    data = bytearray()
+                    while value > 127:
+                        data.append((value & 127) | 128)
+                        value >>= 7
+                    return bytes(data) + bytes([value])
+                hello = (b'\x08\x01\x12\x0c' + b'U' * 12 + b'\x1a\x04test\x20' +
+                         varint(self.app_baud) + b'\x28\xc0\x84\x3d\x30\x00\x38\x00\x40\x00')
                 header = struct.pack('<BB16sIQ', 3, 1, boot_nonce, 1, 0)
                 hello_frame = appwire.cobs_encode(header + hello + struct.pack('<I', reference_crc(header + hello)))
                 try:
@@ -412,15 +420,21 @@ class DirectEntryTests(unittest.TestCase):
                 except BaseException as exc:
                     self.errors.append(repr(exc))
 
-        with tempfile.TemporaryDirectory() as directory, AppDevice() as peer:
-            image = Path(directory) / 'b.bin'
-            image.write_bytes(image_bytes())
-            with contextlib.redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(boot.main(['flash', '--slot', 'B', '--image', str(image),
-                                            '--device', peer.path, '--direct-enter', '--timeout', '0.5']), 0)
-            self.assertTrue(peer.entered)
-            self.assertTrue(json.loads(output.getvalue())['commit_acknowledged'])
-            self.assertEqual(peer.executed, 2)
+        for app_baud in (460800, 1000000):
+            with self.subTest(app_baud=app_baud), tempfile.TemporaryDirectory() as directory, AppDevice(app_baud) as peer:
+                image = Path(directory) / 'b.bin'
+                image.write_bytes(image_bytes())
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(boot.main(['flash', '--slot', 'B', '--image', str(image),
+                                                '--device', peer.path, '--direct-enter',
+                                                '--app-baud', str(app_baud), '--timeout', '0.5']), 0)
+                self.assertTrue(peer.entered)
+                result = json.loads(output.getvalue())
+                self.assertTrue(result['commit_acknowledged'])
+                self.assertEqual(result['boot_baud'], 460800)
+                self.assertEqual(result['app_baud'], app_baud)
+                self.assertEqual(termios.tcgetattr(peer.slave)[4:6], [termios.B460800] * 2)
+                self.assertEqual(peer.executed, 2)
 
 
 class ProductionCoreTests(unittest.TestCase):
@@ -791,6 +805,9 @@ class ProductionCoreTests(unittest.TestCase):
                         self.assertEqual(result, 0)
                         self.assertEqual([m['op'] for m in messages], ['acquire_bootloader', 'release'])
                     value = json.loads(output.getvalue())
+                    self.assertEqual(value['owner_uart_baud'], 1000000)
+                    self.assertEqual(value['boot_baud'], 460800)
+                    self.assertIsNone(value['app_baud'])
                     self.assertTrue(value.get('abort_acknowledged') or value.get('run_acknowledged'))
                 state = json.loads(report.read_text())
                 self.assertTrue(state['a_valid'])

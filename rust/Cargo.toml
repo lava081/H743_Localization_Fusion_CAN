@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = ["platform", "protocol", "collector", "boot_contract", "boot", "app_a", "app_b"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.94"
+
+[workspace.dependencies]
+h743-platform = { path = "platform" }
+h743-protocol = { path = "protocol" }
+h743-collector = { path = "collector" }
+h743-boot-contract = { path = "boot_contract" }
+embassy-stm32 = { version = "=0.6.0", default-features = false, features = ["stm32h743ii", "rt", "unstable-pac"] }
+cortex-m = { version = "=0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "=0.7.5"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 2
+
+[profile.dev]
+panic = "abort"
+
+[patch.crates-io]
+embassy-stm32 = { path = "vendor/embassy-stm32" }

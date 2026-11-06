@@ -110,7 +110,7 @@ def request_frame(boot, nonce, sequence=1):
     return b'\0' + cobs_encode(raw + struct.pack('<I', crc32c(raw)))
 
 
-def enter_bootloader(transport, timeout_s=3.0):
+def enter_bootloader(transport, timeout_s=3.0, expected_baud=460800):
     """transport.read(deadline)->bytes, write_all(bytes,deadline)->None.
 
     This bounded exchange sends exactly one request. Queue admission, serial
@@ -139,7 +139,7 @@ def enter_bootloader(transport, timeout_s=3.0):
                 kind, identity, sequence, payload = decode_frame(packet)
                 if boot is None and kind == 1:
                     hello = fields(payload, {1: 0, 2: 2, 3: 2, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0})
-                    if hello[1] != 1 or not any(identity) or len(hello[2]) != 12 or not 1 <= len(hello[3]) <= 63 or hello[4] != 1000000:
+                    if hello[1] != 1 or not any(identity) or len(hello[2]) != 12 or not 1 <= len(hello[3]) <= 63 or hello[4] != expected_baud:
                         continue
                     boot, nonce = identity, secrets.token_bytes(16)
                     transport.write_all(request_frame(boot, nonce), deadline)

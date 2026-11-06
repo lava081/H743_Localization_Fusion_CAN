@@ -1,0 +1,12 @@
+[package]
+name = "h743-collector"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+h743-protocol = { path = "../protocol" }
+h743-boot-contract = { path = "../boot_contract" }
+
+[build-dependencies]
+serde_json = "=1.0.145"

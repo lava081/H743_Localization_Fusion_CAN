@@ -8,8 +8,8 @@
 typedef struct { uint16_t size; uint8_t bytes[64]; } wire_blob64_t;
 typedef struct { uint16_t size; uint8_t bytes[128]; } wire_blob128_t;
 #include "wire_pb_codec.h"
-#define WIRE_SCHEMA_SHA256 "87bbb6f054511e533a6f706c630cba4d4b9ad1da6b78db57f255456ee592ad6b"
-#define WIRE_PROTO_SHA256 "864d02037a0c9a3c65d7d4dc743d7a71dab7b694c222dc341b3c19fc845eac4e"
+#define WIRE_SCHEMA_SHA256 "2093eb91194ccbf70d8ef6b4f1dafe30fb12ac331da644409778f945bb403c04"
+#define WIRE_PROTO_SHA256 "3ccb61a5f022b0186941502a57f4454d574f3536326e64f06a5e875f630b28ec"
 _Static_assert(sizeof(float)==4 && sizeof(double)==8, "IEEE float width");
 static inline int wire_schema_ascii_valid(const uint8_t *p,size_t n) {
  size_t i=0;
@@ -2454,6 +2454,74 @@ static inline int wire_schema_decode_raw_wheel(const uint8_t *in,size_t n,wire_p
  if(!wire_pb_decode(18,in,n,canonical,sizeof(canonical),&result))return 0;
  return wire_canonical_decode_raw_wheel(canonical,result,p);
 }
+#define WIRE_KIND_RAW_MAG 19U
+#define WIRE_PAYLOAD_RAW_MAG_BYTES 61U
+#define WIRE_CANONICAL_RAW_MAG_BYTES 44U
+typedef struct {
+ uint16_t source_id;
+ uint32_t counter_epoch;
+ uint32_t source_epoch;
+ uint64_t source_sequence;
+ uint64_t received_tick_us;
+ uint32_t receive_age_ms;
+ float mag_x_ut;
+ float mag_y_ut;
+ float mag_z_ut;
+ uint8_t raw_valid;
+ uint8_t receive_time_valid;
+} wire_payload_raw_mag_t;
+static inline int wire_schema_valid_raw_mag(const wire_payload_raw_mag_t *p) {
+ if(!p)return 0;
+ if(p->source_id!=20U)return 0;
+ if(isinf(p->mag_x_ut))return 0;
+ if(isinf(p->mag_y_ut))return 0;
+ if(isinf(p->mag_z_ut))return 0;
+ if(p->raw_valid!=0U && p->raw_valid!=1U)return 0;
+ if(p->receive_time_valid!=0U && p->receive_time_valid!=1U)return 0;
+ return 1;
+}
+static inline size_t wire_canonical_encode_raw_mag(uint8_t *out,size_t cap,const wire_payload_raw_mag_t *p) {
+ if(!out || cap<44U || !wire_schema_valid_raw_mag(p))return 0;
+ wire_v3_write_u16(out+0,(uint16_t)p->source_id);
+ wire_v3_write_u32(out+2,(uint32_t)p->counter_epoch);
+ wire_v3_write_u32(out+6,(uint32_t)p->source_epoch);
+ wire_v3_write_u64(out+10,(uint64_t)p->source_sequence);
+ wire_v3_write_u64(out+18,(uint64_t)p->received_tick_us);
+ wire_v3_write_u32(out+26,(uint32_t)p->receive_age_ms);
+ wire_schema_put_f32(out+30,p->mag_x_ut);
+ wire_schema_put_f32(out+34,p->mag_y_ut);
+ wire_schema_put_f32(out+38,p->mag_z_ut);
+ out[42]=p->raw_valid;
+ out[43]=p->receive_time_valid;
+ return 44U;
+}
+static inline int wire_canonical_decode_raw_mag(const uint8_t *in,size_t n,wire_payload_raw_mag_t *p) {
+ if(!p || n!=44U || !in)return 0;
+ p->source_id=wire_v3_read_u16(in+0);
+ p->counter_epoch=wire_v3_read_u32(in+2);
+ p->source_epoch=wire_v3_read_u32(in+6);
+ p->source_sequence=wire_v3_read_u64(in+10);
+ p->received_tick_us=wire_v3_read_u64(in+18);
+ p->receive_age_ms=wire_v3_read_u32(in+26);
+ p->mag_x_ut=wire_schema_get_f32(in+30);
+ p->mag_y_ut=wire_schema_get_f32(in+34);
+ p->mag_z_ut=wire_schema_get_f32(in+38);
+ p->raw_valid=in[42];
+ p->receive_time_valid=in[43];
+ return wire_schema_valid_raw_mag(p);
+}
+static inline size_t wire_schema_encode_raw_mag(uint8_t *out,size_t cap,const wire_payload_raw_mag_t *p) {
+ uint8_t canonical[44]; size_t result=0;
+ if(!wire_schema_valid_raw_mag(p))return 0;
+ (void)wire_canonical_encode_raw_mag(canonical,sizeof(canonical),p);
+ if(!wire_pb_encode(19,canonical,44,out,cap,&result))return 0;
+ return result;
+}
+static inline int wire_schema_decode_raw_mag(const uint8_t *in,size_t n,wire_payload_raw_mag_t *p) {
+ uint8_t canonical[44]; size_t result=0;
+ if(!wire_pb_decode(19,in,n,canonical,sizeof(canonical),&result))return 0;
+ return wire_canonical_decode_raw_mag(canonical,result,p);
+}
 #define WIRE_KIND_BOOT_ENTER_REQ 249U
 #define WIRE_PAYLOAD_BOOT_ENTER_REQ_BYTES 18U
 #define WIRE_CANONICAL_BOOT_ENTER_REQ_BYTES 16U
@@ -2550,6 +2618,7 @@ static inline uint16_t wire_schema_payload_size(uint8_t kind) { switch(kind) {
  case WIRE_KIND_GNSS_PVT: return WIRE_PAYLOAD_GNSS_PVT_BYTES;
  case WIRE_KIND_RAW_IMU: return WIRE_PAYLOAD_RAW_IMU_BYTES;
  case WIRE_KIND_RAW_WHEEL: return WIRE_PAYLOAD_RAW_WHEEL_BYTES;
+ case WIRE_KIND_RAW_MAG: return WIRE_PAYLOAD_RAW_MAG_BYTES;
  case WIRE_KIND_BOOT_ENTER_REQ: return WIRE_PAYLOAD_BOOT_ENTER_REQ_BYTES;
  case WIRE_KIND_BOOT_ENTER_ACK: return WIRE_PAYLOAD_BOOT_ENTER_ACK_BYTES;
  default:return UINT16_MAX; } }

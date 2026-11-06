@@ -1,0 +1,36 @@
+# Platform unsafe boundaries
+
+Business code does not gain register access through this module. Collector,
+protocol and APP_A forbid unsafe; the retained active Boot sources are tracked
+separately by their deployed-v3 closure. This document describes existing hardware
+operations and the typed TX-port narrowing; it introduces no new runtime checks,
+generic register facade, cached TC, heap, or unchecked application state.
+
+| Boundary | Necessary operation and owner invariant |
+|---|---|
+| board `read/write/modify` | Crate-private unsafe volatile primitives. Call sites must provide a documented H743 register or validated Flash address. They remain unsafe rather than presenting arbitrary MMIO as a safe generic API. |
+| DWT clock start | Boot starts the core cycle counter once for its foreground clock. Real counter advancement is checked before timing is used. No timestamp/UID substitutes for an unavailable clock. |
+| Runtime DMA storage | Four UART byte rings and ADC halfwords are fixed32B-aligned D2 SRAM1 statics. HAL peripheral singleton acquisition precedes their sole initialization. Explicit write_bytes covers all7168B before UART/ADC DMA starts. D-cache is off. No additional startup memory clear is needed. |
+| UART DMA references | Unique mutable UART ring references are constructed once after initialization, handed to one persistent HAL receiver each, and are not exposed to business code. Persistent ring reads are cancellation-safe; temporary poll futures never own the DMA allocation. |
+| TX registers | Board owns the USART1/2/3 transmitters. TxPort can name only Host/GnssA/GnssB; IMU is RX-only and cannot silently produce false/true TX outcomes. FIFO backpressure is normal, while TC is read only after the sole ActiveTx has submitted all bytes. RX owns only PE/FE/NE/ORE/IDLE clearing. The pinned HAL patch keeps TX-owned TC untouched. |
+| TX abort | The sole pending owner disables TE, flushes TX FIFO, and reenables TE before releasing failed frame storage. RX DMA is preserved. This represents an actual hardware abort, not a successful completion. |
+| TIM2/PPS | One board owns TIM2 and PA15. ISR reads CCR1 only for a captured CC1IF snapshot, records the captured edge and overflow identity, and clears only observed flags. Foreground64bit reads mask IRQs for the counter/highword snapshot. |
+| ADC/TIM3 configuration | The board owns ADC1, DMA1stream4, TIM3 and PA0/PA1. The pinned HAL lacks the H7 repeated external-trigger scan interface; this bounded register setup preserves the existing channel16/17,12bit,100kHz-pair configuration. Calibration and readiness are genuine hardware boundaries. |
+| ADC buffer copy | The DMA remaining count and completed-half identity bound the1024-word read. A half crossing or changed sequence discards that copy; no corrupted batch is published. Loss revokes the input epoch before acquisition restart. The user-facing loop does not turn a restart error into fresh data. |
+| UID/entropy | UID is read from the fixed read-only device area. The RNG register adapter is startup-only; the shared pure health state machine checks real status/sequence and never fabricates entropy from UID or time. |
+| RTC marker | Only checked backup registers0..7 are the one-shot marker;8/9 hold reset/diagnostic evidence. Magic commits last, reset consumes once, and selected BDCR configuration is preserved. No calendar/source reset is used as a fallback. |
+| Flash SRAM routine | The boot owner validates APP range, alignment and real capacity/swap layout before a32B program or128KiB erase. IRQs are masked; its entire code/literal/call closure stays in copied AXI SRAM while a bank is busy. The terminal busy timeout cannot return into still-busy Flash. |
+| Flash ECC probe | Recovery is limited to the known precise data-load PC with matching bank DBECC evidence. Probe state uses atomics across the exception boundary. Unexpected faults do not become a successful read. |
+| App handoff | Only Boot's verified slot flow calls the no-return handoff. It owns UART shutdown, IRQ/pending cleanup, cache cleanup, VTOR and the fixedr0/r1 MSP/Thumb branch. No Rust stack access follows the MSP switch. Core register steal is confined to this interrupt-disabled terminal handoff; it is not exported as an application escape hatch. |
+
+Genuine external-input length/CRC/nonce/slot/range checks, hardware readiness,
+physical TC, and DMA/time discontinuity boundaries remain required. They are not
+removed to reduce guard or unsafe counts. The important simplification here is
+ownership: one immutable frame and cursor, a closed TX-port type, and disjoint RX
+and TX flag ownership. DMA TX or further platform restructuring should follow a
+measured need, not conceal a flag-ownership bug.
+
+Known follow-up for a separately reviewed candidate: DMA error observation should
+be able to report failure even if no half-complete event follows. Current timing
+and stale-observation flags must remain false in that case. This is not silently
+promoted to valid data and is not part of the minimal TC deployment.

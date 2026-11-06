@@ -153,7 +153,7 @@ class Framer:
 
 class SerialTransport:
     """POSIX 8N1 transport with exclusive open and monotonic IO deadlines."""
-    def __init__(self, device: str, baud: int = 1000000):
+    def __init__(self, device: str, baud: int = 460800):
         self.device, self.baud, self.fd = device, baud, -1
         self.exclusive = False
 
@@ -166,22 +166,31 @@ class SerialTransport:
             fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.ioctl(self.fd, termios.TIOCEXCL)
             self.exclusive = True
-            cfg = termios.tcgetattr(self.fd)
-            cfg[0] = cfg[1] = cfg[3] = 0
-            cfg[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
-            cfg[4] = cfg[5] = flag
-            cfg[6][termios.VMIN] = cfg[6][termios.VTIME] = 0
-            termios.tcsetattr(self.fd, termios.TCSANOW, cfg)
-            actual = termios.tcgetattr(self.fd)
-            if actual[4] != flag or actual[5] != flag or (
-                    actual[2] & (termios.CSIZE | termios.PARENB | termios.CSTOPB |
-                                 getattr(termios, 'CRTSCTS', 0))) != termios.CS8:
-                raise BootError('serial baud/8N1 readback mismatch')
+            self.set_baud(self.baud)
             termios.tcflush(self.fd, termios.TCIFLUSH)
             return self
         except (OSError, termios.error, BootError) as exc:
             self.close()
             raise BootError(f'cannot exclusively open {self.device}: {exc}') from exc
+
+    def set_baud(self, baud: int):
+        flag = getattr(termios, 'B' + str(baud), None)
+        if type(baud) is not int or baud <= 0 or flag is None:
+            raise BootError(f'unsupported serial baud {baud}')
+        if self.fd < 0:
+            raise BootError('serial transport is not open')
+        cfg = termios.tcgetattr(self.fd)
+        cfg[0] = cfg[1] = cfg[3] = 0
+        cfg[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+        cfg[4] = cfg[5] = flag
+        cfg[6][termios.VMIN] = cfg[6][termios.VTIME] = 0
+        termios.tcsetattr(self.fd, termios.TCSANOW, cfg)
+        actual = termios.tcgetattr(self.fd)
+        if actual[4] != flag or actual[5] != flag or (
+                actual[2] & (termios.CSIZE | termios.PARENB | termios.CSTOPB |
+                             getattr(termios, 'CRTSCTS', 0))) != termios.CS8:
+            raise BootError('serial baud/8N1 readback mismatch')
+        self.baud = baud
 
     def close(self):
         if self.fd >= 0:
@@ -492,7 +501,8 @@ class MaintenanceLease:
             response = self._message({'op': self.operation, 'token': self.token, 'lease_ms': self.lease_ms})
             if (response.get('op') != 'ready' or response.get('token') != self.token or
                     type(response.get('device')) is not str or not response['device'].startswith('/') or
-                    type(response.get('baud')) is not int or response['baud'] != 1000000 or
+                    type(response.get('baud')) is not int or response['baud'] <= 0 or
+                    getattr(termios, 'B' + str(response['baud']), None) is None or
                     type(response.get('lease_ms')) is not int or response['lease_ms'] < self.lease_ms or
                     (self.operation == 'acquire_bootloader' and response.get('mode') != 'bootloader')):
                 raise BootError('maintenance owner did not grant the requested UART lease')
@@ -564,7 +574,10 @@ def parser() -> argparse.ArgumentParser:
         entry.add_argument('--direct-enter', action='store_true', help='request boot from APP over an already released UART')
         entry.add_argument('--already-in-boot', action='store_true',
                            help='explicitly acquire the native-owner UART without APP handshake; requires --maintenance-socket and real Bootloader INFO')
-        command.add_argument('--baud', type=int, default=1000000)
+        command.add_argument('--baud', type=int, default=460800,
+                             help='Bootloader target baud (default: 460800; use 1000000 for legacy C Bootloader)')
+        command.add_argument('--app-baud', type=int,
+                             help='APP baud for --direct-enter (defaults to --baud; native maintenance uses owner readback)')
         command.add_argument('--timeout', type=float, default=5.0)
         command.add_argument('--erase-timeout', type=float, default=180.0)
         command.add_argument('--lease-ms', type=int, default=300000)
@@ -603,11 +616,20 @@ def main(argv: list[str] | None = None) -> int:
             if args.already_in_boot and not args.maintenance_socket:
                 raise BootError('--already-in-boot requires --maintenance-socket')
 
-            def operate(device, baud, overall_deadline=None):
-                with SerialTransport(device, baud) as serial:
+            if args.app_baud is not None and not args.direct_enter:
+                raise BootError('--app-baud requires --direct-enter')
+            for baud in (args.baud, args.app_baud):
+                if baud is not None and (baud <= 0 or getattr(termios, 'B' + str(baud), None) is None):
+                    raise BootError(f'unsupported serial baud {baud}')
+
+            def operate(device, app_baud=None, overall_deadline=None):
+                initial_baud = app_baud if args.direct_enter else args.baud
+                with SerialTransport(device, initial_baud) as serial:
                     if args.direct_enter:
                         from app_boot_wire import enter_bootloader
-                        enter_bootloader(serial, timeout_s=min(args.timeout, 30.0))
+                        enter_bootloader(serial, timeout_s=min(args.timeout, 30.0), expected_baud=initial_baud)
+                        if serial.baud != args.baud:
+                            serial.set_baud(args.baud)
                     client = BootClient(serial, args.timeout, args.erase_timeout, overall_deadline, args.retries)
                     if args.command == 'info':
                         return client.info()
@@ -625,8 +647,15 @@ def main(argv: list[str] | None = None) -> int:
                     if args.device and args.device != lease.ready['device']:
                         raise BootError('--device differs from native-owner released UART')
                     result = operate(lease.ready['device'], lease.ready['baud'], lease.deadline)
+                    result['owner_uart_baud'] = lease.ready['baud']
+                    result['app_baud'] = lease.ready['baud'] if operation == 'enter' else None
+                    result['maintenance_operation'] = operation
             else:
-                result = operate(args.device, args.baud)
+                result = operate(args.device, args.app_baud or args.baud)
+        if args.command in ('info', 'flash', 'run', 'abort'):
+            result['boot_baud'] = args.baud
+            if args.direct_enter:
+                result['app_baud'] = args.app_baud or args.baud
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0
     except (BootError, OSError, ValueError, struct.error) as exc:

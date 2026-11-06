@@ -1,0 +1,20 @@
+[package]
+name = "h743-app-a"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+firmware = []
+
+[[bin]]
+name = "h743-app-a"
+path = "src/main.rs"
+required-features = ["firmware"]
+
+[dependencies]
+h743-platform.workspace = true
+h743-collector.workspace = true
+h743-protocol.workspace = true
+cortex-m.workspace = true
+cortex-m-rt.workspace = true

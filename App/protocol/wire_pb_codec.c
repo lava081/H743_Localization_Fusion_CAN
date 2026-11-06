@@ -623,6 +623,20 @@ static const wire_pb_field fields_RAW_WHEEL[]={
 {NULL,allowed_1,0,0,8,8,2,0},
 };
 static const wire_pb_spec spec_RAW_WHEEL={fields_RAW_WHEEL,19,0};
+static const wire_pb_field fields_RAW_MAG[]={
+{NULL,allowed_14,0,0,0,16,1,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,64,0,0},
+{NULL,NULL,0,0,0,32,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,NULL,0,0,2,1,0,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+{NULL,allowed_1,0,0,8,8,2,0},
+};
+static const wire_pb_spec spec_RAW_MAG={fields_RAW_MAG,11,0};
 static const wire_pb_field fields_BOOT_ENTER_REQ[]={
 {NULL,NULL,0,0,5,16,0,0},
 };
@@ -661,6 +675,7 @@ int wire_pb_admit(uint8_t kind,const uint8_t *in,size_t n) {
  case 16:return n<=132U && wire_pb_scan(&spec_GNSS_PVT,in,n,0);
  case 17:return n<=76U && wire_pb_scan(&spec_RAW_IMU,in,n,0);
  case 18:return n<=112U && wire_pb_scan(&spec_RAW_WHEEL,in,n,0);
+ case 19:return n<=61U && wire_pb_scan(&spec_RAW_MAG,in,n,0);
  case 249:return n<=18U && wire_pb_scan(&spec_BOOT_ENTER_REQ,in,n,0);
  case 250:return n<=20U && wire_pb_scan(&spec_BOOT_ENTER_ACK,in,n,0);
  default:return 0;
@@ -2074,6 +2089,46 @@ static int decode_RAW_WHEEL(const uint8_t *in,size_t n,uint8_t *out,size_t cap,s
  wire_pb_put(out+74,(uint64_t)p.receive_time_valid,1);
  *written=75;return 1;
 }
+static int encode_RAW_MAG(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=44U || (!in && n) || (!out && cap))return 0;
+ h743_v3_RAW_MAG p=h743_v3_RAW_MAG_init_zero;
+ (void)in;
+ p.source_id=wire_pb_le(in+0,2);
+ p.counter_epoch=wire_pb_le(in+2,4);
+ p.source_epoch=wire_pb_le(in+6,4);
+ p.source_sequence=wire_pb_le(in+10,8);
+ p.received_tick_us=wire_pb_le(in+18,8);
+ p.receive_age_ms=wire_pb_le(in+26,4);
+ { uint32_t bits=(uint32_t)wire_pb_le(in+30,4);memcpy(&p.mag_x_ut,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+34,4);memcpy(&p.mag_y_ut,&bits,4); }
+ { uint32_t bits=(uint32_t)wire_pb_le(in+38,4);memcpy(&p.mag_z_ut,&bits,4); }
+ if(wire_pb_le(in+42,1)>1)return 0;
+ p.raw_valid=wire_pb_le(in+42,1);
+ if(wire_pb_le(in+43,1)>1)return 0;
+ p.receive_time_valid=wire_pb_le(in+43,1);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_RAW_MAG_fields,&p) || !wire_pb_admit(19,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_RAW_MAG(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<44U || (!out && cap))return 0;
+ h743_v3_RAW_MAG p=h743_v3_RAW_MAG_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_RAW_MAG_fields,&p))return 0;
+ (void)out;
+ wire_pb_put(out+0,(uint64_t)p.source_id,2);
+ wire_pb_put(out+2,(uint64_t)p.counter_epoch,4);
+ wire_pb_put(out+6,(uint64_t)p.source_epoch,4);
+ wire_pb_put(out+10,(uint64_t)p.source_sequence,8);
+ wire_pb_put(out+18,(uint64_t)p.received_tick_us,8);
+ wire_pb_put(out+26,(uint64_t)p.receive_age_ms,4);
+ { uint32_t bits;memcpy(&bits,&p.mag_x_ut,4);wire_pb_put(out+30,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.mag_y_ut,4);wire_pb_put(out+34,bits,4); }
+ { uint32_t bits;memcpy(&bits,&p.mag_z_ut,4);wire_pb_put(out+38,bits,4); }
+ wire_pb_put(out+42,(uint64_t)p.raw_valid,1);
+ wire_pb_put(out+43,(uint64_t)p.receive_time_valid,1);
+ *written=44;return 1;
+}
 static int encode_BOOT_ENTER_REQ(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
  if(n!=16U || (!in && n) || (!out && cap))return 0;
  h743_v3_BOOT_ENTER_REQ p=h743_v3_BOOT_ENTER_REQ_init_zero;
@@ -2142,6 +2197,7 @@ int wire_pb_encode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t c
  case 16:return encode_GNSS_PVT(in,n,out,cap,written);
  case 17:return encode_RAW_IMU(in,n,out,cap,written);
  case 18:return encode_RAW_WHEEL(in,n,out,cap,written);
+ case 19:return encode_RAW_MAG(in,n,out,cap,written);
  case 249:return encode_BOOT_ENTER_REQ(in,n,out,cap,written);
  case 250:return encode_BOOT_ENTER_ACK(in,n,out,cap,written);
  default:return 0;
@@ -2177,6 +2233,7 @@ int wire_pb_decode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t c
  case 16:return decode_GNSS_PVT(in,n,out,cap,written);
  case 17:return decode_RAW_IMU(in,n,out,cap,written);
  case 18:return decode_RAW_WHEEL(in,n,out,cap,written);
+ case 19:return decode_RAW_MAG(in,n,out,cap,written);
  case 249:return decode_BOOT_ENTER_REQ(in,n,out,cap,written);
  case 250:return decode_BOOT_ENTER_ACK(in,n,out,cap,written);
  default:return 0;

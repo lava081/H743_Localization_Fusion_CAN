@@ -1,0 +1,16 @@
+[package]
+name = "h743-boot"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+h743-boot-contract = { path = "../boot_contract" }
+[features]
+firmware = []
+[[bin]]
+name = "h743-boot"
+path = "src/main.rs"
+required-features = ["firmware"]
+[target.'cfg(target_arch = "arm")'.dependencies]
+h743-platform = { path = "../platform" }
+cortex-m.workspace = true
+cortex-m-rt.workspace = true

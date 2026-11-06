@@ -1,0 +1,117 @@
+# H743 Rust firmware candidate
+
+This workspace migrates the current collector-only firmware. Jetson retains
+localization/fusion; there is no MCU navigation fallback or CAN peripheral.
+Production acceptance, deployment, and coordinated host serial ownership remain
+required before this candidate replaces v5. No build command writes a device.
+
+The pinned toolchain is Rust 1.94.0, `thumbv7em-none-eabihf`. `cargo.sh` uses the
+repository's isolated `.runtime/toolchains/{rustup,cargo}` and
+`.runtime/build/h743-rust`; it does not edit shell profiles or use source `target/`.
+
+```
+./cargo.sh check -p h743-platform
+./cargo.sh test --target aarch64-unknown-linux-gnu --workspace --lib
+WHEEL_PROFILE=/selected/profile.json WHEEL_PROFILE_SHA256=<expected-sha256> \
+  ./cargo.sh build --release -p h743-boot -p h743-app-a -p h743-app-b --features firmware
+```
+
+Release builds require an explicitly selected `WHEEL_PROFILE` and its expected
+`WHEEL_PROFILE_SHA256`. The collector's build-only JSON parser reads
+`vehicle_geometry.wheel_radius_m`, doubles it at build time, and generates a typed
+f32 diameter plus a receipt containing path/hash, geometry and generated-file
+SHA256 under Cargo OUT_DIR. The runtime never opens a profile or changes radius.
+The pulse scale stays `PI * diameter_f32 / 160.0`. `cargo.sh` binds the checked-in
+public sd9 profile only for non-release host checks; a release cannot silently use
+that default. `serde_json =1.0.145` is a host build dependency and never links into
+the no_std firmware.
+
+Build the images in release mode. Flash program/erase functions execute from the
+startup-copied `.data.ramfunc` section; inspect the **final release ELF** to verify
+that their complete instruction/literal/call closure stays in SRAM. Debug builds
+are useful for type checking and are not deployable flash writers.
+
+HAL selection: `embassy-stm32 =0.6.0` with exact `stm32h743ii`, `rt`,
+`unstable-pac`, and the checked-in Cargo.lock. ARM builds select `target-cpu=cortex-m7`, enabling
+the actual H743 FPv5 double-precision unit and DSP instructions; a probe confirms
+`f64` multiplication emits `vmul.f64` rather than a software double helper. This provides released, typed pin,
+clock, UART/DMA, ADC calibration, and device metadata support without requiring
+an executor. Persistent UART ring futures are polled once per bounded foreground
+pass. The exact chip support and source are available in the official
+[release documentation](https://docs.embassy.dev/embassy-stm32/0.6.0/stm32h743ii/index.html)
+and [tagged manifest](https://github.com/embassy-rs/embassy/blob/embassy-stm32-v0.6.0/embassy-stm32/Cargo.toml).
+The alternative [stm32h7xx-hal 0.16.0](https://docs.rs/stm32h7xx-hal/0.16.0/stm32h7xx_hal/)
+is a viable blocking HAL, but its separate revision features and DMA API would
+need more board-specific adaptation. Neither HAL alone supplies this project's
+boot integrity/ECC semantics or H7 externally triggered repeated ADC scan API;
+those bounded register operations stay in the platform crate.
+
+Existing read-only device evidence records DBGMCU_IDCODE `0x20036450`, 2048KiB
+Flash, unswapped banks and IWDG1 PR=4/RLR=2000 (`live-identity-with-boot.json` in
+`.runtime/evidence/deployment-20261105/h743`). Package identity is inherited from
+the existing H743II project configuration; IDCODE alone does not identify the
+physical package. No fresh hardware access is used by this build.
+
+The DMA NOLOAD section is inserted after `.uninit`, with explicit DMA bounds.
+Inserting a different memory region after `.bss` would corrupt cortex-m-rt's
+externally defined `__ebss` and make Reset write across unmapped memory; link-time
+assertions and the actual-ELF Reset emulator guard all three images against this.
+
+The linker preserves Boot 0x08000000/128KiB, APP_A 0x08020000/1664KiB, APP_B
+0x081c0000/256KiB. The final 32B of each application slot are reserved for the
+existing manifest commit. The images contain no automatic rollback or flash
+backup. APP_B agents must continuously service BootEnter and may never introduce
+blocking hooks or silently disable maintenance return.
+
+Runtime clocks match production: HSE25MHz, SYSCLK400MHz, AHB200MHz, APB100MHz,
+TIM2/TIM3 kernel200MHz, TIM2 counter1MHz, ADC PLL2_P40MHz divided to20MHz.
+ADC1 scans PA0/ch16 then PA1/ch17,12bit,16.5cycle sampling, TIM3 TRGO100kHz,
+2048 interleaved samples. No sampling-rate reduction is used to create headroom.
+The monotonic clock is extended from TIM2 overflow, and PPS is the actual PA15
+TIM2_CH1 capture with overcapture/IRQ delay retained. ADC buffers are copied only
+from the completed half; boundary crossings and lost halves revoke input timing.
+
+UART1 PA9/PA10 is 460800 8N1. GPIO-fixed A is USART2 PA2/PA3, B is USART3
+PB10/PB11; both remain115200. IMU USART6 PC7 remains115200. UART DMA reception
+never stops for parsing or TX. DMA buffers live in32B-aligned D2 SRAM1; D-cache
+stays disabled until MPU/cache policy and actual DMA timing are jointly verified.
+I-cache is enabled independently; actual execution margins remain subject to measurement. All hot-path
+storage is fixed; there is no allocator, thread, or formatting in IRQ handlers.
+
+RAW_IMU kind 17 is a **100 Hz report refresh**, using the latest received RAW
+observation. The connected YB-MRA02 currently supplies approximately **24.85 Hz
+of distinct RAW packet identities**. `source_sequence` and `received_tick_us`
+advance only on a new checksum-valid RAW source packet; repeated reports retain
+that identity and receive timestamp. RAW_MAG kind 19 reports at 10 Hz and selects
+the latest magnetic values from the same RAW packet identity. These rates do not
+establish the sensor's internal sampling rate or physical acquisition-time
+uncertainty. LiDAR IMU input and LIVO fusion remain unchanged. See the
+[sampling and publication semantics](docs/imu_sampling.md).
+
+At4608008N1 the link carries46080B/s independently each direction. The30% target
+permits32256B/s; the25% minimum permits34560B/s. These nominal wire ceilings do
+not prove queue latency, parser schedulability, actual line baud, or representative
+load behavior. Acceptance must combine schema maxima and real traffic including
+maintenance/NTRIP retries, with no dropped required observations or rate cuts.
+
+`platform/audit_elf.py` performs a read-only audit of actual release ELF section
+origins/capacities, D2 DMA alignment, hashes, and SRAM flash-writer calls. Example:
+
+```
+python3 platform/audit_elf.py --toolbin /path/to/arm-none-eabi/bin \
+  --images ../../.runtime/build/h743-rust/thumbv7em-none-eabihf/release \
+  --output ../../.runtime/evidence/h743-rust-platform/final-elf-audit
+```
+
+The workspace does not grant a new license to preexisting project code. The
+upstream Embassy MIT notice is retained under `licenses/Embassy-MIT.txt`; Cargo
+package metadata records each dependency's own license. Preserve applicable
+upstream notices when packaging a release.
+
+Remaining acceptance includes exact v5 report/config/time/relay coverage,
+Google-Protobuf interoperability, malformed and CRC retry behavior, ADC/PPS
+register or instruction simulation, release ELF section/call audit, paired host
+460800 deployment, boot-to-A/B-to-Boot physical verification, and representative
+100 Hz IMU reports, periodic 20 Hz wheel and clock reports, and bidirectional
+utilization. Passing host tests or cross linking is not a hardware or
+physical-time accuracy claim.
