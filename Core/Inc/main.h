@@ -2,7 +2,6 @@
 #define MAIN_H
 #include "stm32h7xx_hal.h"
 extern UART_HandleTypeDef huart1, huart6;
-extern FDCAN_HandleTypeDef hfdcan1, hfdcan2;
 extern TIM_HandleTypeDef htim3;
 extern IWDG_HandleTypeDef hiwdg1;
 void Error_Handler(void);

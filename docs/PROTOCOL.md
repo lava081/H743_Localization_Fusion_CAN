@@ -1,11 +1,14 @@
 # MCU 输出与调试接口
 
-## 当前生产源码：采集转发（2026-11-04，未烧录）
+## 当前生产源码：采集转发（2026-11-05已部署无CAN的v5）
 
 当前H743只采集转发：GNSS_PVT kind16（A/B各5Hz）、RAW_IMU kind17（100Hz）、
 物理RAW_WHEEL kind18（20Hz）和独立CLOCK_REF kind12（20Hz），另保留健康诊断与
 配置/NTRIP/时钟事务。导航pipeline、gyro observer、DR、轮速选择及融合输出均不运行。
 kind2/3/4/5/13/15/POSE不再生产，也没有融合CAN或失败fallback。
+当前collector的HELLO `init_status=0`：H743 CAN已移除，不再报告旧CAN启动1/2。该字段不作为
+GNSS、IMU、物理ADC轮速或时间资格，原始健康与B初始化诊断仍各自报告；APP_B沿用其独立维护位语义。
+
 完整当前契约以[RAW_COLLECTOR.md](RAW_COLLECTOR.md)为准；下文按日期保留的融合任务、
 LOC配对、历史发布与旧预算说明只适用于此前版本，不能据此恢复当前已停的生产路径。
 
@@ -19,11 +22,12 @@ LOC配对、历史发布与旧预算说明只适用于此前版本，不能据�
 相关 producer 在 `Core/Src/main.c`、`App/runtime/telemetry_v3.c`，外层编解码在
 `App/protocol/wire_v3.c`，串口单一接收者与会话在 main.c/wire_session.c。
 USART1 只使用 v3 Google Protobuf payload，不识别历史文本或固定布局 payload，不做 fallback。
-GNSS USART2/3 保持接收器 UBX 二进制，IMU USART6 保持厂商二进制，不改设备协议或115200线速。
+GNSS USART2/3正常采集使用接收器UBX/115200，IMU USART6保持厂商二进制/115200。
+B的一次性初始化允许在固定USART3线上暂时探测38400，配置和读回后恢复115200，详见B初始化文档。
 
 普通帧头30B，依次是 version u8=3、kind u8、完整 boot/session nonce[16]、
 per-kind generation-attempt sequence u32、extended TIM2 report-created clock_us u64。
-事务 kind240..246、248 头22B，共享前四项并省略 clock_us；普通 kind247 STATUS 仍30B。
+事务kind240..246、248..250头22B，共享前四项并省略 clock_us；普通 kind247 STATUS 仍30B。
 probe request/reply 的 seq 都是 request ID，relay初始OPEN/CLOSE为0、OPEN heartbeat使用非零单调ID、RTCM frameID从1起。
 帧长由 COBS 分隔符决定，未携带重复 length；头和 Google Protobuf payload 后追加
 CRC32C(4B LE)，整体COBS并以零分隔。raw容量768B、wire容量774B，所有字段逐项编码。
@@ -35,14 +39,19 @@ HELLO及真实接收器/运行时健康诊断1Hz；旧融合kind仅保留schema�
 所有报告序列在编码/准入前消耗，队满也可被对端识别为缺失。POSE kind11未启用。
 
 HELLO含UID、build、线速和时钟来源。
-HELLO capabilities bit0=主机RX DMA、bit1=collector-only；当前固件报告3或2。主机必须
+HELLO capabilities bit0=主机RX DMA、bit1=collector-only；当前固件低两位为3或2，
+完整uint32还含B初始化动态诊断高位。主机必须按bit1掩码
 核对bit1，不能把旧融合固件仅因桥接进程处于raw-only模式就声明为collector-only。
 完整128bit随机nonce来自最多10ms、带轮询次数上限的硬件RNG；失败boot_valid=0，
 不使用UID/tick伪造随机值，也不停止采集。counter epoch改变时
 nonce旋转、待发帧清除，保留已经物理在途的一帧；旧完成不能满足新会话门控。
 新HELLO随后CLOCK_REF都必须HAL物理发送完成，才接纳probe。重复nonce/旧seq不续期。
+2026-11-04起HELLO.capabilities bit8声明B初始化动态诊断布局：bits16..19为
+initializer state，20..23为initializer reason，24..27为baud adapter state，28..31为
+baud reason；bit0保持host RX-DMA能力，bit1保留collector-only。这些高位随运行变化，不作session/boot变化依据。
+主机解码为hello.gnss_b_initialization；枚举与失败所有权见[B初始化](GNSS_B_ROVER_INIT.md)。
 
-PROBE_REQ kind240无payload，host nonce在头中，固定28B wire；其余主机输入仅限下述授时/改正事务，
+PROBE_REQ kind240无payload，host nonce在头中，固定28B wire；其余主机输入仅限下述授时/改正及BOOT_ENTER维护事务，
 不提供车辆控制或任意GNSS命令转发。
 PROBE_REPLY kind241头携MCU nonce和原request ID；标准PB required字段为 echo_nonce[16]、
 fixed64 m2_tick_us、uint32 m3_delta_us(0..200000)。m2是完整合法请求主循环解析完成时刻；
@@ -86,6 +95,9 @@ ADC样本计数64位并跨uint32回绕；区间末端不超过真实DMA接收；
 GNSS配置使用原sole UBX reader与USART2非阻塞TX IT，192B持久buffer、一次在途、ACK+精确RAM读回。
 默认先发送8B MON-COMMS poll，在同A/同source epoch/500ms内严格校验version0、完整8+nPorts×40长度
 和outputPort：2=receiver UART1、3=UART2，再执行对应端口VALGET→必要RAM VALSET→ACK→全表读回。
+HPG1.32未定义outputPort；高位为0时，须在MON列表见到UART1 portId=0x0100，
+再依据PA2/PA3至receiver UART1的固定接线选择UART1，port_evidence_kind=GPIO_UART1(3)，
+不把该接线依据伪装成MON输出端口见证；后继精确RAM读回仍独立验证TX事务。
 MON只见证端口，后继exact-keyset CFG读回才证TX路径；不以MCU USART2推receiver UART2。
 不支持/非法/超时均不猜端口。MON/VALGET/VALSET ACK响应超时撤销资格，等待至少2s且旧TX真实完成后，
 每轮最多启动一个新MON，再完整执行端口证明与exact RAM审计；重复丢失按响应期限加退避分轮恢复，
@@ -122,12 +134,22 @@ Jetson不直连接收器；主机NTRIP仅通过H743唯一USART1 owner递交完�
 expected UID、target_epoch；244为≤64B分片/整帧≤1029B，245 ACK，246原始接收器GGA，247 STATUS，248 CLOSE。
 全部帧头保留完整MCU bootnonce，relaynonce位于PB，不能与主机probe nonce或接收器UID混用。
 双方只用公开source_id10=A/USART2、11=B/USART3；receiver_uart1/2是接收器自身端口的独立命名空间。
-两路通过SEC-UNIQID、MON-COMMS、exact VALGET只读证明UID、端口、115200/UBX/RTCM及moving输出角色；
-移动基站UID为5d4cf24958、rover594c2acf1c，不能猜A/B角色。STATUS总2Hz轮询两源，每源1Hz；GGA1Hz。
+2026-11-04起A/B由GPIO线路绑定：A=PA2 TX/PA3 RX、USART2、source10，固定moving base/NTRIP目标；
+B=PB10 TX/PB11 RX、USART3、source11，固定rover。两板host接线均为receiver UART1，
+receiver UART2承担A至B的moving RTCM链路。MON-COMMS/exact VALGET只读证明通信配置；
+SEC-UNIQID为可选诊断，超时、格式不支持、全零、重复、更换均不阻断配置证明。
+不按UID分配角色，也不允许因输出角色调换而把NTRIP转发至B。两路host端必须115200/UBX输入输出，
+A还须RTCM输入、UART2 RTCM输出及4072.0 rate>0，B的4072.0 rate必须为0。
+MON必须含UART1条目且无TX错误、重复条目或非法长度；outputPort为0或2可接纳，
+显式UART2输出与固定接线冲突时拒绝；随后精确读取UART1配置。
+STATUS总2Hz轮询两源，每源1Hz；GGA1Hz。receiver_uid/target_uid保留诊断，允许全零；
+proof_flags bit0只表示非零UID存在，bit1独立表示配置证明，role按新鲜GPIO配置证明取1(A)或2(B)。
+OPEN/heartbeat中的expected_uid仍为必需5字节兼容字段，内容不参与准入；路由由source/epoch/session决定。
 只读证明审计每3s启动，单poll响应期限500ms；响应超时后至少250ms退避再从SEC-UNIQID开始，
 每次service最多启动一个TX。单次poll丢失只保留原exact proof至原verified_us起6s截止，
-超时、重试及重复帧均不更新该时间；持续无新证明必撤ready。非法回应、身份/端口变化、stream变化或TX故障
-仍立即撤销，不能靠退避保留；恢复须重新完整证明双源UID/端口/角色，不以PVT、RTK或定位有效为前提。
+超时、重试及重复帧均不更新该时间；持续无新证明必撤ready。非法MON/CFG回应、端口变化、stream变化或TX故障
+仍立即撤销，不能靠退避保留；恢复须重新完整证明双源端口/角色，不以PVT、RTK或定位有效为前提。
+可选SEC轮询超时后推进至MON/CFG；不会因SEC缺失永久重新从SEC开始。
 GGA取目标原始PVT及其iTOW/接收时刻/source/configuration_sequence；无效使用false+empty原子撤销，绝不取融合LOC。
 
 64B单片stop-and-wait信用，单1029B槽、增量CRC24Q；完整长度/CRC合格才开始GNSS UART IT，不插入UBX拆断RTCM。
@@ -142,7 +164,7 @@ ACK UART_COMPLETE仅真实TC，不等同接收器已接受改正、Fixed或融�
 counter/boot变化不得把旧TC重贴新boot。ACK走普通队列，probe是唯一urgent，队满保持一条latest ACK有界重试。
 
 OPEN必须匹配当前target_epoch；关闭/故障退休推进epoch，旧OPEN不能重开；same OPEN/fragment重复幂等不延帧TTL。
-会话3s无有效前进片段、同会话TC或新序号heartbeat则关闭。host在空闲时每1s发送同nonce/UID/targetepoch的OPEN heartbeat（非零单调ID），严格更新的ID才续租；重复只ACK不续租，旧ID/退休nonce拒绝，ID不回绕。它证明host活性，不证明RTCM接收或采用，不改变帧1sTTL/6s身份proof。重复/错包不续租，避免主机崩溃后永久BUSY；新客户端读取新STATUS，
+会话3s无有效前进片段、同会话TC或新序号heartbeat则关闭。host在空闲时每1s发送同nonce/targetepoch的OPEN heartbeat（非零单调ID），严格更新的ID才续租；重复只ACK不续租，旧ID/退休nonce拒绝，ID不回绕。它证明host活性，不证明RTCM接收或采用，不改变帧1sTTL/6s配置proof。重复/错包不续租，避免主机崩溃后永久BUSY；新客户端读取新STATUS，
 用全新relaynonce重开。在途关闭不提前释放buffer，后续TC只属于原会话。STATUS累计TX诊断属于整个relay路径，
 两源行不能相加或代替exact frame TC ACK；configuration_sequence正常审计刷新不重开会话。
 
@@ -419,3 +441,12 @@ weak10s租期从真实接纳起，不因积分或缓存续命，断续/源epoch�
 kind18为20Hz，CLOCK_REF独立20Hz。已停止融合LOCALIZATION、HEADING_FUSION、
 TIMED_STATE、NAV_DIAG、HEADING_DIAG及旧selected WHEEL生产；旧schema仅供历史解码。
 原始字段、身份、超时和有界预算见[采集转发契约](RAW_COLLECTOR.md)。
+
+## 2026-11-04 运行时返回分区 Bootloader
+
+新增按需事务 kind249 `BOOT_ENTER_REQ` / kind250 `BOOT_ENTER_ACK`，使用现有
+22B事务头、当前boot nonce、Protobuf required request_nonce16及真实ACK TC门控。
+最大请求46B/回复48B，均小于既有127B主机输入上限，无新增DMA/队列。
+返回通过一次性marker与系统复位完成；主机CLI经唯一串口owner的受限维护租约
+接管并归还串口。完整会话、500ms期限、APP_B持续服务及预算见
+[APP返回Bootloader](APP_BOOT_ENTRY.md)。旧固件不识别这两个kind，需要配套部署。

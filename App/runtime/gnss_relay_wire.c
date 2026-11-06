@@ -77,15 +77,15 @@ static __attribute__((noinline)) int report_status(gnss_relay_wire_t *w,uint64_t
     .proof_age_ms=age>UINT32_MAX?UINT32_MAX:(uint32_t)age,.reason=status.reason,
     .tx_completed_frames=status.tx_completed,.tx_failed_frames=status.tx_failed};
   memcpy(p.receiver_uid,v->uid,5);
-  if(fresh && nonzero(v->uid,5))p.proof_flags=1U|2U;
+  if(nonzero(v->uid,5))p.proof_flags|=1U; /* diagnostic ID presence only */
+  if(fresh)p.proof_flags|=2U;
   if(fresh && v->rtcm_input)p.proof_flags|=4U;
   if(fresh && v->ubx_input)p.proof_flags|=8U;
   if(fresh && v->ubx_output)p.proof_flags|=16U;
   if(fresh && v->moving_output)p.proof_flags|=32U;
   if(status.target_ready && status.target_source==source)p.proof_flags|=64U;
   if(fresh && v->pvt_valid && now>=v->pvt_received_us && now-v->pvt_received_us<=1500000U)p.proof_flags|=128U;
-  if(fresh && !memcmp(v->uid,r->expected_moving_uid,5))p.role=1;
-  else if(fresh && !memcmp(v->uid,r->expected_rover_uid,5))p.role=2;
+  if(fresh)p.role=source==GNSS_RELAY_MOVING_SOURCE?1U:2U;
   uint8_t bytes[WIRE_PAYLOAD_GNSS_RELAY_STATUS_BYTES];
   size_t n=wire_schema_encode_gnss_relay_status(bytes,sizeof(bytes),&p);
   if(n && w->send && w->send(WIRE_KIND_GNSS_RELAY_STATUS,bytes,n,0,0,w->user)) {

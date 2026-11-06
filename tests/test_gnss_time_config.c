@@ -223,6 +223,22 @@ static void test_mon_discovery(void)
   mon_payload(p,2,2);gnss_time_config_observe(&c,0,0x0a,0x36,p,sizeof(p),14000,1,1);
   assert(c.status.receiver_uart==2 && c.status.discovery_unexpected==2);
 }
+static void test_hpg132_gpio_uart1(void)
+{
+  gnss_time_config_t c;uint8_t p[48]={0};
+  init(&c,0);gnss_time_config_service(&c,0);
+  p[1]=1;p[9]=1; /* UART1 0x0100, txErrors=0, no outputPort on HPG1.32 */
+  gnss_time_config_tx_complete(&c,1);
+  gnss_time_config_observe(&c,0,0x0a,0x36,p,sizeof(p),1000,1,1);
+  assert(c.status.port_verified && c.status.receiver_uart==1);
+  assert(c.status.port_evidence_kind==GNSS_CONFIG_PORT_GPIO_UART1 && !c.status.mon_output_port);
+  assert(!c.status.ram_verified && !c.status.tx_path_observed);
+  gnss_time_config_service(&c,1001);reply(&c,2001,0,1000);
+  assert(c.status.ram_verified && c.status.tx_path_observed);
+  init(&c,0);gnss_time_config_service(&c,0);p[9]=3; /* USB only cannot prove UART1 wiring */
+  gnss_time_config_observe(&c,0,0x0a,0x36,p,sizeof(p),1000,1,1);
+  assert(!c.status.port_verified);
+}
 static void test_mon_malformed_and_unsupported(void)
 {
   gnss_time_config_t c;uint8_t p[368];init(&c,0);gnss_time_config_service(&c,0);
@@ -243,7 +259,7 @@ static void test_mon_malformed_and_unsupported(void)
   init(&c,0);gnss_time_config_service(&c,0);mon_payload(p,2,2);p[2]|=1;
   gnss_time_config_observe(&c,0,0x0a,0x36,p,88,1000,1,1);
   assert(c.status.reason==GNSS_CONFIG_REASON_DISCOVERY_ERRORS && !c.status.port_verified);
-  for(uint8_t port=0;port<8;port++)if(port!=2 && port!=3) {
+  for(uint8_t port=0;port<8;port++)if(port!=0 && port!=2 && port!=3) {
     init(&c,0);gnss_time_config_service(&c,0);mon_reply(&c,1000,port,1);
     assert(c.status.discovery_state==GNSS_CONFIG_DISCOVERY_UNSUPPORTED && !c.status.port_verified);
   }
@@ -419,7 +435,7 @@ int main(int argc,char **argv)
   }
   test_port_and_ram_transaction();test_proof_is_separate_and_expires();
   test_faults_are_bounded();test_strict_readback_and_rate();test_clock_and_epoch_zero();
-  test_mon_discovery();test_mon_malformed_and_unsupported();test_mon_reconnect_and_buffer_ownership();
+  test_mon_discovery();test_mon_malformed_and_unsupported();test_hpg132_gpio_uart1();test_mon_reconnect_and_buffer_ownership();
   test_phase_signed_delays_and_threshold();test_phase_strict_tp5_readback();
   test_phase_refresh_without_flapping();test_phase_failure_stops_seed_only();
   test_timeout_recovers_without_stale_proof();

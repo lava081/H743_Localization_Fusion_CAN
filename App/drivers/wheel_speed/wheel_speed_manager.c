@@ -1,4 +1,5 @@
 #include "wheel_speed_manager.h"
+#include "vehicle_can_config.h" /* Offline historical wheel selection only. */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>

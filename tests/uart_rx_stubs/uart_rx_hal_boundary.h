@@ -11,9 +11,17 @@ struct DMA_Handle {
   DMA_Stream_TypeDef *Instance;uint32_t State,Lock,ErrorCode;void *Parent;
   void (*XferCpltCallback)(DMA_HandleTypeDef *),(*XferHalfCpltCallback)(DMA_HandleTypeDef *);
   void (*XferErrorCallback)(DMA_HandleTypeDef *),(*XferAbortCallback)(DMA_HandleTypeDef *);
+  void (*XferM1CpltCallback)(DMA_HandleTypeDef *),(*XferM1HalfCpltCallback)(DMA_HandleTypeDef *);
+  uintptr_t StreamBaseAddress;uint32_t StreamIndex;
+  struct {uint32_t CCR;} *DMAmuxChannel;
+  struct {uint32_t CFR;} *DMAmuxChannelStatus;
+  uint32_t DMAmuxChannelStatusMask;
+  struct {uint32_t RGCR;} *DMAmuxRequestGen;
+  struct {uint32_t RGCFR;} *DMAmuxRequestGenStatus;
+  uint32_t DMAmuxRequestGenStatusMask;
 };
 typedef struct UART_Handle {
-  USART_TypeDef *Instance;struct {uint32_t Parity;} Init;
+  USART_TypeDef *Instance;struct {uint32_t Parity,BaudRate,OverSampling,ClockPrescaler;} Init;
   uint8_t *pRxBuffPtr;const uint8_t *pTxBuffPtr;uint16_t RxXferSize,RxXferCount,TxXferCount;
   uint32_t RxState,gState,ErrorCode,ReceptionType,FifoMode;
   DMA_HandleTypeDef *hdmarx,*hdmatx;
@@ -24,7 +32,7 @@ typedef struct UART_Handle {
 #define HAL_UART_STATE_BUSY_RX 0x22U
 #define HAL_DMA_STATE_READY 1U
 #define HAL_DMA_STATE_BUSY 2U
-#define HAL_DMA_STATE_ABORT 5U
+#define HAL_DMA_STATE_ABORT 4U
 #define HAL_UNLOCKED 0U
 #define HAL_LOCKED 1U
 #define HAL_UART_ERROR_NONE 0U

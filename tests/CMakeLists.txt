@@ -11,7 +11,7 @@ if(ENABLE_SANITIZERS)
 endif()
 set(APP ${CMAKE_CURRENT_SOURCE_DIR}/../App)
 include_directories(stubs ../Core/Inc ${APP}/runtime ${APP}/protocol ${APP}/protocol/nanopb ${APP}/config ${APP}/fusion
-                    ${APP}/drivers/zed_f9p ${APP}/drivers/yb_mra02 ${APP}/drivers/chassis_can
+                    ${APP}/drivers/zed_f9p ${APP}/drivers/yb_mra02 ${CMAKE_CURRENT_SOURCE_DIR}/support/legacy_can
                     ${APP}/drivers/wheel_speed)
 add_compile_definitions(PB_BUFFER_ONLY)
 add_library(h743_google_protobuf STATIC ${APP}/protocol/wire_pb_codec.c ${APP}/protocol/h743.pb.c
@@ -29,6 +29,7 @@ function(host_test name)
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
 host_test(test_runtime test_runtime.c ${APP}/runtime/runtime_budget.c)
+host_test(test_gnss_b_uart_baud test_gnss_b_uart_baud.c ${APP}/runtime/gnss_b_uart_baud.c)
 host_test(test_wire_v3 test_wire_v3.c ${APP}/protocol/wire_v3.c)
 host_test(test_telemetry test_telemetry.c ${APP}/runtime/heading_text.c ${APP}/runtime/pps_time.c ${APP}/runtime/runtime_budget.c ${APP}/runtime/navigation_text.c ${APP}/runtime/localization_text.c ${APP}/fusion/fusion_output.c)
 host_test(test_gnss test_gnss.c ${APP}/drivers/zed_f9p/zed_f9p.c)
@@ -37,8 +38,8 @@ host_test(test_static_stability test_static_stability.c ${APP}/fusion/fusion_pip
 host_test(test_fusion_ccw test_fusion.c ${APP}/fusion/fusion_pipeline.c ${APP}/fusion/fusion_timing.c ${APP}/fusion/fusion_gyro_calibration.c ${APP}/fusion/fusion_aiding.c ${APP}/fusion/fusion_dr.c ${APP}/fusion/fusion_output.c ${APP}/runtime/fusion_debug.c)
 target_compile_definitions(test_fusion_ccw PRIVATE FUSION_IMU_YAW_TO_COMPASS_SIGN=-1 FUSION_GYRO_YAW_TO_COMPASS_SIGN=1)
 host_test(test_sensors test_sensors.c ${APP}/drivers/yb_mra02/yb_mra02.c
-  ${APP}/drivers/wheel_speed/wheel_speed_manager.c ${APP}/drivers/chassis_can/vehicle_can_state.c
-  ${APP}/drivers/chassis_can/chassis_can.c)
+  ${APP}/drivers/wheel_speed/wheel_speed_manager.c ${CMAKE_CURRENT_SOURCE_DIR}/support/legacy_can/vehicle_can_state.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/support/legacy_can/chassis_can.c)
 host_test(test_physical_wheel test_physical_wheel.c ${APP}/drivers/wheel_speed/physical_wheel_speed.c)
 target_compile_definitions(test_physical_wheel PRIVATE WHEEL_SPEED_HOST_TEST)
 
@@ -106,7 +107,7 @@ add_custom_command(OUTPUT ${RX_GENERATED}/production_uart_rx.inc ${RX_GENERATED}
     --uart ${CMAKE_CURRENT_SOURCE_DIR}/../Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_uart.c
     --main ${CMAKE_CURRENT_SOURCE_DIR}/../Core/Src/main.c --output ${RX_GENERATED}
   DEPENDS extract_uart_rx_hal.py ../Core/Src/main.c ../Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_uart.c)
-host_test(test_uart_rx_recovery test_uart_rx_recovery.c ${APP}/runtime/uart_rx_recovery.c
+host_test(test_uart_rx_recovery test_uart_rx_recovery.c ${APP}/runtime/uart_rx_recovery.c ${APP}/runtime/gnss_b_uart_baud.c
   ${RX_GENERATED}/production_uart_rx.inc ${RX_GENERATED}/production_rx_adapter.inc)
 target_include_directories(test_uart_rx_recovery PRIVATE uart_rx_stubs ${RX_GENERATED})
 # HAL MMIO addresses are 32 bits on target; host DMA mock never dereferences them.
@@ -143,3 +144,49 @@ host_test(test_host_relay_wire_1k test_host_relay_wire.c ${APP}/runtime/gnss_rel
   ${APP}/runtime/gnss_correction_relay.c ${APP}/runtime/gnss_readonly_audit.c ${APP}/runtime/wire_session.c
   ${APP}/runtime/runtime_budget.c ${APP}/protocol/wire_v3.c)
 target_compile_definitions(test_host_relay_wire_1k PRIVATE HOST_RX_TEST_CAPACITY=RUNTIME_UART_RX_DMA_BYTES)
+
+host_test(test_gnss_b_rover_init test_gnss_b_rover_init.c ${APP}/runtime/gnss_b_rover_init.c)
+
+host_test(test_app_boot_enter test_app_boot_enter.c ${APP}/runtime/app_boot_enter.c ${APP}/protocol/wire_v3.c)
+
+host_test(test_bootloader test_bootloader.c ../Bootloader/boot_core.c ../Bootloader/boot_protocol.c)
+
+host_test(test_boot_maintenance_rx test_boot_maintenance_rx.c ${APP}/runtime/boot_maintenance_rx.c
+  ${APP}/runtime/app_boot_enter.c ${APP}/protocol/wire_v3.c)
+
+host_test(test_boot_cycle_clock test_boot_cycle_clock.c)
+target_compile_definitions(test_boot_cycle_clock PRIVATE BOOT_CYCLE_CLOCK_HOST_TEST)
+
+# Actual HAL DMA/UART missing-TC abort chain and fixed B NVIC adapter.
+set(ABORT_GENERATED ${CMAKE_CURRENT_BINARY_DIR}/dma_abort_generated)
+add_custom_command(OUTPUT ${ABORT_GENERATED}/production_dma_abort.inc ${ABORT_GENERATED}/production_uart_abort.inc ${ABORT_GENERATED}/production_b_abort_poll.inc
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/extract_uart_rx_hal.py
+    --uart ${CMAKE_CURRENT_SOURCE_DIR}/../Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_uart.c
+    --dma ${CMAKE_CURRENT_SOURCE_DIR}/../Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_dma.c
+    --main ${CMAKE_CURRENT_SOURCE_DIR}/../Core/Src/main.c --output ${ABORT_GENERATED}
+  DEPENDS extract_uart_rx_hal.py ../Core/Src/main.c
+    ../Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_uart.c
+    ../Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_dma.c)
+host_test(test_uart_dma_abort_poll test_uart_dma_abort_poll.c
+  ${ABORT_GENERATED}/production_dma_abort.inc ${ABORT_GENERATED}/production_uart_abort.inc ${ABORT_GENERATED}/production_b_abort_poll.inc)
+target_include_directories(test_uart_dma_abort_poll PRIVATE uart_rx_stubs ${ABORT_GENERATED})
+target_compile_options(test_uart_dma_abort_poll PRIVATE -Wno-pointer-compare)
+
+set(CLOCK_GENERATED ${CMAKE_CURRENT_BINARY_DIR}/uart_clock_generated)
+add_custom_command(OUTPUT ${CLOCK_GENERATED}/production_uart_clock_macro.inc ${CLOCK_GENERATED}/production_b_uart_clock.inc
+  COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/extract_uart_clock_hal.py
+    --main ${CMAKE_CURRENT_SOURCE_DIR}/../Core/Src/main.c
+    --uart ${CMAKE_CURRENT_SOURCE_DIR}/../Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_uart.c
+    --uart-ex ${CMAKE_CURRENT_SOURCE_DIR}/../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal_uart_ex.h
+    --rcc-ex ${CMAKE_CURRENT_SOURCE_DIR}/../Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_rcc_ex.c
+    --output ${CLOCK_GENERATED}
+  DEPENDS extract_uart_clock_hal.py ../Core/Src/main.c
+    ../Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_uart.c
+    ../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal_uart.h
+    ../Drivers/STM32H7xx_HAL_Driver/Inc/stm32h7xx_hal_uart_ex.h
+    ../Drivers/STM32H7xx_HAL_Driver/Src/stm32h7xx_hal_rcc_ex.c)
+host_test(test_gnss_b_uart_clock test_gnss_b_uart_clock.c
+  ${CLOCK_GENERATED}/production_uart_clock_macro.inc ${CLOCK_GENERATED}/production_b_uart_clock.inc)
+target_include_directories(test_gnss_b_uart_clock PRIVATE uart_rx_stubs ${CLOCK_GENERATED})
+
+add_test(NAME test_collector_sources COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_collector_sources.py)

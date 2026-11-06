@@ -179,6 +179,11 @@
   */
 void SystemInit (void)
 {
+  /* Each slot linker owns its vector base; valid on direct boot and handoff. */
+  extern uint32_t __vector_table;
+  SCB->VTOR = (uint32_t)&__vector_table;
+  __DSB();
+  __ISB();
 #if defined (DATA_IN_D2_SRAM)
  __IO uint32_t tmpreg;
 #endif /* DATA_IN_D2_SRAM */

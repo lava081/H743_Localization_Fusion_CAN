@@ -7,9 +7,16 @@
 原始GNSS kind16保持；新增RAW_IMU kind17（100Hz）、RAW_WHEEL kind18（20Hz），
 独立CLOCK_REF（20Hz）维持时钟握手。配置与NTRIP中继继续运行，不存在融合失败回退旁路。
 接口、预算和离线验证限制见[采集转发契约](docs/RAW_COLLECTOR.md)。
-
 下文导航算法、安装偏移及历史烧录记录描述此前固件和保留的离线算法库，不能据此认为
-当前采集固件仍在生产融合位置。当前源码未烧录或在线验收。
+当前采集固件仍在生产融合位置。2026-11-05 已上线
+`h743-collector-no-can-v5-20261105`，完整 2MiB 读回与目标镜像一致；
+Bootloader、分区串口升级、CRC重传及A/B回跳已完成实机验证。
+整车精度、物理时间误差界和安装标定不在这项验证结论内。
+
+当前APP_A已删除无生产消费者的H743 CAN初始化、PB8/PB9复用、收发驱动与中断；
+前轮观测仍来自独立ADC。历史CAN帧解码只保留为`tests/support/legacy_can/`离线fixture。
+Jetson上的车辆控制CAN保持不变。主机融合实际使用MID360s内置IMU，
+H743原始IMU仅采集/诊断，不作为FAST-LIVO2融合输入。
 
 2026-10-24已写入并完成全片读回的固件使用标准 Google Protobuf v3 payload（统一 COBS/CRC32C/session envelope），替代全部 USART1 文本与启动日志；
 20Hz 三类业务、1Hz 诊断和1M线速保持。规范与边界见 [协议](docs/PROTOCOL.md)。
@@ -35,9 +42,19 @@ GNSS 历元确认时扣除期间运动，不能拿运动中的坐标变化当作
 相同质量的漂移、单个 Fixed、非差分解和不一致的历元不能借此绕过检查。
 这些hAcc阈值是软件接纳策略，不代表实测真值或完整抗欺骗能力。
 
-NTRIP链路为主机唯一H743串口owner → Protobuf分片 → H743单1029B槽 → 已验证UID/角色的F9P；
+NTRIP链路为主机唯一H743串口owner → Protobuf分片 → H743单1029B槽 → GPIO固定A路且配置已验证的F9P；
 不直连GNSS USB。单GNSS TX writer仲裁配置/发现/完整RTCM，TC完成、接收器Float/Fixed、融合接纳分别表达；
 主机崩溃后3s无前进的relay会话退休并要求新epoch/nonce。MCU不保存网络账号或重复解算RTCM。
+
+2026-11-04 B接收机由F9P-01B更换为F9P-04B。按用户要求，A固定为PA2/PA3 USART2的
+moving base，B固定为PB10/PB11 USART3的rover；UID只作诊断，换板无须修改身份白名单。
+启动时H743检查B的rover配置，仅有差异时执行一次持久化写入并精确读回；已符合配置的板卡不重写。
+支持115200优先、38400一次探测，不修改A的配置、PPS或传感器原始轴向。
+详见[换板兼容性分析](docs/F9P_04B_MIGRATION_20261104.md)和[B初始化](docs/GNSS_B_ROVER_INIT.md)。
+2026-11-05配对主机与固件已部署。该B板首次启动的MON探测超时，之后由主机
+对经GPIO诊断映射确认的B执行一次21键持久配置，RAM/BBR/FLASH精确读回均通过；
+旧启动失败诊断保留，与当前配置和数据资格分开。现场结果及边界见
+[B初始化](docs/GNSS_B_ROVER_INIT.md)。
 
 2026-10-18 用户现场确认网页车头反向180°，与固件对原始双天线方向附加180°
 一致。当时安装约定改为原始基线即车头，偏移为0°，只在 GNSS 驱动应用；融合、
@@ -106,17 +123,43 @@ make test-sanitize BUILD=build/validation
 python3 tests/test_host_contract.py --replay build/validation/host/test_navigation_replay --host-repository /path/to/yinxicar-tree-support
 ```
 
-仅调试固件包含带 60 秒最大租期的 SWD GNSS 屏蔽邮箱；正式固件不存在该可写符号。使用方式见协议文档。现有单路 IMU 由 USART6 硬件 UART/DMA 接收；源码仅保留该路采集、解析与融合，不配置 PE2/PE3、EXTI3 或 TIM6 软件串口资源。
+仅调试固件包含带 60 秒最大租期的 SWD GNSS 屏蔽邮箱；正式固件不存在该可写符号。使用方式见协议文档。现有单路 IMU 由 USART6 硬件 UART/DMA 接收；当前main仅采集解析转发该路观测，不运行融合，也不配置 PE2/PE3、EXTI3 或 TIM6 软件串口资源。
 
-## 部署与失败处置
+## Bootloader、APP_A和APP_B
 
-当前 H743 的 `0x08000000..0x081fffff` 共 2 MiB 用户 Flash 只存放一个从
+2026-11-04新增布局以128KiB擦除扇区对齐：Bootloader `0x08000000`/128KiB，
+APP_A `0x08020000`/1664KiB，APP_B `0x081c0000`/256KiB。
+两个APP槽末尾各32B为Bootloader最后写入的完整性metadata，不属于链接可用空间。
+默认构建现在链接到APP_A；无烧写任务时Bootloader在1.5s接收窗口后启动合格APP_A。
+APP_A无效时留在Bootloader，每秒发送固定启动失败帧；不会自动运行APP_B。
+运行中的两个APP均支持现有Protobuf扩展请求进入Bootloader，串口分片由CRC32C保护，
+错误片请求有限重传，完整镜像读回通过后才提交metadata并启动本次所选槽。
+
+```sh
+make bootloader BUILD=build/slots TOOLBIN=/path/to/toolchain/bin
+make app-a BUILD=build/slots TOOLBIN=/path/to/toolchain/bin
+make app-b BUILD=build/slots TOOLBIN=/path/to/toolchain/bin
+make factory BUILD=build/slots TOOLBIN=/path/to/toolchain/bin
+python3 tools/h743/h743_boot_cli.py plan --slot B --image build/slots/app-b/H743_APP_B.bin
+```
+
+新布局常规升级只擦所选APP槽，保护Bootloader和另一个APP；**不能调用历史全片工具**。
+首次迁移产生 `build/slots/factory.bin`、HEX和JSON（Boot+APP_A+已提交metadata，APP_B空），
+需要另行实机安装与读回。上述构建不会操作硬件。
+分区、串口CLI、协议和首次安装步骤见[Bootloader说明](docs/BOOTLOADER.md)。
+Agent撰写APP_B前必须遵守[APP_B开发约束](AppB/AGENTS.md)，持续服务回Bootloader请求。
+
+## 历史单APP部署与失败处置
+
+以下记录适用于2026-10-24的旧单APP布局；不适用于新增分区的常规升级。
+
+历史单APP H743 的 `0x08000000..0x081fffff` 共 2 MiB 用户 Flash 只存放一个从
 `0x08000000` 启动的完整应用，没有独立 bootloader、EEPROM 仿真、参数或标定分区。
 轮径和初始安装参数编译在 BIN 内，运行校准保存在 RAM。2026-10-24已审计镜像中，旧镜像最后一个非
 `FF` 字节为偏移 110035；早期候选 BIN 为 170760 字节，实际此次发布的 BIN 为
 171392 字节。此次完整 2 MiB 读回已逐字核对为所选 BIN 加剩余空间 `FF`；
 后续发布仍以各自所选 BIN 的实际长度和全片核验结果为准。
-按用户确认，后续默认采用**不备份旧 Flash → 整片擦除 → 写入指定 BIN → 全片核验 BIN + FF**，
+该历史单APP布局当时采用**不备份旧Flash → 整片擦除 → 写入指定BIN → 全片核验BIN + FF**；本节不适用于新分区布局，
 不再保留无用途的旧尾部数据；若以后增加持久化分区，须先调整该约定。
 
 正常部署顺序：

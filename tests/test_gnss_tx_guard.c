@@ -17,8 +17,7 @@ static int uart_abort(uint8_t source,void *unused)
 int main(void)
 {
   gnss_correction_relay_t relay;gnss_time_config_t config;
-  uint8_t moving[5]={1,2,3,4,5},rover[5]={6,7,8,9,10};
-  gnss_relay_init(&relay,uart_send,0,moving,rover,1000);
+  gnss_relay_init(&relay,uart_send,0,1000);
   gnss_time_config_init(&config,config_send,&relay,1000);
   gnss_tx_guard_init(&guard,&relay,&config,uart_abort,0);
   gnss_time_config_service(&config,1000);

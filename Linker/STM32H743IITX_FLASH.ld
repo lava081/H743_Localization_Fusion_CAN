@@ -1,3 +1,5 @@
+/* APP_A: boot128KiB + A1664KiB + B256KiB; last32B reserved commit.
+ * Boot request uses RTC BKP0..8; no application Flash metadata is writable. */
 /*
 ******************************************************************************
 **
@@ -47,7 +49,7 @@ MEMORY
 {
   ITCMRAM    (xrw)    : ORIGIN = 0x00000000,   LENGTH = 16K
   RAM    (xrw)    : ORIGIN = 0x24000000,   LENGTH = 512K
-  ROM    (rx)    : ORIGIN = 0x08000000,   LENGTH = 2048K
+  ROM    (rx)    : ORIGIN = 0x08020000,   LENGTH = 1664K - 32
 }
 
 /* Sections */
@@ -57,6 +59,7 @@ SECTIONS
   .isr_vector :
   {
     . = ALIGN(4);
+    __vector_table = .;
     KEEP(*(.isr_vector)) /* Startup code */
     . = ALIGN(4);
   } >ROM
@@ -140,6 +143,7 @@ SECTIONS
   {
     . = ALIGN(4);
     _sdata = .;        /* create a global symbol at data start */
+    LONG(0) /* Keep nonempty flash LMA even for a zero-initialized APP_B. */
     *(.data)           /* .data sections */
     *(.data*)          /* .data* sections */
     *(.RamFunc)        /* .RamFunc sections */

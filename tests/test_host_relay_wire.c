@@ -61,12 +61,12 @@ static void reply(fixture_t *f)
   uint8_t p[48]={0},source=f->uart_source,cls=f->uart_last[2];uint16_t n;
   assert(gnss_relay_tx_complete(&f->relay,source,1)==GNSS_RELAY_TX_DISCOVERY);
   if(cls==0x27) {p[0]=1;memcpy(p+4,source?rover:moving,5);n=9;}
-  else if(cls==0x0a) {p[1]=1;p[2]=(uint8_t)((source?3U:2U)<<2);n=48;}
+  else if(cls==0x0a) {p[1]=1;p[2]=8;p[9]=1;n=48;}
   else {
     assert(cls==6 && f->uart_last[3]==0x8b);p[0]=1;unsigned at=4;
-    const uint32_t keys[6]={source?0x40530001U:0x40520001U,
-      source?0x10750001U:0x10730001U,source?0x10750004U:0x10730004U,
-      source?0x10760001U:0x10740001U,0x10760004U,0x20910300U};
+    const uint32_t keys[6]={0x40520001U,
+      0x10730001U,0x10730004U,
+      0x10740001U,0x10760004U,0x20910300U};
     for(unsigned i=0;i<6;i++) {
       wire_v3_write_u32(p+at,keys[i]);at+=4;
       if(!i){wire_v3_write_u32(p+at,115200);at+=4;}
@@ -80,7 +80,7 @@ static void reply(fixture_t *f)
 static void init(fixture_t *f)
 {
   memset(f,0,sizeof(*f));set_time(f,1);
-  gnss_relay_init(&f->relay,uart_send,f,moving,rover,f->now);
+  gnss_relay_init(&f->relay,uart_send,f,f->now);
   for(unsigned i=0;i<2;i++)gnss_relay_observe(&f->relay,(uint8_t)i,1,3,0,0,f->now,1,1);
   set_time(f,2001);gnss_relay_service(&f->relay,f->now,0);
   for(unsigned i=0;i<6;i++)reply(f);
@@ -432,6 +432,18 @@ static void test_periodic_admission_retry_and_coalescing(void)
   f.reject_reports=0;set_time(&f,f.now_ms+5);service(&f);
   assert(f.ggas==ggas+1 && !f.wire.last_gga_valid && !f.gga.pvt_valid && !f.gga.gga.size);
 }
+static void test_gpio_status_without_uid(void)
+{
+  fixture_t f;ready(&f);
+  memset(f.relay.receiver[0].uid,0,5);memset(f.relay.receiver[1].uid,0,5);
+  f.wire.next_status_ms=f.now_ms;service(&f);
+  assert(f.status.source_id==10 && f.status.role==1);
+  assert(!(f.status.proof_flags&1U) && (f.status.proof_flags&126U)==126U);
+  assert(f.relay.status.target_ready && f.relay.status.target_source==0);
+  set_time(&f,f.now_ms+500);service(&f);
+  assert(f.status.source_id==11 && f.status.role==2 && (f.status.proof_flags&2U));
+  assert(!(f.status.proof_flags&65U)); /* no UID presence and never B target */
+}
 static uint16_t audit_payload(uint8_t group,uint8_t *p)
 {
   memset(p,0,48);p[0]=1;unsigned at=4;
@@ -534,6 +546,7 @@ int main(void)
   test_heartbeat_and_idempotent_close();
   test_readonly_audit_fairness_and_failures();
   test_periodic_admission_retry_and_coalescing();
+  test_gpio_status_without_uid();
   puts("host relay wire: 11 production groups passed (127B typed PB, 64/64 DMA, us-accurate2ms/gap/overrun recovery, once TX/TC, immutable ACK, normal queue, false-empty GGA)");
   return 0;
 }

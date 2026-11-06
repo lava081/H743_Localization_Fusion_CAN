@@ -3,6 +3,8 @@
 #include <string.h>
 #include "uart_rx_hal_boundary.h"
 #include "uart_rx_recovery.h"
+#include "gnss_b_uart_baud.h"
+static gnss_b_uart_baud_t gnss_b_uart_baud;
 static UART_HandleTypeDef huart1,huart2,huart3,huart6;
 static USART_TypeDef uart_regs[3];
 static DMA_Stream_TypeDef streams[3];
@@ -17,13 +19,26 @@ static void __disable_irq(void){}
 static void __enable_irq(void){}
 static unsigned stops,starts,discontinued[3],abort_calls;
 static int abort_status,abort_sync,start_status,arm_error,abort_callback_on_error;
+static int inject_b_error_abort;
+static void UART_DMAAbortOnError(DMA_HandleTypeDef *);
 static uint8_t buffers[3][1024];
 static void dma_complete(DMA_HandleTypeDef *d)
 {
   d->State=HAL_DMA_STATE_READY;d->Lock=HAL_UNLOCKED;d->Instance->CR&=~DMA_SxCR_EN;
   assert(d->XferAbortCallback);d->XferAbortCallback(d);
 }
-uint32_t HAL_DMA_GetState(DMA_HandleTypeDef *d){return d->State;}
+uint32_t HAL_DMA_GetState(DMA_HandleTypeDef *d)
+{
+  uint32_t before=d->State;
+  if(inject_b_error_abort && d==&dma[2]) {
+    /* Error IRQ after available() has read BUSY, before Sensor_Rx_Abort.
+     * HAL owns the pending abort; its callback must not be replaced. */
+    inject_b_error_abort=0;d->State=HAL_DMA_STATE_ABORT;
+    d->XferAbortCallback=UART_DMAAbortOnError;
+    huart3.Instance->CR3&=~USART_CR3_DMAR;huart3.RxState=HAL_UART_STATE_READY;
+  }
+  return before;
+}
 uint32_t HAL_DMA_GetError(DMA_HandleTypeDef *d){return d->ErrorCode;}
 HAL_StatusTypeDef HAL_DMA_Abort(DMA_HandleTypeDef *d){(void)d;stops++;return HAL_OK;}
 HAL_StatusTypeDef HAL_DMA_Abort_IT(DMA_HandleTypeDef *d)
@@ -69,6 +84,7 @@ static void init(void)
   memset(sensor_rx_recovery,0,sizeof sensor_rx_recovery);for(unsigned i=0;i<3;i++)sensor_rx_abort_phase[i]=0;
   memset(dma,0,sizeof dma);memset(streams,0,sizeof streams);memset(uart_regs,0,sizeof uart_regs);
   memset(discontinued,0,sizeof discontinued);abort_calls=starts=stops=0;abort_status=abort_sync=start_status=arm_error=abort_callback_on_error=0;
+  inject_b_error_abort=0;gnss_b_uart_baud=(gnss_b_uart_baud_t){0};
   UART_HandleTypeDef *us[3]={&huart6,&huart2,&huart3};
   for(unsigned i=0;i<3;i++){
     memset(us[i],0,sizeof *us[i]);us[i]->Instance=&uart_regs[i];us[i]->hdmarx=&dma[i];
@@ -76,6 +92,7 @@ static void init(void)
     us[i]->pTxBuffPtr=(const uint8_t *)"immutable config/RTCM";us[i]->TxXferCount=19;
     uart_regs[i].CR1=USART_CR1_TXEIE_TXFNFIE|USART_CR1_TCIE;
     uart_regs[i].CR3=USART_CR3_DMAR;dma[i].Instance=&streams[i];dma[i].Parent=us[i];
+    us[i]->Init.BaudRate=115200;
     dma[i].State=HAL_DMA_STATE_BUSY;dma[i].Lock=HAL_LOCKED;streams[i].CR=DMA_SxCR_EN;
   }
 }
@@ -87,6 +104,50 @@ static void tx_preserved(unsigned i)
   assert((u->Instance->CR1&(USART_CR1_TXEIE_TXFNFIE|USART_CR1_TCIE))==(USART_CR1_TXEIE_TXFNFIE|USART_CR1_TCIE));
 }
 static void request(unsigned i){uart_rx_recovery_request(&sensor_rx_recovery[i],HAL_UART_ERROR_DMA);}
+static int baud_quiet(void *p)
+{(void)p;Sensor_Rx_AbortPoll(2);return sensor_rx_abort_phase[2]==RX_ABORT_IDLE && Sensor_Rx_Ready((void *)(uintptr_t)2);}
+static void baud_disable(void *p){(void)p;}
+static int baud_ack(void *p){(void)p;return 1;}
+static int baud_config(uint32_t baud,void *p){(void)p;huart3.Init.BaudRate=baud;return 1;}
+static int baud_start(void *p){(void)p;return start((void *)(uintptr_t)2)==HAL_OK;}
+static gnss_b_uart_baud_ops_t baud_ops(void)
+{return (gnss_b_uart_baud_ops_t){Gnss_B_Baud_Matches,Gnss_B_Baud_Available,Gnss_B_Baud_Abort,
+  baud_quiet,baud_disable,baud_ack,baud_config,baud_ack,baud_start,0};}
+static void test_baud_busy_race(void)
+{
+  init();huart3.gState=HAL_UART_STATE_READY;huart3.RxState=HAL_UART_STATE_BUSY_RX;
+  gnss_b_uart_baud_ops_t o=baud_ops();
+  inject_b_error_abort=1;
+  assert(gnss_b_uart_baud_change(&gnss_b_uart_baud,38400,100,&o)==0);
+  assert(!gnss_b_uart_baud_blocked(&gnss_b_uart_baud) && gnss_b_uart_baud.pending);
+  assert(dma[2].State==HAL_DMA_STATE_ABORT && dma[2].XferAbortCallback==UART_DMAAbortOnError);
+  assert(!abort_calls && !starts && huart3.Init.BaudRate==115200);
+  /* Complete the original HAL error abort and let normal B recovery run.
+   * A still owns its independent TX throughout this B-only operation. */
+  dma_complete(&dma[2]);assert(sensor_rx_recovery[2].requested);
+  service(2,1);service(2,2);
+  assert(sensor_rx_recovery[2].restarts==1 && starts==1);
+  assert(!gnss_b_uart_baud_change(&gnss_b_uart_baud,38400,6000,&o));
+  assert(gnss_b_uart_baud_blocked(&gnss_b_uart_baud) && abort_calls==1);
+  dma_complete(&dma[2]);
+  assert(!gnss_b_uart_baud_change(&gnss_b_uart_baud,38400,6001,&o));
+  assert(!gnss_b_uart_baud_change(&gnss_b_uart_baud,38400,6002,&o));
+  assert(gnss_b_uart_baud_change(&gnss_b_uart_baud,38400,6003,&o)==1);
+  assert(huart3.Init.BaudRate==38400 && starts==2 && sensor_rx_recovery[2].restarts==1);
+  tx_preserved(1);
+  /* Known HAL-owned abort is filtered before callback or phase mutation. */
+  init();huart3.gState=HAL_UART_STATE_READY;dma[2].State=HAL_DMA_STATE_ABORT;
+  dma[2].XferAbortCallback=UART_DMAAbortOnError;
+  assert(!Gnss_B_Baud_Available(0));
+  assert(!gnss_b_uart_baud_change(&gnss_b_uart_baud,38400,100,&o));
+  assert(!gnss_b_uart_baud_blocked(&gnss_b_uart_baud) && !abort_calls);
+  assert(dma[2].XferAbortCallback==UART_DMAAbortOnError);
+  /* Genuine orphan-DMA ERROR remains a terminal failure, never READY. */
+  init();huart3.gState=HAL_UART_STATE_READY;huart3.Instance->CR3=0;abort_status=HAL_ERROR;
+  assert(gnss_b_uart_baud_change(&gnss_b_uart_baud,38400,100,&o)==-1);
+  assert(gnss_b_uart_baud.reason==GNSS_B_BAUD_ABORT && gnss_b_uart_baud_blocked(&gnss_b_uart_baud));
+  assert(huart3.Init.BaudRate==115200 && !starts);
+}
 int main(void)
 {
   /* Reproduce exact deployed READY+BUSY failure with the real old HAL API. */
@@ -155,6 +216,7 @@ int main(void)
   service(1,49);assert(abort_calls==1);abort_status=0;service(1,50);assert(abort_calls==2);
   service(1,150);assert(sensor_rx_recovery[1].abort_timeouts==1);dma_complete(&dma[1]);service(1,151);
   assert(sensor_rx_recovery[1].restarts==1 && discontinued[1]==1);
-  puts("UART RX recovery: production HAL/adapter, isolation, callback, retry and wrap regressions passed");
+  test_baud_busy_race();
+  puts("UART RX recovery: production HAL/adapter, isolation, callback, retry, baud busy race and wrap regressions passed");
   return 0;
 }

@@ -8,7 +8,11 @@
  * This module is the bounded business adapter, not an alternate wire codec.
  * Sole main-loop owner; tx_complete is ISR-safe (scalar publication only).
  * send starts nonblocking UART IT and must retain bytes through completion.
- * Source 0 = H743 USART2/A; source 1 = USART3/B, NOT receiver UART numbers. */
+ * Source 0 = H743 USART2/A (PA2/PA3, moving base and correction target);
+ * source 1 = USART3/B (PB10/PB11, rover), NOT receiver UART numbers.
+ * Roles follow these physical connections; receiver UIDs are diagnostic only. */
+#define GNSS_RELAY_MOVING_SOURCE 0U
+#define GNSS_RELAY_ROVER_SOURCE 1U
 enum { GNSS_AUDIT_UNKNOWN=0, GNSS_AUDIT_WAITING=1, GNSS_AUDIT_READBACK=2,
   GNSS_AUDIT_TIMEOUT=3, GNSS_AUDIT_MALFORMED=4, GNSS_AUDIT_TX_ERROR=5 };
 #define GNSS_RELAY_FRAME_BYTES 1029U
@@ -102,7 +106,7 @@ _Static_assert(sizeof(gnss_rtcm_observation_t)<=640U,"bounded RTCM observation R
 typedef struct {
   gnss_relay_receiver_t receiver[2]; gnss_relay_status_t status;
   gnss_relay_send_fn send; void *user;
-  uint8_t expected_moving_uid[5],expected_rover_uid[5],host_nonce[16],open;
+  uint8_t host_nonce[16],open;
   uint8_t retired_nonce[16];uint32_t retired_target_epoch;
   uint8_t frame[GNSS_RELAY_FRAME_BYTES],control[GNSS_RELAY_CONTROL_BYTES];
   uint16_t used,total,last_offset,last_length;
@@ -116,7 +120,7 @@ typedef struct {
 /* One-shot arm only; no immediate I/O and cannot rearm a completed window. */
 void gnss_relay_rtcm_observation_arm(gnss_correction_relay_t *);
 void gnss_relay_init(gnss_correction_relay_t *,gnss_relay_send_fn,void *,
-  const uint8_t moving_uid[5],const uint8_t rover_uid[5],uint64_t now_us);
+  uint64_t now_us);
 /* Only call gnss_time_config_service when this is true. It may wait behind an
  * already-on-wire RTCM frame (89.323ms wire serialization @115200 before
  * possible IRQ pauses); no config TX has begun then. This is not a WCET bound.
@@ -133,6 +137,8 @@ void gnss_relay_observe(gnss_correction_relay_t *,uint8_t source,uint8_t cls,uin
   const uint8_t *,uint16_t,uint64_t received_us,uint8_t time_valid,uint32_t source_epoch);
 int gnss_relay_open(gnss_correction_relay_t *,const uint8_t host_nonce[16],
   const uint8_t expected_uid[5],uint32_t expected_target_epoch,uint64_t now_us);
+/* expected_uid remains a five-byte wire compatibility field in OPEN/keepalive.
+ * Its contents do not select or authorize a route; GPIO source and epochs do. */
 /* Fresh sequenced host liveness, independent of caster/RTCM production.
  * A duplicate may be ACKed but never renews the lease; IDs never wrap. */
 int gnss_relay_keepalive(gnss_correction_relay_t *,const uint8_t host_nonce[16],

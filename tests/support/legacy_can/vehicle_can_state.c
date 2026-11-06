@@ -1,5 +1,5 @@
+/* Offline single-threaded frame decoder; no HAL or interrupt ownership. */
 #include "vehicle_can_state.h"
-#include "stm32h7xx_hal.h"
 #include <math.h>
 #include <string.h>
 
@@ -44,17 +44,12 @@ void Vehicle_CAN_State_Init(void)
 
 void Vehicle_CAN_State_InvalidateSpeed(void)
 {
-  uint32_t key = __get_PRIMASK();
-  __disable_irq();
   g_vehicle_can_state.speed_valid = 0U;
-  if (key == 0U) __enable_irq();
 }
 void Vehicle_CAN_State_InvalidateTime(void)
 {
-  uint32_t key=__get_PRIMASK();__disable_irq();
   input_epoch++;g_vehicle_can_state.speed_valid=0;
   g_vehicle_can_state.timing=(fusion_input_time_t){0};
-  if(!key)__enable_irq();
 }
 
 void Vehicle_CAN_State_ProcessFrame(uint32_t can_id, const uint8_t data[8], uint32_t now_ms)
@@ -141,10 +136,7 @@ void Vehicle_CAN_State_GetSnapshot(Vehicle_CAN_State *snapshot)
     return;
   }
 
-  uint32_t key = __get_PRIMASK();
-  __disable_irq();
   *snapshot = g_vehicle_can_state;
-  if (key == 0U) __enable_irq();
 }
 
 uint8_t Vehicle_CAN_State_ProtocolSelfCheck(void)

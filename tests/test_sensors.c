@@ -6,39 +6,14 @@
 #include "yb_mra02.h"
 #include "wheel_speed_manager.h"
 #include "chassis_can.h"
+#include "vehicle_can_config.h"
 
 uint32_t host_irq_mask;
-volatile uint32_t g_boot_fault_code, g_boot_hal_status, g_boot_dma_error;
-static uint32_t test_tick, can_clock = 80000000U, fifo_pending, fifo_reads, fifo_continuous;
-static uint8_t can_bus_off, can_started, can_start_fail;
-static uint32_t rx_id_type, rx_frame_type, rx_length = FDCAN_DLC_BYTES_8;
+static uint32_t test_tick;
 static uint8_t rx_payload[8];
 static uint64_t sensor_event_us;
 static uint64_t sensor_clock(void){return sensor_event_us;}
-static FDCAN_FilterTypeDef configured_filter;
 uint32_t HAL_GetTick(void) { return test_tick; }
-uint32_t HAL_RCCEx_GetPeriphCLKFreq(uint32_t p) { (void)p; return can_clock; }
-HAL_StatusTypeDef HAL_FDCAN_Init(FDCAN_HandleTypeDef *h) { HAL_FDCAN_MspInit(h); return HAL_OK; }
-HAL_StatusTypeDef HAL_FDCAN_ConfigFilter(FDCAN_HandleTypeDef *h, const FDCAN_FilterTypeDef *f) { (void)h; configured_filter = *f; return HAL_OK; }
-HAL_StatusTypeDef HAL_FDCAN_ConfigRxFifoOverwrite(FDCAN_HandleTypeDef *h, uint32_t f, uint32_t m) { (void)h; assert(f == FDCAN_RX_FIFO0 && m == FDCAN_RX_FIFO_OVERWRITE); return HAL_OK; }
-HAL_StatusTypeDef HAL_FDCAN_ConfigGlobalFilter(FDCAN_HandleTypeDef *h, uint32_t a, uint32_t b, uint32_t c, uint32_t d) { (void)h; (void)a; (void)b; (void)c; (void)d; return HAL_OK; }
-HAL_StatusTypeDef HAL_FDCAN_ActivateNotification(FDCAN_HandleTypeDef *h, uint32_t m, uint32_t b) { (void)h; (void)m; (void)b; return HAL_OK; }
-HAL_StatusTypeDef HAL_FDCAN_DeactivateNotification(FDCAN_HandleTypeDef *h, uint32_t m) { (void)h; (void)m; return HAL_OK; }
-HAL_StatusTypeDef HAL_FDCAN_Start(FDCAN_HandleTypeDef *h) { (void)h; can_started = !can_start_fail; return can_start_fail ? HAL_ERROR : HAL_OK; }
-HAL_StatusTypeDef HAL_FDCAN_Stop(FDCAN_HandleTypeDef *h) { (void)h; can_started = 0U; return HAL_OK; }
-HAL_FDCAN_StateTypeDef HAL_FDCAN_GetState(const FDCAN_HandleTypeDef *h) { (void)h; return can_started ? HAL_FDCAN_STATE_BUSY : 0U; }
-HAL_StatusTypeDef HAL_FDCAN_GetProtocolStatus(const FDCAN_HandleTypeDef *h, FDCAN_ProtocolStatusTypeDef *s) { (void)h; s->BusOff = can_bus_off; return HAL_OK; }
-uint32_t HAL_FDCAN_GetRxFifoFillLevel(const FDCAN_HandleTypeDef *h, uint32_t fifo) { (void)h; (void)fifo; return fifo_continuous ? 1U : fifo_pending; }
-HAL_StatusTypeDef HAL_FDCAN_GetRxMessage(FDCAN_HandleTypeDef *h, uint32_t fifo, FDCAN_RxHeaderTypeDef *header, uint8_t *data)
-{
-  (void)h; (void)fifo;
-  *header = (FDCAN_RxHeaderTypeDef){ .Identifier = 0x151U, .IdType = rx_id_type, .RxFrameType = rx_frame_type, .DataLength = rx_length };
-  memcpy(data, rx_payload, sizeof(rx_payload));
-  if (rx_length == FDCAN_DLC_BYTES_64) memset(data + 8, 0, 56U);
-  if (fifo_pending) fifo_pending--;
-  fifo_reads++;
-  return HAL_OK;
-}
 
 static void imu_frame(yb_mra02_context_t *c, uint8_t type, const void *payload, size_t payload_size, uint32_t now)
 {
@@ -244,15 +219,12 @@ static void speed_frame(int32_t rpm, uint8_t valid)
 
 static void test_can(void)
 {
-  FDCAN_HandleTypeDef handle = {0};
   Vehicle_CAN_State copy;
   assert(Vehicle_CAN_State_ProtocolSelfCheck() && chassis_can_speed_self_check());
-  assert(chassis_can_init(&handle, NULL) == 0U);
+  legacy_can_fixture_init();
   Vehicle_CAN_State_SetClock(sensor_clock);sensor_event_us=UINT64_C(0x100000009);
-  assert(configured_filter.FilterType == FDCAN_FILTER_RANGE && configured_filter.FilterID1 == 0x150U && configured_filter.FilterID2 == 0x152U);
   speed_frame(-5000, 1U);
-  test_tick = 0U; fifo_pending = 1U;
-  HAL_FDCAN_RxFifo0Callback(&handle, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
+  Vehicle_CAN_State_ProcessFrame(0x151U,rx_payload,0U);
   chassis_can_poll(0U);
   assert(chassis_can_latest()->state == SENSOR_ONLINE && fabsf(chassis_can_latest()->linear_mps + 11.5761634F) < 0.0001F);
   host_irq_mask = 1U; Vehicle_CAN_State_GetSnapshot(&copy); assert(host_irq_mask == 1U);
@@ -272,35 +244,17 @@ static void test_can(void)
   speed_frame(1000, 1U);
   Vehicle_CAN_State_ProcessFrame(0x151U, rx_payload, 503U);
   chassis_can_poll(503U); assert(chassis_can_latest()->state == SENSOR_ONLINE);
-  can_bus_off = 1U; chassis_can_poll(503U); assert(chassis_can_latest()->state == SENSOR_ERROR);
-  can_bus_off = 0U;
+  Vehicle_CAN_State_InvalidateSpeed();
   chassis_can_poll(503U); assert(chassis_can_latest()->state != SENSOR_ONLINE);
   speed_frame(1000, 0U);
   Vehicle_CAN_State_ProcessFrame(0x151U, rx_payload, 504U);
   chassis_can_poll(504U); assert(chassis_can_latest()->state == SENSOR_ERROR);
   speed_frame(1000, 1U);
-  fifo_continuous = 1U; fifo_reads = 0U; test_tick = 505U;
-  HAL_FDCAN_RxFifo0Callback(&handle, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
-  assert(fifo_reads == 16U); fifo_continuous = 0U;
-  uint32_t valid_time = g_vehicle_can_state.last_speed_ms;
-  rx_id_type = FDCAN_EXTENDED_ID; fifo_pending = 1U; test_tick = 506U;
-  HAL_FDCAN_RxFifo0Callback(&handle, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
-  assert(g_vehicle_can_state.last_speed_ms == valid_time);
-  rx_id_type = FDCAN_STANDARD_ID; rx_frame_type = FDCAN_REMOTE_FRAME; fifo_pending = 1U;
-  HAL_FDCAN_RxFifo0Callback(&handle, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
-  assert(g_vehicle_can_state.last_speed_ms == valid_time);
-  rx_frame_type = FDCAN_DATA_FRAME; rx_length = FDCAN_DLC_BYTES_64; fifo_pending = 1U;
-  HAL_FDCAN_RxFifo0Callback(&handle, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
-  assert(g_vehicle_can_state.last_speed_ms == valid_time);
-  rx_length = FDCAN_DLC_BYTES_8;
   uint32_t old_epoch=g_vehicle_can_state.timing.source_epoch;
   Vehicle_CAN_State_InvalidateTime();assert(!g_vehicle_can_state.speed_valid && !g_vehicle_can_state.timing.event_time_valid);
   Vehicle_CAN_State_ProcessFrame(0x151,rx_payload,507);
   assert(g_vehicle_can_state.timing.source_epoch!=old_epoch);
-  can_clock = 50000000U; assert(chassis_can_init(&handle, NULL) != 0U); chassis_can_poll(507U); assert(chassis_can_latest()->state == SENSOR_ERROR);
-  can_clock = 80000000U; can_start_fail = 1U; assert(chassis_can_init(&handle, NULL) != 0U && !can_started);
-  can_start_fail = 0U; assert(chassis_can_init(&handle, NULL) == 0U);
-  chassis_can_poll(507U); assert(chassis_can_latest()->state != SENSOR_ONLINE);
+
 }
 
 static int diagnostic_fixtures;

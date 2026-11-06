@@ -24,21 +24,19 @@ static void count(uint32_t *value)
 { if(*value<UINT32_MAX)(*value)++; }
 static uint64_t after(uint64_t now,uint64_t duration)
 { return now>UINT64_MAX-duration?UINT64_MAX:now+duration; }
-/* Exact allowlist: B/source1, known rover UID, receiver UART1, one RAM key.
+/* Exact allowlist: B/source1 GPIO route, receiver UART1, one RAM key.
  * No public arbitrary sender. Reply waits never own the physical TX buffer. */
 #define RTCM_OBSERVE_KEY UINT32_C(0x20910269)
 static int observation_identity(const gnss_correction_relay_t *r)
 {
   const gnss_rtcm_observation_t *o=&r->rtcm_observation;
   const gnss_relay_receiver_t *s=&r->receiver[1];
-  return s->seen && s->source_epoch==o->source_epoch && same(s->uid,o->uid,5) &&
-    same(s->uid,r->expected_rover_uid,5) && !same(s->uid,r->expected_moving_uid,5);
+  return s->seen && s->source_epoch==o->source_epoch;
 }
 static int observation_rover_ready(const gnss_correction_relay_t *r,uint64_t now)
 {
   const gnss_relay_receiver_t *s=&r->receiver[1];
   return s->seen && s->proof_valid && fresh(now,s->verified_us,GNSS_RELAY_PROOF_TTL_US) &&
-    same(s->uid,r->expected_rover_uid,5) && !same(s->uid,r->expected_moving_uid,5) &&
     s->receiver_uart==1 && s->baud==115200 && s->moving_rate==0 &&
     s->ubx_input && s->ubx_output;
 }
@@ -223,20 +221,17 @@ static void session_expire(gnss_correction_relay_t *r,uint64_t now)
 }
 static void target_refresh(gnss_correction_relay_t *r,uint64_t now)
 {
-  unsigned target=2,rover=2;int ready=!r->epoch_exhausted;
+  const unsigned target=GNSS_RELAY_MOVING_SOURCE,rover=GNSS_RELAY_ROVER_SOURCE;
+  int ready=!r->epoch_exhausted;
   for(unsigned i=0;i<2;i++) {
     gnss_relay_receiver_t *s=&r->receiver[i];
     if(!s->proof_valid || !fresh(now,s->verified_us,GNSS_RELAY_PROOF_TTL_US))ready=0;
-    if(same(s->uid,r->expected_moving_uid,5))target=i;
-    if(same(s->uid,r->expected_rover_uid,5))rover=i;
   }
-  ready=ready && target<2 && rover<2 && target!=rover &&
-    !same(r->receiver[0].uid,r->receiver[1].uid,5);
   if(ready) {
     gnss_relay_receiver_t *s=&r->receiver[target],*v=&r->receiver[rover];
     ready=s->rtcm_input && s->ubx_input && s->ubx_output &&
       s->baud==115200U && s->moving_output && s->moving_rate>0 &&
-      v->moving_rate==0;
+      v->baud==115200U && v->ubx_input && v->ubx_output && v->moving_rate==0;
   }
   if(r->status.target_ready && (!ready || r->status.target_source!=target ||
       r->status.source_epoch!=r->receiver[target].source_epoch ||
@@ -252,17 +247,17 @@ static void target_refresh(gnss_correction_relay_t *r,uint64_t now)
     r->status.source_epoch=s->source_epoch;memcpy(r->status.uid,s->uid,5);
     gnss_relay_close(r);
   }
+  /* Report the current diagnostic UID without turning it into route authority. */
+  if(ready)memcpy(r->status.uid,r->receiver[target].uid,5);
   if(ready)r->status.configuration_sequence=r->receiver[target].proof_sequence;
 }
 void gnss_relay_init(gnss_correction_relay_t *r,gnss_relay_send_fn send,void *user,
-  const uint8_t moving[5],const uint8_t rover[5],uint64_t now)
+  uint64_t now)
 {
   if(!r)return;
   memset(r,0,sizeof(*r));r->send=send;r->user=user;r->last_service_us=now;
   r->status.target_epoch=1;r->status.target_source=UINT8_MAX;
   r->status.reason=GNSS_RELAY_NOT_READY;
-  if(moving)memcpy(r->expected_moving_uid,moving,5);
-  if(rover)memcpy(r->expected_rover_uid,rover,5);
 }
 uint8_t gnss_relay_config_can_service(const gnss_correction_relay_t *r)
 {
@@ -437,18 +432,37 @@ void gnss_relay_observe(gnss_correction_relay_t *r,uint8_t source,uint8_t cls,ui
     (s->stage==QUERY_MON && cls==0x0a && id==0x36) ||
     (s->stage==QUERY_CFG && cls==6 && id==0x8b);
   if(!expected)return;
-  if(!fresh(now,s->query_us,GNSS_RELAY_RESPONSE_US)) {discovery_fail(r,s,now);return;}
+  if(!fresh(now,s->query_us,GNSS_RELAY_RESPONSE_US) && s->stage!=QUERY_UNIQUE) {
+    discovery_fail(r,s,now);return;
+  }
   if(s->stage==QUERY_UNIQUE) {
-    if(n!=9 || p[0]!=1 || p[1] || p[2] || p[3] || !nonzero(p+4,5)) {
-      discovery_fail(r,s,now);return;
+    /* Optional diagnostics: absent/malformed/zero/replaced IDs never gate the
+     * GPIO role or refresh/revoke the independent MON/CFG proof. */
+    if(fresh(now,s->query_us,GNSS_RELAY_RESPONSE_US) &&
+        n==9 && p[0]==1 && !p[1] && !p[2] && !p[3]) {
+      memcpy(s->uid,p+4,5);memcpy(s->raw_unique,p,n);s->raw_unique_length=n;
+    } else {
+      memset(s->uid,0,5);s->raw_unique_length=0;
     }
-    if(s->proof_valid && !same(s->uid,p+4,5))s->proof_valid=0;
-    memcpy(s->uid,p+4,5);memcpy(s->raw_unique,p,n);s->raw_unique_length=n;
   } else if(s->stage==QUERY_MON) {
     uint8_t ports=n>=8?p[1]:0,output=n>=8?(uint8_t)((p[2]>>2)&7):0;
     if(n<8 || p[0]!=0 || !ports || ports>8 || n!=8U+40U*ports ||
-        (p[2]&3) || (output!=2 && output!=3)) {discovery_fail(r,s,now);return;}
-    uint8_t uart=(uint8_t)(output-1U);
+        p[3] || (p[2]&0xe3U) || (output!=0 && output!=2)) {discovery_fail(r,s,now);return;}
+    /* Both board host connectors are wired to receiver UART1. HPG1.32 has
+     * no documented outputPort bits; its zero is not an unsupported port.
+     * Require UART1 in the MON table and exact UART1 CFG readback next.
+     * A newer explicit UART2 output indication contradicts this wiring. */
+    uint8_t uart1_seen=0;
+    for(unsigned i=0;i<ports;i++) {
+      const uint8_t *group=p+8U+40U*i;
+      if(group[0]==0 && group[1]==1)uart1_seen=1;
+      for(unsigned j=28;j<36;j++)if(group[j]) {discovery_fail(r,s,now);return;}
+      for(unsigned j=0;j<i;j++)if(!memcmp(group,p+8U+40U*j,2)) {
+        discovery_fail(r,s,now);return;
+      }
+    }
+    if(!uart1_seen) {discovery_fail(r,s,now);return;}
+    uint8_t uart=1;
     if(s->proof_valid && s->receiver_uart!=uart)s->proof_valid=0;
     s->receiver_uart=uart;memcpy(s->raw_mon,p,n);s->raw_mon_length=n;
   } else {
@@ -544,7 +558,11 @@ void gnss_relay_service(gnss_correction_relay_t *r,uint64_t now,uint8_t config_b
        * No loop or extra TX is performed here. */
       count(&s->timeouts);count(&s->rejected);count(&r->status.discovery_rejected);
       s->last_timeout_stage=s->stage;s->last_timeout_us=now;
-      s->awaiting=0;s->stage=QUERY_UNIQUE;
+      /* A missing SEC-UNIQID response is optional; still prove MON/CFG. */
+      if(s->stage==QUERY_UNIQUE) {
+        memset(s->uid,0,5);s->raw_unique_length=0;s->stage=QUERY_MON;
+      } else s->stage=QUERY_UNIQUE;
+      s->awaiting=0;
       s->next_query_us=after(now,GNSS_RELAY_RETRY_US);
     }
   }
@@ -619,7 +637,6 @@ int gnss_relay_open(gnss_correction_relay_t *r,const uint8_t nonce[16],
   target_refresh(r,now);expire_slot(r,now);
   if(r->epoch_exhausted || expected_epoch!=r->status.target_epoch)return GNSS_RELAY_EPOCH;
   if(!r->status.target_ready)return GNSS_RELAY_NOT_READY;
-  if(!same(expected,r->expected_moving_uid,5))return GNSS_RELAY_IDENTITY;
   if(r->open)return same(nonce,r->host_nonce,16)?GNSS_RELAY_OK:GNSS_RELAY_BUSY;
   if(r->status.state==GNSS_RELAY_SENDING || r->stalled)return GNSS_RELAY_BUSY;
   /* A closed session nonce is retired. Replaying OPEN must not reset the
@@ -638,7 +655,6 @@ int gnss_relay_keepalive(gnss_correction_relay_t *r,const uint8_t nonce[16],
   session_expire(r,now);target_refresh(r,now);
   if(!r->open || !same(nonce,r->host_nonce,16))return GNSS_RELAY_SESSION;
   if(epoch!=r->status.target_epoch)return GNSS_RELAY_EPOCH;
-  if(!same(expected,r->expected_moving_uid,5))return GNSS_RELAY_IDENTITY;
   if(!r->status.target_ready)return GNSS_RELAY_NOT_READY;
   if(id<r->last_heartbeat_id)return GNSS_RELAY_ORDER;
   if(id>r->last_heartbeat_id) {

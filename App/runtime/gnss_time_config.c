@@ -257,8 +257,10 @@ static void observe_mon(gnss_time_config_t *c,const uint8_t *p,uint16_t n,uint64
   if(n<8 || !p[1] || p[1]>GNSS_CONFIG_DISCOVERY_PORTS || n!=8U+40U*p[1] || p[3] || (p[2]&0xe0U)) {
     c->status.discovery_rejected++;c->status.invalid_responses++;return;
   }
+  uint8_t uart1_seen=0;
   for(unsigned i=0;i<p[1];i++) {
     const uint8_t *group=p+8U+40U*i;
+    if(group[0]==0 && group[1]==1)uart1_seen=1;
     for(unsigned j=28;j<36;j++)if(group[j]) {
       c->status.discovery_rejected++;c->status.invalid_responses++;return;
     }
@@ -270,14 +272,19 @@ static void observe_mon(gnss_time_config_t *c,const uint8_t *p,uint16_t n,uint64
     }
   }
   c->status.mon_tx_errors=p[2]&3U;c->status.mon_output_port=(p[2]>>2)&7U;
-  if(c->status.mon_output_port!=2 && c->status.mon_output_port!=3) {
+  if(c->status.mon_output_port!=2 && c->status.mon_output_port!=3 &&
+      !(c->status.mon_output_port==0 && uart1_seen)) {
     discovery_unsupported(c,GNSS_CONFIG_REASON_DISCOVERY_UNSUPPORTED);return;
   }
   if(c->status.mon_tx_errors) {discovery_unsupported(c,GNSS_CONFIG_REASON_DISCOVERY_ERRORS);return;}
   c->status.discovery_responses++;c->status.discovery_state=GNSS_CONFIG_DISCOVERY_VERIFIED;
   c->status.discovery_source_epoch=c->status.source_epoch;
-  select_port(c,(uint8_t)(c->status.mon_output_port-1U),c->status.discovery_queries,
-    GNSS_CONFIG_PORT_MONCOMMS,rx);
+  /* HPG1.32 documents only txErrors at p[2], not outputPort. The board's
+   * PA2/PA3 connector is wired to receiver UART1; MON must list that port.
+   * The subsequent exact UART1 RAM audit still proves our TX transaction. */
+  select_port(c,c->status.mon_output_port?(uint8_t)(c->status.mon_output_port-1U):1U,
+    c->status.discovery_queries,c->status.mon_output_port?GNSS_CONFIG_PORT_MONCOMMS:
+    GNSS_CONFIG_PORT_GPIO_UART1,rx);
 }
 static int parse_values(gnss_time_config_t *c,const uint8_t *p,uint16_t n)
 {

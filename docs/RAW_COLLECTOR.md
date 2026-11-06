@@ -6,11 +6,14 @@ pipeline、gyro observer、DR、轮速选择或融合位置/航向输出。旧�
 
 唯一协议源仍为主工程`protocol/h743/v3/h743.proto`；全部C/C++/Python副本由其生成。
 HELLO capabilities bit1（0x2）明确声明固件为collector-only，bit0（0x1）仍表示主机RX DMA
-可用；本固件分别报告3或2。接收方不能仅凭自身桥接模式推断旧固件角色，缺bit1时须
+可用；本固件低两位为3或2，完整uint32还含B初始化诊断布局bit8及动态高nibbles。
+接收方须使用bit1掩码，不能把整个capabilities与2/3作等值比较，也不能仅凭自身桥接模式推断旧固件角色，缺bit1时须
 拒绝原始观测/relay资格并报告需要配套collector固件，保留HELLO诊断，不自动回退。
 kind16 GNSS_PVT的含义保持不变，不把MCU融合位置重复输入Jetson。GNSS配置、RTCM/NTRIP
-中继、接收器健康诊断、PPS/probe/coarse seed保留。CAN接收硬件及IRQ配置不变，main不再
-轮询转换CAN车速，不输出selected速度或融合CAN状态。
+中继、接收器健康诊断、PPS/probe/coarse seed保留。2026-11-05用户确认移除无消费者的H743 CAN路径：
+APP_A不再初始化FDCAN、配置PB8/PB9或使能CAN IRQ，不编译链接CAN驱动及其历史融合消费者；
+前轮仍由ADC采集，PLL2的ADC参数保持。历史CAN算法及测试仅保留离线回归，主机CAN控制不在此变更范围。
+HELLO的init_status=0表示本collector没有可选CAN初始化状态，不代表所有传感器均健康。
 
 | 报告 | source_id | 生产周期/相位（相对main start） | 内部视图/PB最大/线帧最大 |
 | --- | --- | --- | --- |
@@ -70,3 +73,17 @@ GNSS time decode/config、GNSS correction relay、time queue及TX schedule这9�
 普通GCC和ASan+UBSan各通过9项。新增原始物理快照访问器已再作普通/ASan复验，全部生成
 副本逐字一致。`make test`及`make test-sanitize`实际执行后均在缺CMake处停止；本机同时
 缺ARM GCC、colcon及HAL SDK，因此完整main/固件与ROS构建仍未验证。
+
+## 2026-11-05本机整合后的离线复验
+
+在保留上述collector-only主循环、原始字段/身份、CLOCK_REF真实TC屏障及有界预算的基础上，
+叠加GPIO A/B身份移除、B受限初始化及分区Bootloader/运行时维护入口。HELLO低两位仍为
+collector-only与RX DMA，高位B诊断不改变原始数据或时间资格。APP_B临时模板不声明collector。
+
+本机现有工具链完成Bootloader、APP_A采集固件、APP_B模板与完整factory镜像的ARM构建；
+普通生产C CTest46项通过，ASan/UBSan全量44项及最后新增维护/DWT分支相关5项通过。
+保留历史算法模块的离线回归不等于重新启用MCU融合。新增DWT维护fallback只接受
+BOOT_ENTER_REQ，不为probe、seed、RAW或relay赋予时间资格。
+证据位于`.runtime/evidence/h743-bootloader-20261104/post-sync-20261105/mcu/`。
+本轮没有安装、烧录、复位或外设配置实际写入；真实串口、断电/ECC及代表性负载仍未验，
+未提升物理采样时刻或总误差界声明。

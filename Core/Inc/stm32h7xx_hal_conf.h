@@ -33,7 +33,6 @@
   */
 #define HAL_MODULE_ENABLED  
 #define HAL_ADC_MODULE_ENABLED 
-#define HAL_FDCAN_MODULE_ENABLED
 /* #define HAL_CEC_MODULE_ENABLED */
 /* #define HAL_COMP_MODULE_ENABLED */
 #define HAL_CORTEX_MODULE_ENABLED
@@ -238,9 +237,6 @@
   #include "stm32h7xx_hal_adc.h"
 #endif /* HAL_ADC_MODULE_ENABLED */
 
-#ifdef HAL_FDCAN_MODULE_ENABLED
-  #include "stm32h7xx_hal_fdcan.h"
-#endif /* HAL_FDCAN_MODULE_ENABLED */
 
 #ifdef HAL_CEC_MODULE_ENABLED
   #include "stm32h7xx_hal_cec.h"
