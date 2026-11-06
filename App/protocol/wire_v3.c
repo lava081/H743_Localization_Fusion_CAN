@@ -4,7 +4,7 @@
 #include <string.h>
 
 size_t wire_v3_header_bytes(uint8_t kind)
-{ return ((kind>=240U && kind<=246U) || kind==248U)?WIRE_V3_PROBE_HEADER_BYTES:WIRE_V3_HEADER_BYTES; }
+{ return ((kind>=240U && kind<=246U) || kind==248U || kind==249U || kind==250U)?WIRE_V3_PROBE_HEADER_BYTES:WIRE_V3_HEADER_BYTES; }
 
 uint16_t wire_v3_read_u16(const uint8_t *p)
 { return (uint16_t)((uint16_t)p[0] | (uint16_t)((uint16_t)p[1]<<8)); }

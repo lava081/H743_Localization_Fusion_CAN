@@ -8,8 +8,8 @@
 typedef struct { uint16_t size; uint8_t bytes[64]; } wire_blob64_t;
 typedef struct { uint16_t size; uint8_t bytes[128]; } wire_blob128_t;
 #include "wire_pb_codec.h"
-#define WIRE_SCHEMA_SHA256 "4f6b2127d06022911ac725bdb5a0af94fbfd1b71d9427207265c9bc50bd01b07"
-#define WIRE_PROTO_SHA256 "69e34e7bd50b435fe06f77f4171fd556360855390f35da2239c0a1a8ccad2b16"
+#define WIRE_SCHEMA_SHA256 "87bbb6f054511e533a6f706c630cba4d4b9ad1da6b78db57f255456ee592ad6b"
+#define WIRE_PROTO_SHA256 "864d02037a0c9a3c65d7d4dc743d7a71dab7b694c222dc341b3c19fc845eac4e"
 _Static_assert(sizeof(float)==4 && sizeof(double)==8, "IEEE float width");
 static inline int wire_schema_ascii_valid(const uint8_t *p,size_t n) {
  size_t i=0;
@@ -2454,6 +2454,74 @@ static inline int wire_schema_decode_raw_wheel(const uint8_t *in,size_t n,wire_p
  if(!wire_pb_decode(18,in,n,canonical,sizeof(canonical),&result))return 0;
  return wire_canonical_decode_raw_wheel(canonical,result,p);
 }
+#define WIRE_KIND_BOOT_ENTER_REQ 249U
+#define WIRE_PAYLOAD_BOOT_ENTER_REQ_BYTES 18U
+#define WIRE_CANONICAL_BOOT_ENTER_REQ_BYTES 16U
+typedef struct {
+ uint8_t request_nonce[16];
+} wire_payload_boot_enter_req_t;
+static inline int wire_schema_valid_boot_enter_req(const wire_payload_boot_enter_req_t *p) {
+ if(!p)return 0;
+ return 1;
+}
+static inline size_t wire_canonical_encode_boot_enter_req(uint8_t *out,size_t cap,const wire_payload_boot_enter_req_t *p) {
+ if(!out || cap<16U || !wire_schema_valid_boot_enter_req(p))return 0;
+ memcpy(out+0,p->request_nonce,16);
+ return 16U;
+}
+static inline int wire_canonical_decode_boot_enter_req(const uint8_t *in,size_t n,wire_payload_boot_enter_req_t *p) {
+ if(!p || n!=16U || !in)return 0;
+ memcpy(p->request_nonce,in+0,16);
+ return wire_schema_valid_boot_enter_req(p);
+}
+static inline size_t wire_schema_encode_boot_enter_req(uint8_t *out,size_t cap,const wire_payload_boot_enter_req_t *p) {
+ uint8_t canonical[16]; size_t result=0;
+ if(!wire_schema_valid_boot_enter_req(p))return 0;
+ (void)wire_canonical_encode_boot_enter_req(canonical,sizeof(canonical),p);
+ if(!wire_pb_encode(249,canonical,16,out,cap,&result))return 0;
+ return result;
+}
+static inline int wire_schema_decode_boot_enter_req(const uint8_t *in,size_t n,wire_payload_boot_enter_req_t *p) {
+ uint8_t canonical[16]; size_t result=0;
+ if(!wire_pb_decode(249,in,n,canonical,sizeof(canonical),&result))return 0;
+ return wire_canonical_decode_boot_enter_req(canonical,result,p);
+}
+#define WIRE_KIND_BOOT_ENTER_ACK 250U
+#define WIRE_PAYLOAD_BOOT_ENTER_ACK_BYTES 20U
+#define WIRE_CANONICAL_BOOT_ENTER_ACK_BYTES 17U
+typedef struct {
+ uint8_t request_nonce[16];
+ uint8_t status;
+} wire_payload_boot_enter_ack_t;
+static inline int wire_schema_valid_boot_enter_ack(const wire_payload_boot_enter_ack_t *p) {
+ if(!p)return 0;
+ if(p->status!=0U)return 0;
+ return 1;
+}
+static inline size_t wire_canonical_encode_boot_enter_ack(uint8_t *out,size_t cap,const wire_payload_boot_enter_ack_t *p) {
+ if(!out || cap<17U || !wire_schema_valid_boot_enter_ack(p))return 0;
+ memcpy(out+0,p->request_nonce,16);
+ out[16]=p->status;
+ return 17U;
+}
+static inline int wire_canonical_decode_boot_enter_ack(const uint8_t *in,size_t n,wire_payload_boot_enter_ack_t *p) {
+ if(!p || n!=17U || !in)return 0;
+ memcpy(p->request_nonce,in+0,16);
+ p->status=in[16];
+ return wire_schema_valid_boot_enter_ack(p);
+}
+static inline size_t wire_schema_encode_boot_enter_ack(uint8_t *out,size_t cap,const wire_payload_boot_enter_ack_t *p) {
+ uint8_t canonical[17]; size_t result=0;
+ if(!wire_schema_valid_boot_enter_ack(p))return 0;
+ (void)wire_canonical_encode_boot_enter_ack(canonical,sizeof(canonical),p);
+ if(!wire_pb_encode(250,canonical,17,out,cap,&result))return 0;
+ return result;
+}
+static inline int wire_schema_decode_boot_enter_ack(const uint8_t *in,size_t n,wire_payload_boot_enter_ack_t *p) {
+ uint8_t canonical[17]; size_t result=0;
+ if(!wire_pb_decode(250,in,n,canonical,sizeof(canonical),&result))return 0;
+ return wire_canonical_decode_boot_enter_ack(canonical,result,p);
+}
 static inline uint16_t wire_schema_payload_size(uint8_t kind) { switch(kind) {
  case WIRE_KIND_HELLO: return WIRE_PAYLOAD_HELLO_BYTES;
  case WIRE_KIND_LOCALIZATION: return WIRE_PAYLOAD_LOCALIZATION_BYTES;
@@ -2482,5 +2550,7 @@ static inline uint16_t wire_schema_payload_size(uint8_t kind) { switch(kind) {
  case WIRE_KIND_GNSS_PVT: return WIRE_PAYLOAD_GNSS_PVT_BYTES;
  case WIRE_KIND_RAW_IMU: return WIRE_PAYLOAD_RAW_IMU_BYTES;
  case WIRE_KIND_RAW_WHEEL: return WIRE_PAYLOAD_RAW_WHEEL_BYTES;
+ case WIRE_KIND_BOOT_ENTER_REQ: return WIRE_PAYLOAD_BOOT_ENTER_REQ_BYTES;
+ case WIRE_KIND_BOOT_ENTER_ACK: return WIRE_PAYLOAD_BOOT_ENTER_ACK_BYTES;
  default:return UINT16_MAX; } }
 #endif

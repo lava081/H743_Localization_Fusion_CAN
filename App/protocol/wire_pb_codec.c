@@ -127,6 +127,7 @@ static const int64_t allowed_12[]={0,1,2,3,4,5,6};
 static const int64_t allowed_13[]={0,1,2,3,4,5,6,7,8,9,10,11,12,13};
 static const int64_t allowed_14[]={20};
 static const int64_t allowed_15[]={30};
+static const int64_t allowed_16[]={0};
 static const wire_pb_spec spec_InputTime;
 static const wire_pb_field fields_InputTime[]={
 {NULL,NULL,0,0,0,16,0,0},
@@ -622,6 +623,15 @@ static const wire_pb_field fields_RAW_WHEEL[]={
 {NULL,allowed_1,0,0,8,8,2,0},
 };
 static const wire_pb_spec spec_RAW_WHEEL={fields_RAW_WHEEL,19,0};
+static const wire_pb_field fields_BOOT_ENTER_REQ[]={
+{NULL,NULL,0,0,5,16,0,0},
+};
+static const wire_pb_spec spec_BOOT_ENTER_REQ={fields_BOOT_ENTER_REQ,1,0};
+static const wire_pb_field fields_BOOT_ENTER_ACK[]={
+{NULL,NULL,0,0,5,16,0,0},
+{NULL,allowed_16,0,0,0,8,1,0},
+};
+static const wire_pb_spec spec_BOOT_ENTER_ACK={fields_BOOT_ENTER_ACK,2,0};
 int wire_pb_admit(uint8_t kind,const uint8_t *in,size_t n) {
  if(n>732)return 0;
  switch(kind) {
@@ -651,6 +661,8 @@ int wire_pb_admit(uint8_t kind,const uint8_t *in,size_t n) {
  case 16:return n<=132U && wire_pb_scan(&spec_GNSS_PVT,in,n,0);
  case 17:return n<=76U && wire_pb_scan(&spec_RAW_IMU,in,n,0);
  case 18:return n<=112U && wire_pb_scan(&spec_RAW_WHEEL,in,n,0);
+ case 249:return n<=18U && wire_pb_scan(&spec_BOOT_ENTER_REQ,in,n,0);
+ case 250:return n<=20U && wire_pb_scan(&spec_BOOT_ENTER_ACK,in,n,0);
  default:return 0;
  }
 }
@@ -2062,6 +2074,44 @@ static int decode_RAW_WHEEL(const uint8_t *in,size_t n,uint8_t *out,size_t cap,s
  wire_pb_put(out+74,(uint64_t)p.receive_time_valid,1);
  *written=75;return 1;
 }
+static int encode_BOOT_ENTER_REQ(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=16U || (!in && n) || (!out && cap))return 0;
+ h743_v3_BOOT_ENTER_REQ p=h743_v3_BOOT_ENTER_REQ_init_zero;
+ (void)in;
+ memcpy(p.request_nonce,in+0,16);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_BOOT_ENTER_REQ_fields,&p) || !wire_pb_admit(249,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_BOOT_ENTER_REQ(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<16U || (!out && cap))return 0;
+ h743_v3_BOOT_ENTER_REQ p=h743_v3_BOOT_ENTER_REQ_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_BOOT_ENTER_REQ_fields,&p))return 0;
+ (void)out;
+ memcpy(out+0,p.request_nonce,16);
+ *written=16;return 1;
+}
+static int encode_BOOT_ENTER_ACK(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(n!=17U || (!in && n) || (!out && cap))return 0;
+ h743_v3_BOOT_ENTER_ACK p=h743_v3_BOOT_ENTER_ACK_init_zero;
+ (void)in;
+ memcpy(p.request_nonce,in+0,16);
+ p.status=wire_pb_le(in+16,1);
+ pb_ostream_t stream=pb_ostream_from_buffer(out,cap);
+ if(!pb_encode(&stream,h743_v3_BOOT_ENTER_ACK_fields,&p) || !wire_pb_admit(250,out,stream.bytes_written))return 0;
+ *written=stream.bytes_written;return 1;
+}
+static int decode_BOOT_ENTER_ACK(const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
+ if(cap<17U || (!out && cap))return 0;
+ h743_v3_BOOT_ENTER_ACK p=h743_v3_BOOT_ENTER_ACK_init_zero;
+ pb_istream_t stream=pb_istream_from_buffer(in,n);
+ if(!pb_decode(&stream,h743_v3_BOOT_ENTER_ACK_fields,&p))return 0;
+ (void)out;
+ memcpy(out+0,p.request_nonce,16);
+ wire_pb_put(out+16,(uint64_t)p.status,1);
+ *written=17;return 1;
+}
 int wire_pb_encode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
  if(!written)return 0;
  if(cap>742)cap=742;
@@ -2092,6 +2142,8 @@ int wire_pb_encode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t c
  case 16:return encode_GNSS_PVT(in,n,out,cap,written);
  case 17:return encode_RAW_IMU(in,n,out,cap,written);
  case 18:return encode_RAW_WHEEL(in,n,out,cap,written);
+ case 249:return encode_BOOT_ENTER_REQ(in,n,out,cap,written);
+ case 250:return encode_BOOT_ENTER_ACK(in,n,out,cap,written);
  default:return 0;
  }}
 int wire_pb_decode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t cap,size_t *written) {
@@ -2125,5 +2177,7 @@ int wire_pb_decode(uint8_t kind,const uint8_t *in,size_t n,uint8_t *out,size_t c
  case 16:return decode_GNSS_PVT(in,n,out,cap,written);
  case 17:return decode_RAW_IMU(in,n,out,cap,written);
  case 18:return decode_RAW_WHEEL(in,n,out,cap,written);
+ case 249:return decode_BOOT_ENTER_REQ(in,n,out,cap,written);
+ case 250:return decode_BOOT_ENTER_ACK(in,n,out,cap,written);
  default:return 0;
  }}
