@@ -3,8 +3,16 @@
 This workspace migrates the current collector-only firmware. Jetson retains
 localization/fusion; there is no MCU navigation fallback or CAN peripheral.
 The Rust collector and Boot/APP_A/APP_B update chain have passed on-device
-acceptance. Current APP_A is `h743-rust-collector-adc-v1-20261106`; APP_B is
-`h743-rust-app-b-typed-v1-20261106`, with the stable v3 Rust Boot unchanged.
+acceptance. The maintenance chain's 2026-11-07 on-device acceptance baseline is
+APP_A `h743-rust-collector-protofix-v1-20261107` and APP_B
+`h743-rust-app-b-protofix-v1-20261107`, with the stable v3 Rust Boot unchanged.
+
+Tracked former project C code and patches remain available from Git history.
+The complete old ST HAL dependency included 156 files that were never tracked;
+restoring a legacy C build additionally requires matching upstream HAL 1.11.5
+and the historical project patches. That version alone does not establish a
+byte-exact complete SDK: this audit has not pinned its upstream tag or supplied
+the missing license file. The retired HAL is not retained in the active tree.
 No build command writes a device.
 
 The pinned toolchain is Rust 1.94.0, `thumbv7em-none-eabihf`. `cargo.sh` uses the

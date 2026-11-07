@@ -2,10 +2,13 @@
 
 H743 仅采集、解析并转发 GNSS、九轴 IMU 和物理前轮观测；Jetson 执行空间定位与融合。
 固件不运行车辆导航融合、CAN 或旧融合输出，也不在失败时恢复这些旁路。
-唯一现役实现是 [rust 工作区](rust/README.md)，旧 C/HAL 实现从 Git 历史查阅。
+唯一现役实现是 [rust 工作区](rust/README.md)。项目自有、已跟踪的旧 C 源码及补丁可从 Git 历史查阅。
+旧 ST HAL 的完整依赖此前有 156 个文件未纳入 Git；恢复旧 C 构建还需匹配已核的 HAL 1.11.5
+官方源码与历史项目补丁。版本号本身不足以保证完整旧 SDK 逐字节恢复，本次未固定其官方 tag
+或补齐缺失的许可文件；不在现役工程重新保留旧 HAL。
 
-当前已验收 APP_A 为 `h743-rust-collector-adc-v1-20261106`，APP_B 为
-`h743-rust-app-b-typed-v1-20261106`；稳定 Boot 为 `h743-rust-boot-v1-20261106`。
+维护链路在 2026-11-07 的实板验收基线为 APP_A `h743-rust-collector-protofix-v1-20261107`、
+APP_B `h743-rust-app-b-protofix-v1-20261107`；稳定 Boot 为 `h743-rust-boot-v1-20261106`。
 USART1 PA9/PA10 使用 **460800 8N1**。采集、串口更新与短时负载验收不能证明车辆
 定位精度、物理同步总误差或最坏执行时间。
 
