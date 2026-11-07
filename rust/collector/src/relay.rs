@@ -303,22 +303,17 @@ impl Relay {
     }
     fn refresh(&mut self, now: u64) {
         let a = &self.receiver[0];
-        let b = &self.receiver[1];
+        // External RTCM has exactly one physical destination: A. B's rover
+        // discovery remains diagnostic and cannot revoke this independent route.
         let ready = !self.epoch_exhausted
-            && self
-                .receiver
-                .iter()
-                .all(|s| s.proof_valid && age(now, s.verified_us, PROOF_TTL))
+            && a.proof_valid
+            && age(now, a.verified_us, PROOF_TTL)
             && a.rtcm_input
             && a.ubx_input
             && a.ubx_output
             && a.baud == 115200
             && a.moving_output
-            && a.moving_rate > 0
-            && b.baud == 115200
-            && b.ubx_input
-            && b.ubx_output
-            && b.moving_rate == 0;
+            && a.moving_rate > 0;
         if self.status.target_ready
             && (!ready
                 || self.status.target_source != 0
@@ -1443,6 +1438,62 @@ mod tests {
             r.open([1; 16], r.status.target_epoch, 4_000_001),
             Reason::Ok
         );
+    }
+    #[test]
+    fn b_absence_or_restart_cannot_revoke_a_rtcm_route() {
+        let mut r = ready(1);
+        let epoch = r.status.target_epoch;
+        assert_eq!(r.open([1; 16], epoch, 1), Reason::Ok);
+        r.receiver[1] = Receiver::default();
+        assert!(r.status(2).target_ready);
+        assert_eq!(r.status.target_epoch, epoch);
+        assert_eq!(r.session_nonce(), [1; 16]);
+        let (bytes, n) = rtcm(40);
+        queue(&mut r, &bytes[..n], 1, 3);
+        r.observe(Source::B, 0xff, 0xff, &[], 4, true, 2);
+        assert!(r.status(4).target_ready);
+        assert_eq!(r.status.target_epoch, epoch);
+        assert!(r.open);
+        assert_eq!(r.status.state, RelayState::Queued);
+        let action = r.service(5, false).unwrap();
+        assert_eq!(action.source, Source::A);
+        assert_eq!(action.owner, TxOwner::Rtcm);
+        assert_eq!(action.as_slice(), &bytes[..n]);
+        // A B event/completion cannot take ownership of the active A DMA frame.
+        r.observe(Source::B, 0xff, 0xff, &[], 6, true, 3);
+        assert_eq!(r.tx_complete(Source::B, true), TxOwner::None);
+        assert_eq!(r.status.state, RelayState::Sending);
+        assert_eq!(&r.frame[..n], &bytes[..n]);
+        assert_eq!(r.tx_complete(Source::A, true), TxOwner::Rtcm);
+        r.service(7, false);
+        assert_eq!(r.status.tx_completed, 1);
+        assert_eq!(r.status.target_epoch, epoch);
+        assert!(r.status(7).target_ready);
+    }
+    #[test]
+    fn a_proof_and_maintenance_still_gate_the_fixed_route() {
+        let mut r = ready(1);
+        r.receiver[1] = Receiver::default();
+        let epoch = r.status.target_epoch;
+        assert_eq!(r.open([1; 16], epoch, 1), Reason::Ok);
+        let (bytes, n) = rtcm(40);
+        queue(&mut r, &bytes[..n], 1, 2);
+        assert!(r.begin_config(Source::A, 3));
+        assert!(r.service(4, false).is_none());
+        assert_eq!(r.status.state, RelayState::Queued);
+        assert_eq!(r.tx_complete(Source::A, true), TxOwner::Config);
+        let action = r.service(5, false).unwrap();
+        assert_eq!(action.source, Source::A);
+        assert_eq!(action.owner, TxOwner::Rtcm);
+        assert_eq!(r.tx_complete(Source::A, true), TxOwner::Rtcm);
+        r.service(6, false);
+        r.receiver[0].proof_valid = false;
+        assert!(!r.status(7).target_ready);
+        assert!(!r.open);
+        assert_eq!(r.status.credit_bytes, 0);
+        assert!(r.status.target_epoch > epoch);
+        let mut r = ready(1);
+        assert!(!r.status(PROOF_TTL + 2).target_ready);
     }
     #[test]
     fn unknown_or_swapped_uid_never_rebinds_gpio() {

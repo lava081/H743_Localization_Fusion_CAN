@@ -496,10 +496,11 @@ impl State {
             && u32at(p, 44) != u32::MAX;
         let discontinuous = self.pvt_seen
             && itow < WEEK_MS
-            && itow != self.pvt.itow_ms
-            && (order(itow, self.pvt.itow_ms) < 0
-                || delta(itow, self.pvt.itow_ms) as u64
-                    > age_ms(now, self.pvt.received_tick_us) as u64 + 500);
+            && order(itow, self.pvt.itow_ms) < 0;
+        // PVT receipt is a software validation event, not a fixed-delay clock
+        // observation. Moving-base solution latency can change between epochs;
+        // compressed arrivals must not fabricate a new GNSS domain. Absolute
+        // time qualification belongs to the independent PPS/cohort evidence.
         if discontinuous {
             if !self.recover_epoch(itow, now, good, p[11] & 7 == 7) {
                 self.stats.out_of_order = self.stats.out_of_order.wrapping_add(1);
@@ -573,15 +574,11 @@ impl State {
         i32::try_from(rounded).ok()
     }
     fn pvt_proves(&self, itow: u32, now: u64) -> bool {
-        let age = age_ms(now, self.pvt.received_tick_us);
-        if !self.pvt_seen || !self.pvt_time_resolved || !self.pvt.position_valid || age > 1500 {
-            return false;
-        }
-        if order(itow, self.pvt.itow_ms) < 0 {
-            delta(self.pvt.itow_ms, itow) as u64 + age as u64 <= 1500
-        } else {
-            delta(itow, self.pvt.itow_ms) as u64 <= age as u64 + 500
-        }
+        self.pvt_seen
+            && self.pvt_time_resolved
+            && self.pvt.position_valid
+            && age_ms(now, self.pvt.received_tick_us) <= 1500
+            && near(itow, self.pvt.itow_ms)
     }
     fn parse_relative(&mut self, p: &[u8], now: u64) {
         let itow = u32at(p, 4);
@@ -632,13 +629,7 @@ impl State {
         if self.epoch_resynced
             && self.pvt_seen
             && itow < WEEK_MS
-            && ((self.relative.itow.is_none() && !near(itow, self.pvt.itow_ms))
-                || self.relative.itow.is_some_and(|old| {
-                    order(itow, old) > 0
-                        && delta(itow, old) as u64
-                            > age_ms(now, self.relative.accepted_received) as u64 + 500
-                        && !self.pvt_proves(itow, now)
-                }))
+            && !self.pvt_proves(itow, now)
         {
             self.stats.out_of_order = self.stats.out_of_order.wrapping_add(1);
             self.relative.reject |= 256;
@@ -834,13 +825,87 @@ mod tests {
         feed(&mut d, 7, &pvt(WEEK_MS - 100), 0);
         feed(&mut d, 7, &pvt(100), 200_000);
         assert_eq!(d.snapshot(1, 200_000).source_sequence, 2);
+        // A forward iTOW leap alone cannot prove a changed GNSS domain from
+        // software arrival intervals. It remains a raw, receipt-timed PVT.
         feed(&mut d, 7, &pvt(10_000), 2_000_000);
         feed(&mut d, 7, &pvt(11_000), 3_000_000);
-        assert_eq!(d.epoch(), 1);
         feed(&mut d, 7, &pvt(12_000), 4_000_000);
+        assert_eq!(d.epoch(), 1);
+        assert_eq!(d.snapshot(1, 4_000_000).source_sequence, 5);
+        assert_eq!(d.snapshot(1, 4_000_000).itow_ms, 12_000);
+        // A backwards source clock still requires the existing three
+        // independent resolved, sequential recovery observations.
+        feed(&mut d, 7, &pvt(1_000), 6_000_000);
+        feed(&mut d, 7, &pvt(2_000), 7_000_000);
+        assert_eq!(d.epoch(), 1);
+        feed(&mut d, 7, &pvt(3_000), 8_000_000);
         assert_eq!(d.epoch(), 2);
-        assert_eq!(d.snapshot(1, 4_000_000).source_sequence, 1);
-        assert!(d.snapshot(1, 4_000_000).position_valid);
+        assert_eq!(d.snapshot(1, 8_000_000).source_sequence, 1);
+        assert!(d.snapshot(1, 8_000_000).position_valid);
+    }
+    #[test]
+    fn moving_base_receipt_phase_changes_do_not_reset_source_epoch() {
+        let mut d = Gnss::new(Receiver::B);
+        // Independent 1Hz epochs may arrive close together when the receiver
+        // changes from waiting for base observations to a shorter solve delay.
+        for (index, (itow, tick)) in [
+            (1000, 1_000_000),
+            (2000, 1_100_000),
+            (3000, 2_100_000),
+            (4000, 4_000_000),
+            (5000, 4_010_000),
+        ].into_iter().enumerate() {
+            feed(&mut d, 7, &pvt(itow), tick);
+            let v = d.snapshot(1, tick);
+            assert_eq!(d.epoch(), 1);
+            assert_eq!(v.source_sequence, index as u64 + 1);
+            assert_eq!(v.itow_ms, itow);
+            assert_eq!(v.received_tick_us, tick);
+            assert!(v.position_valid);
+        }
+        assert_eq!(d.stats().resync, 0);
+        // Neither duplicate nor backwards/replayed iTOW refreshes receipt.
+        feed(&mut d, 7, &pvt(5000), 4_020_000);
+        feed(&mut d, 7, &pvt(4000), 4_030_000);
+        let v = d.snapshot(1, 4_030_000);
+        assert_eq!(v.source_sequence, 5);
+        assert_eq!(v.received_tick_us, 4_010_000);
+        assert_eq!(d.epoch(), 1);
+        assert!(!d.snapshot(1, 5_511_000).position_valid);
+    }
+    #[test]
+    fn recovered_relative_domain_uses_pvt_epoch_not_arrival_rate() {
+        let mut d = Gnss::new(Receiver::B);
+        feed(&mut d, 7, &pvt(10_000), 0);
+        for (itow, tick) in [(1000, 2_000_000), (2000, 3_000_000), (3000, 4_000_000)] {
+            feed(&mut d, 7, &pvt(itow), tick);
+        }
+        assert_eq!(d.epoch(), 2);
+        let mut rel = [0u8; 64];
+        rel[0] = 1;
+        rel[20..24].copy_from_slice(&300i32.to_le_bytes());
+        rel[52..56].copy_from_slice(&20_000u32.to_le_bytes());
+        rel[60..64].copy_from_slice(&0x12fu32.to_le_bytes());
+        rel[4..8].copy_from_slice(&3000u32.to_le_bytes());
+        feed(&mut d, 0x3c, &rel, 4_100_000);
+        assert!(d.relative_snapshot(4_100_000).current_heading_valid);
+        feed(&mut d, 7, &pvt(4000), 4_120_000);
+        rel[4..8].copy_from_slice(&4000u32.to_le_bytes());
+        feed(&mut d, 0x3c, &rel, 4_130_000);
+        let accepted = d.relative_snapshot(4_130_000);
+        assert!(accepted.current_heading_valid);
+        assert_eq!(accepted.valid_count, 2);
+        assert_eq!(d.epoch(), 2);
+        // The original 1500ms same-source epoch neighbourhood is unchanged.
+        rel[4..8].copy_from_slice(&6000u32.to_le_bytes());
+        feed(&mut d, 0x3c, &rel, 4_140_000);
+        assert_eq!(d.relative_snapshot(4_140_000).reject_reason & 256, 256);
+        assert_eq!(d.relative_snapshot(4_140_000).valid_count, 2);
+        // Even a near epoch cannot borrow a stale PVT as recovery evidence.
+        rel[4..8].copy_from_slice(&5000u32.to_le_bytes());
+        feed(&mut d, 0x3c, &rel, 5_621_000);
+        assert_eq!(d.relative_snapshot(5_621_000).reject_reason & 256, 256);
+        assert_eq!(d.relative_snapshot(5_621_000).valid_count, 2);
     }
     #[test]
     fn parser_checksum_lengths_and_interbyte_recovery() {

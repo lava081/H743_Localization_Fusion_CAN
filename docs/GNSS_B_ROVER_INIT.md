@@ -94,7 +94,9 @@ VALGET 请求 96B，典型完整响应 125B。每次 `service()` 最多发一条
 完成则保留 `tx_active`/STALLED。`blocked()` 为真时不得释放被锁定的物理源发送者。
 生产集成用 `gnss_b_normal_source_available()` 独立判断A/B：失败终态只锁住B时，
 A的授时配置、读回及TX guard继续运行；初始化仍占用A的物理TX时，A也必须等待真实完成。
-RTCM relay仍需双路完整配置证明，不因为健康A恢复而允许向未就绪B发送。
+外部RTCM只以GPIO固定的A为目标，A的配置证明、源/目标epoch、nonce及物理TX所有权
+继续门控该路由；B的缺失、重启或rover配置读回未就绪只影响B诊断，不撤销健康A的改正转发。
+这避免B临时故障反过来切断A绝对RTK；从不允许将外部RTCM改投B。
 
 可读取模块状态中的 `state`、`reason`、`write_attempts`、`write_ack/write_nak`、
 `skipped_write`、`ram_verified/bbr_verified/flash_verified`、`baud_unresolved`。

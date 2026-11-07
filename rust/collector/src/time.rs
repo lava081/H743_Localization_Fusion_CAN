@@ -576,6 +576,27 @@ mod tests {
         assert_eq!(t.seed_highwater_us, 2_500_000);
     }
     #[test]
+    fn raw_forward_epoch_cannot_borrow_absolute_pps_qualification() {
+        let mut t = TimeRef::new(1);
+        t.support(0, Some(Support {
+            counter_epoch: 1, source_epoch: 2, config_epoch: 3,
+            expires_tick_us: 8_000_000, tai_minus_utc_s: 37,
+            qualified: true, leap_state: 0,
+        }));
+        t.pps(1_000_000, 1, false);
+        t.pps(2_000_000, 2, false);
+        assert!(t.coarse_seed(2_500_000, 2_500_000,
+            1_700_000_000_000_000_000, 1000, 1, 2, 3));
+        assert!(t.pps(3_000_000, 3, false));
+        assert!(t.tai_valid);
+        let jumped_label = t.anchor_tai_ns + 10 * SECOND;
+        assert!(!t.label_next(3_100_000, jumped_label, 2, 1, 1, 37, 0, 0, false));
+        assert!(!t.tai_valid);
+        assert!(!t.uncertainty_known);
+        assert_ne!(t.reason_flags & reason::TIME_JUMP, 0);
+        assert_eq!(t.evaluate(3_100_000), None);
+    }
+    #[test]
     fn edge_loss_revokes_and_old_labels_do_not_refresh() {
         let mut t = TimeRef::new(1);
         t.pps(1_000_000, 1, false);
