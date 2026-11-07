@@ -49,6 +49,17 @@ for name,body in messages:
     bounds={'u8':(0,255),'u16':(0,65535),'i8':(-128,127),'i16':(-32768,32767)}[f['type']]
     lines.append(f'        if !({bounds[0]}..={bounds[1]}).contains(&{expr}) {{ return Err(Error::Domain); }}')
    elif not t.startswith('Wire_') and t not in ('uint32','uint64','sint32','sint64','sfixed64','fixed64'):lines.append(f'        {expr}.validate()?;')
+ # Existing cross-field admission rules from canonical generate_pb.py and
+ # wire_pb_runtime.inc; these constrain a payload independently of runtime state.
+ if name=='PROBE_REPLY':
+  lines.append('        if self.m2_tick_us.checked_add(u64::from(self.m3_delta_us)).is_none() { return Err(Error::Domain); }')
+ elif name=='COARSE_UTC_SEED':
+  lines+=['        let upper = self.utc_lower_ns.checked_add(i64::from(self.interval_width_ns)).ok_or(Error::Domain)?;',
+          '        if self.utc_lower_ns.div_euclid(1_000_000_000) != upper.div_euclid(1_000_000_000) { return Err(Error::Domain); }']
+ elif name=='GNSS_RTCM_FRAGMENT':
+  lines.append('        if self.offset as usize + self.data.len() > self.total_length as usize { return Err(Error::Domain); }')
+ elif name=='GNSS_GGA':
+  lines.append('        if self.pvt_valid == self.gga.is_empty() { return Err(Error::Domain); }')
  lines+=['        Ok(())','    }','    fn encode(&self, output: &mut [u8]) -> Result<usize, Error> {','        self.validate()?;', '        let '+('mut ' if fields else '')+'w = Writer::new(output);']
  for t,n,tag in fields:
   e='self.'+ident(n)
@@ -58,7 +69,11 @@ for name,body in messages:
   elif method=='nested':e='&'+e
   elif t not in ('uint64','fixed64','sint64'):e+=' as '+('i64' if method=='sint' else 'u64')
   lines.append(f'        w.{method}({tag}, {e})?;')
- lines+=['        Ok(w.len())','    }','    fn decode(input: &[u8]) -> Result<Self, Error> {','        let '+('mut ' if fields else '')+'value = Self::default();','        let '+('mut ' if fields else '')+'seen = 0u64;', '        let mut r = Reader::new(input);','        while let Some(('+('tag' if fields else '_tag')+', wire)) = r.next_field()? {']
+ lines+=['        Ok(w.len())','    }','    fn decode(input: &[u8]) -> Result<Self, Error> {']
+ if not fields:
+  lines+=['        if input.is_empty() { Ok(Self::default()) } else { Err(Error::Field) }','    }','}']
+  continue
+ lines+=['        let mut value = Self::default();','        let mut seen = 0u64;', '        let mut r = Reader::new(input);','        while let Some((tag, wire)) = r.next_field()? {']
  if fields:lines.append('            match tag {')
  for t,n,tag in fields:
   method={'sint32':'sint','sint64':'sint','float':'fixed32','double':'fixed64','fixed64':'fixed64','sfixed64':'fixed64','bytes':'bytes'}.get(t,'uint' if t in ('uint32','uint64','bool') or t.startswith('Wire_') else 'bytes')
@@ -72,8 +87,7 @@ for name,body in messages:
   else:e=f'{rt}::decode({read})?'
   bit=1<<(int(tag)-1)
   lines.append(f'                {tag} => {{ if seen & {bit} != 0 {{ return Err(Error::Duplicate); }} seen |= {bit}; value.{ident(n)} = {e}; }},')
- if fields:lines+=['                _ => r.skip(wire)?,','            }']
- else:lines.append('            r.skip(wire)?;')
+ lines+=['                _ => return Err(Error::Field),','            }']
  lines+=['        }',f'        if seen != {sum(1<<(int(tag)-1) for _,_,tag in fields)} {{ return Err(Error::Required); }}','        value.validate()?;', '        Ok(value)','    }','}']
 output='\n'.join(lines)+'\n';dest=pathlib.Path(__file__).resolve().parents[1]/'src/generated.rs'
 if '--check' in sys.argv:

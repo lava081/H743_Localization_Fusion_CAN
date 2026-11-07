@@ -57,7 +57,7 @@ impl Message for Inputtime {
                 10 => { if seen & 512 != 0 { return Err(Error::Duplicate); } seen |= 512; value.physical_event_verified = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 11 => { if seen & 1024 != 0 { return Err(Error::Duplicate); } seen |= 1024; value.uncertainty_known = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 12 => { if seen & 2048 != 0 { return Err(Error::Duplicate); } seen |= 2048; value.uncertainty_ns = r.uint(wire)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 4095 { return Err(Error::Required); }
@@ -114,7 +114,7 @@ impl Message for Hello {
                 6 => { if seen & 32 != 0 { return Err(Error::Duplicate); } seen |= 32; value.capabilities = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 7 => { if seen & 64 != 0 { return Err(Error::Duplicate); } seen |= 64; value.clock_provenance = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 8 => { if seen & 128 != 0 { return Err(Error::Duplicate); } seen |= 128; value.init_status = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 255 { return Err(Error::Required); }
@@ -227,7 +227,7 @@ impl Message for Localization {
                 21 => { if seen & 1048576 != 0 { return Err(Error::Duplicate); } seen |= 1048576; value.fused_heading_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 22 => { if seen & 2097152 != 0 { return Err(Error::Duplicate); } seen |= 2097152; value.absolute_position_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 23 => { if seen & 4194304 != 0 { return Err(Error::Duplicate); } seen |= 4194304; value.rtk_status = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 8388607 { return Err(Error::Required); }
@@ -293,7 +293,7 @@ impl Message for HeadingFusion {
                 8 => { if seen & 128 != 0 { return Err(Error::Duplicate); } seen |= 128; value.error = f32::from_bits(r.fixed32(wire)?); },
                 9 => { if seen & 256 != 0 { return Err(Error::Duplicate); } seen |= 256; value.fused = f32::from_bits(r.fixed32(wire)?); },
                 10 => { if seen & 512 != 0 { return Err(Error::Duplicate); } seen |= 512; value.source = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 1023 { return Err(Error::Required); }
@@ -406,7 +406,7 @@ impl Message for Wheel {
                 22 => { if seen & 2097152 != 0 { return Err(Error::Duplicate); } seen |= 2097152; value.pc_mismatch = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 23 => { if seen & 4194304 != 0 { return Err(Error::Duplicate); } seen |= 4194304; value.slip_suspected = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 24 => { if seen & 8388608 != 0 { return Err(Error::Duplicate); } seen |= 8388608; value.slip_reason = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 16777215 { return Err(Error::Required); }
@@ -596,7 +596,7 @@ impl Message for NavDiag {
                 46 => { if seen & 35184372088832 != 0 { return Err(Error::Duplicate); } seen |= 35184372088832; value.dual_acc = f32::from_bits(r.fixed32(wire)?); },
                 47 => { if seen & 70368744177664 != 0 { return Err(Error::Duplicate); } seen |= 70368744177664; value.imu_yaw_bias = f32::from_bits(r.fixed32(wire)?); },
                 48 => { if seen & 140737488355328 != 0 { return Err(Error::Duplicate); } seen |= 140737488355328; value.manual_yaw_err = f32::from_bits(r.fixed32(wire)?); },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 281474976710655 { return Err(Error::Required); }
@@ -688,7 +688,7 @@ impl Message for RuntimeDiag {
                 18 => { if seen & 131072 != 0 { return Err(Error::Duplicate); } seen |= 131072; value.fusion_us_max = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 19 => { if seen & 262144 != 0 { return Err(Error::Duplicate); } seen |= 262144; value.dwt_invalid = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 20 => { if seen & 524288 != 0 { return Err(Error::Duplicate); } seen |= 524288; value.debug_build = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 1048575 { return Err(Error::Required); }
@@ -770,7 +770,7 @@ impl Message for F9PDiag {
                 14 => { if seen & 8192 != 0 { return Err(Error::Duplicate); } seen |= 8192; value.b_hacc = f32::from_bits(r.fixed32(wire)?); },
                 15 => { if seen & 16384 != 0 { return Err(Error::Duplicate); } seen |= 16384; value.a_sv = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 16 => { if seen & 32768 != 0 { return Err(Error::Duplicate); } seen |= 32768; value.b_sv = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 65535 { return Err(Error::Required); }
@@ -848,7 +848,7 @@ impl Message for RtkDiag {
                 12 => { if seen & 2048 != 0 { return Err(Error::Duplicate); } seen |= 2048; value.b_carr = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 13 => { if seen & 4096 != 0 { return Err(Error::Duplicate); } seen |= 4096; value.b_state = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 14 => { if seen & 8192 != 0 { return Err(Error::Duplicate); } seen |= 8192; value.b_age = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 16383 { return Err(Error::Required); }
@@ -940,7 +940,7 @@ impl Message for DualGnss {
                 18 => { if seen & 131072 != 0 { return Err(Error::Duplicate); } seen |= 131072; value.raw_itow_ms = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 19 => { if seen & 262144 != 0 { return Err(Error::Duplicate); } seen |= 262144; value.raw_age_ms = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 20 => { if seen & 524288 != 0 { return Err(Error::Duplicate); } seen |= 524288; value.reject_reason = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 1048575 { return Err(Error::Required); }
@@ -1036,7 +1036,7 @@ impl Message for TimeDiag {
                 19 => { if seen & 262144 != 0 { return Err(Error::Duplicate); } seen |= 262144; value.timer_ready = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 20 => { if seen & 524288 != 0 { return Err(Error::Duplicate); } seen |= 524288; value.init_count = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 21 => { if seen & 1048576 != 0 { return Err(Error::Duplicate); } seen |= 1048576; value.pps_irq_delay_us = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 2097151 { return Err(Error::Required); }
@@ -1095,7 +1095,7 @@ impl Message for Pose {
                 6 => { if seen & 32 != 0 { return Err(Error::Duplicate); } seen |= 32; value.velocity_y = f32::from_bits(r.fixed32(wire)?); },
                 7 => { if seen & 64 != 0 { return Err(Error::Duplicate); } seen |= 64; value.attitude_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 8 => { if seen & 128 != 0 { return Err(Error::Duplicate); } seen |= 128; value.velocity_vector_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 255 { return Err(Error::Required); }
@@ -1221,7 +1221,7 @@ impl Message for ClockRef {
                 28 => { if seen & 134217728 != 0 { return Err(Error::Duplicate); } seen |= 134217728; value.raw_qerr_ps = i32::try_from(r.sint(wire)?).map_err(|_| Error::Domain)?; },
                 29 => { if seen & 268435456 != 0 { return Err(Error::Duplicate); } seen |= 268435456; value.qerr_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 30 => { if seen & 536870912 != 0 { return Err(Error::Duplicate); } seen |= 536870912; value.integer_second_qualified = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 1073741823 { return Err(Error::Required); }
@@ -1333,7 +1333,7 @@ impl Message for TimedState {
                 23 => { if seen & 4194304 != 0 { return Err(Error::Duplicate); } seen |= 4194304; value.imu_euler = Inputtime::decode(r.bytes(wire)?)?; },
                 24 => { if seen & 8388608 != 0 { return Err(Error::Duplicate); } seen |= 8388608; value.wheel = Inputtime::decode(r.bytes(wire)?)?; },
                 25 => { if seen & 16777216 != 0 { return Err(Error::Duplicate); } seen |= 16777216; value.gnss_aid = Inputtime::decode(r.bytes(wire)?)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 33554431 { return Err(Error::Required); }
@@ -1403,7 +1403,7 @@ impl Message for GnssConfigAudit {
                 10 => { if seen & 512 != 0 { return Err(Error::Duplicate); } seen |= 512; value.value3 = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 11 => { if seen & 1024 != 0 { return Err(Error::Duplicate); } seen |= 1024; value.value4 = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 12 => { if seen & 2048 != 0 { return Err(Error::Duplicate); } seen |= 2048; value.value5 = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 4095 { return Err(Error::Required); }
@@ -1532,7 +1532,7 @@ impl Message for HeadingDiag {
                 26 => { if seen & 33554432 != 0 { return Err(Error::Duplicate); } seen |= 33554432; value.cal_rejected = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 27 => { if seen & 67108864 != 0 { return Err(Error::Duplicate); } seen |= 67108864; value.cal_window_count = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 28 => { if seen & 134217728 != 0 { return Err(Error::Duplicate); } seen |= 134217728; value.cal_stable_intervals = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 268435455 { return Err(Error::Required); }
@@ -1557,15 +1557,7 @@ impl Message for ProbeReq {
         Ok(w.len())
     }
     fn decode(input: &[u8]) -> Result<Self, Error> {
-        let value = Self::default();
-        let seen = 0u64;
-        let mut r = Reader::new(input);
-        while let Some((_tag, wire)) = r.next_field()? {
-            r.skip(wire)?;
-        }
-        if seen != 0 { return Err(Error::Required); }
-        value.validate()?;
-        Ok(value)
+        if input.is_empty() { Ok(Self::default()) } else { Err(Error::Field) }
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1581,6 +1573,7 @@ impl WireMessage for ProbeReply { const KIND: u8 = 241; }
 impl Message for ProbeReply {
     fn validate(&self) -> Result<(), Error> {
         if !(0..=200000).contains(&self.m3_delta_us) { return Err(Error::Domain); }
+        if self.m2_tick_us.checked_add(u64::from(self.m3_delta_us)).is_none() { return Err(Error::Domain); }
         Ok(())
     }
     fn encode(&self, output: &mut [u8]) -> Result<usize, Error> {
@@ -1600,7 +1593,7 @@ impl Message for ProbeReply {
                 1 => { if seen & 1 != 0 { return Err(Error::Duplicate); } seen |= 1; value.echo_nonce = r.bytes(wire)?.try_into().map_err(|_| Error::Domain)?; },
                 2 => { if seen & 2 != 0 { return Err(Error::Duplicate); } seen |= 2; value.m2_tick_us = r.fixed64(wire)?; },
                 3 => { if seen & 4 != 0 { return Err(Error::Duplicate); } seen |= 4; value.m3_delta_us = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 7 { return Err(Error::Required); }
@@ -1621,6 +1614,8 @@ impl WireMessage for CoarseUtcSeed { const KIND: u8 = 242; }
 impl Message for CoarseUtcSeed {
     fn validate(&self) -> Result<(), Error> {
         if !(0..=999999999).contains(&self.interval_width_ns) { return Err(Error::Domain); }
+        let upper = self.utc_lower_ns.checked_add(i64::from(self.interval_width_ns)).ok_or(Error::Domain)?;
+        if self.utc_lower_ns.div_euclid(1_000_000_000) != upper.div_euclid(1_000_000_000) { return Err(Error::Domain); }
         Ok(())
     }
     fn encode(&self, output: &mut [u8]) -> Result<usize, Error> {
@@ -1640,7 +1635,7 @@ impl Message for CoarseUtcSeed {
                 1 => { if seen & 1 != 0 { return Err(Error::Duplicate); } seen |= 1; value.echo_host_nonce = r.bytes(wire)?.try_into().map_err(|_| Error::Domain)?; },
                 2 => { if seen & 2 != 0 { return Err(Error::Duplicate); } seen |= 2; value.utc_lower_ns = r.fixed64(wire)? as i64; },
                 3 => { if seen & 4 != 0 { return Err(Error::Duplicate); } seen |= 4; value.interval_width_ns = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 7 { return Err(Error::Required); }
@@ -1679,7 +1674,7 @@ impl Message for GnssRelayOpen {
                 1 => { if seen & 1 != 0 { return Err(Error::Duplicate); } seen |= 1; value.relay_nonce = r.bytes(wire)?.try_into().map_err(|_| Error::Domain)?; },
                 2 => { if seen & 2 != 0 { return Err(Error::Duplicate); } seen |= 2; value.expected_uid = r.bytes(wire)?.try_into().map_err(|_| Error::Domain)?; },
                 3 => { if seen & 4 != 0 { return Err(Error::Duplicate); } seen |= 4; value.target_epoch = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 7 { return Err(Error::Required); }
@@ -1706,6 +1701,7 @@ impl Message for GnssRtcmFragment {
         if !(6..=1029).contains(&self.total_length) { return Err(Error::Domain); }
         if !(1..=1000).contains(&self.remaining_ttl_ms) { return Err(Error::Domain); }
         if self.data.is_empty() { return Err(Error::Domain); }
+        if self.offset as usize + self.data.len() > self.total_length as usize { return Err(Error::Domain); }
         Ok(())
     }
     fn encode(&self, output: &mut [u8]) -> Result<usize, Error> {
@@ -1731,7 +1727,7 @@ impl Message for GnssRtcmFragment {
                 4 => { if seen & 8 != 0 { return Err(Error::Duplicate); } seen |= 8; value.total_length = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 5 => { if seen & 16 != 0 { return Err(Error::Duplicate); } seen |= 16; value.remaining_ttl_ms = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 6 => { if seen & 32 != 0 { return Err(Error::Duplicate); } seen |= 32; value.data = Bytes::new(r.bytes(wire)?)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 63 { return Err(Error::Required); }
@@ -1783,7 +1779,7 @@ impl Message for GnssRelayAck {
                 4 => { if seen & 8 != 0 { return Err(Error::Duplicate); } seen |= 8; value.credit_bytes = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 5 => { if seen & 16 != 0 { return Err(Error::Duplicate); } seen |= 16; value.state = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 6 => { if seen & 32 != 0 { return Err(Error::Duplicate); } seen |= 32; value.reason = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 63 { return Err(Error::Required); }
@@ -1814,6 +1810,7 @@ impl Message for GnssGga {
         if ![10, 11].contains(&self.target_source_id) { return Err(Error::Domain); }
         if !(0..=604799999).contains(&self.pvt_itow_ms) { return Err(Error::Domain); }
         if !(0..=1500).contains(&self.pvt_receive_age_ms) { return Err(Error::Domain); }
+        if self.pvt_valid == self.gga.is_empty() { return Err(Error::Domain); }
         Ok(())
     }
     fn encode(&self, output: &mut [u8]) -> Result<usize, Error> {
@@ -1849,7 +1846,7 @@ impl Message for GnssGga {
                 9 => { if seen & 256 != 0 { return Err(Error::Duplicate); } seen |= 256; value.pvt_receive_age_ms = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 10 => { if seen & 512 != 0 { return Err(Error::Duplicate); } seen |= 512; value.pvt_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 11 => { if seen & 1024 != 0 { return Err(Error::Duplicate); } seen |= 1024; value.gga = Bytes::new(r.bytes(wire)?)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 2047 { return Err(Error::Required); }
@@ -1927,7 +1924,7 @@ impl Message for GnssRelayStatus {
                 12 => { if seen & 2048 != 0 { return Err(Error::Duplicate); } seen |= 2048; value.reason = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 13 => { if seen & 4096 != 0 { return Err(Error::Duplicate); } seen |= 4096; value.tx_completed_frames = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
                 14 => { if seen & 8192 != 0 { return Err(Error::Duplicate); } seen |= 8192; value.tx_failed_frames = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 16383 { return Err(Error::Required); }
@@ -1960,7 +1957,7 @@ impl Message for GnssRelayClose {
         while let Some((tag, wire)) = r.next_field()? {
             match tag {
                 1 => { if seen & 1 != 0 { return Err(Error::Duplicate); } seen |= 1; value.relay_nonce = r.bytes(wire)?.try_into().map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 1 { return Err(Error::Required); }
@@ -2076,7 +2073,7 @@ impl Message for GnssPvt {
                 22 => { if seen & 2097152 != 0 { return Err(Error::Duplicate); } seen |= 2097152; value.position_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 23 => { if seen & 4194304 != 0 { return Err(Error::Duplicate); } seen |= 4194304; value.velocity_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 24 => { if seen & 8388608 != 0 { return Err(Error::Duplicate); } seen |= 8388608; value.receive_time_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 16777215 { return Err(Error::Required); }
@@ -2155,7 +2152,7 @@ impl Message for RawImu {
                 12 => { if seen & 2048 != 0 { return Err(Error::Duplicate); } seen |= 2048; value.gyro_z_rps = f32::from_bits(r.fixed32(wire)?); },
                 13 => { if seen & 4096 != 0 { return Err(Error::Duplicate); } seen |= 4096; value.raw_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 14 => { if seen & 8192 != 0 { return Err(Error::Duplicate); } seen |= 8192; value.receive_time_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 16383 { return Err(Error::Required); }
@@ -2245,7 +2242,7 @@ impl Message for RawWheel {
                 17 => { if seen & 65536 != 0 { return Err(Error::Duplicate); } seen |= 65536; value.direction_mismatch = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 18 => { if seen & 131072 != 0 { return Err(Error::Duplicate); } seen |= 131072; value.event_time_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 19 => { if seen & 262144 != 0 { return Err(Error::Duplicate); } seen |= 262144; value.receive_time_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 524287 { return Err(Error::Required); }
@@ -2278,7 +2275,7 @@ impl Message for BootEnterReq {
         while let Some((tag, wire)) = r.next_field()? {
             match tag {
                 1 => { if seen & 1 != 0 { return Err(Error::Duplicate); } seen |= 1; value.request_nonce = r.bytes(wire)?.try_into().map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 1 { return Err(Error::Required); }
@@ -2315,7 +2312,7 @@ impl Message for BootEnterAck {
             match tag {
                 1 => { if seen & 1 != 0 { return Err(Error::Duplicate); } seen |= 1; value.request_nonce = r.bytes(wire)?.try_into().map_err(|_| Error::Domain)?; },
                 2 => { if seen & 2 != 0 { return Err(Error::Duplicate); } seen |= 2; value.status = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 3 { return Err(Error::Required); }
@@ -2382,7 +2379,7 @@ impl Message for RawMag {
                 9 => { if seen & 256 != 0 { return Err(Error::Duplicate); } seen |= 256; value.mag_z_ut = f32::from_bits(r.fixed32(wire)?); },
                 10 => { if seen & 512 != 0 { return Err(Error::Duplicate); } seen |= 512; value.raw_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
                 11 => { if seen & 1024 != 0 { return Err(Error::Duplicate); } seen |= 1024; value.receive_time_valid = match r.uint(wire)? { 0 => false, 1 => true, _ => return Err(Error::Domain) }; },
-                _ => r.skip(wire)?,
+                _ => return Err(Error::Field),
             }
         }
         if seen != 2047 { return Err(Error::Required); }

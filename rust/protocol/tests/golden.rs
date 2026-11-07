@@ -267,6 +267,11 @@ fn google_probe_reply_0() {
 #[test]
 fn google_probe_reply_1() {
     let expected: &[u8] = &[10, 16, 1, 18, 35, 52, 69, 86, 103, 120, 137, 154, 171, 188, 205, 222, 239, 0, 17, 255, 255, 255, 255, 255, 255, 255, 255, 24, 192, 154, 12];
+    assert_eq!(ProbeReply::decode(expected), Err(Error::Domain));
+}
+#[test]
+fn google_probe_reply_valid_boundary() {
+    let expected: &[u8] = &[10, 16, 1, 18, 35, 52, 69, 86, 103, 120, 137, 154, 171, 188, 205, 222, 239, 0, 17, 191, 242, 252, 255, 255, 255, 255, 255, 24, 192, 154, 12];
     let message = ProbeReply::decode(expected).unwrap();
     let mut output = [0u8; 734];
     let length = message.encode(&mut output).unwrap();
@@ -283,6 +288,11 @@ fn google_coarse_utc_seed_0() {
 #[test]
 fn google_coarse_utc_seed_1() {
     let expected: &[u8] = &[10, 16, 1, 18, 35, 52, 69, 86, 103, 120, 137, 154, 171, 188, 205, 222, 239, 0, 17, 0, 0, 0, 0, 0, 0, 0, 128, 24, 255, 147, 235, 220, 3];
+    assert_eq!(CoarseUtcSeed::decode(expected), Err(Error::Domain));
+}
+#[test]
+fn google_coarse_utc_seed_valid_boundary() {
+    let expected: &[u8] = &[10, 16, 1, 18, 35, 52, 69, 86, 103, 120, 137, 154, 171, 188, 205, 222, 239, 0, 17, 0, 40, 13, 205, 255, 255, 255, 127, 24, 255, 175, 203, 151, 3];
     let message = CoarseUtcSeed::decode(expected).unwrap();
     let mut output = [0u8; 734];
     let length = message.encode(&mut output).unwrap();
@@ -315,6 +325,11 @@ fn google_gnss_rtcm_fragment_0() {
 #[test]
 fn google_gnss_rtcm_fragment_1() {
     let expected: &[u8] = &[10, 16, 1, 18, 35, 52, 69, 86, 103, 120, 137, 154, 171, 188, 205, 222, 239, 0, 16, 255, 255, 255, 255, 15, 24, 132, 8, 32, 133, 8, 40, 232, 7, 50, 64, 1, 18, 35, 52, 69, 86, 103, 120, 137, 154, 171, 188, 205, 222, 239, 0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255, 16, 33, 50, 67, 84, 101, 118, 135, 152, 169, 186, 203, 220, 237, 254, 15, 32, 49, 66, 83, 100, 117, 134, 151, 168, 185, 202, 219, 236, 253, 14, 31, 48];
+    assert_eq!(GnssRtcmFragment::decode(expected), Err(Error::Domain));
+}
+#[test]
+fn google_gnss_rtcm_fragment_valid_boundary() {
+    let expected: &[u8] = &[10, 16, 1, 18, 35, 52, 69, 86, 103, 120, 137, 154, 171, 188, 205, 222, 239, 0, 16, 255, 255, 255, 255, 15, 24, 197, 7, 32, 133, 8, 40, 232, 7, 50, 64, 1, 18, 35, 52, 69, 86, 103, 120, 137, 154, 171, 188, 205, 222, 239, 0, 17, 34, 51, 68, 85, 102, 119, 136, 153, 170, 187, 204, 221, 238, 255, 16, 33, 50, 67, 84, 101, 118, 135, 152, 169, 186, 203, 220, 237, 254, 15, 32, 49, 66, 83, 100, 117, 134, 151, 168, 185, 202, 219, 236, 253, 14, 31, 48];
     let message = GnssRtcmFragment::decode(expected).unwrap();
     let mut output = [0u8; 734];
     let length = message.encode(&mut output).unwrap();

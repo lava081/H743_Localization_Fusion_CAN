@@ -13,7 +13,7 @@ fn required_bounded_nonce_and_unknown_fields() {
     let mut output = [0u8; 40];
     let size = request.encode(&mut output).unwrap();
     output[size..size + 3].copy_from_slice(&[0xf8, 0x07, 0x01]);
-    assert_eq!(BootEnterReq::decode(&output[..size + 3]).unwrap(), request);
+    assert_eq!(BootEnterReq::decode(&output[..size + 3]), Err(Error::Field));
     let mut duplicate = [0; 40];
     duplicate[..size].copy_from_slice(&output[..size]);
     duplicate[size..2 * size].copy_from_slice(&output[..size]);

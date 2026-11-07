@@ -143,6 +143,9 @@ impl<'a> Reader<'a> {
             }
             n |= ((b & 127) as u64) << (i * 7);
             if b < 128 {
+                if i > 0 && b == 0 {
+                    return Err(Error::Varint);
+                }
                 return Ok(n);
             }
         }
@@ -192,32 +195,16 @@ impl<'a> Reader<'a> {
         let n = usize::try_from(n).map_err(|_| Error::Capacity)?;
         self.raw(n)
     }
-    pub fn skip(&mut self, wire: u8) -> Result<(), Error> {
-        match wire {
-            0 => {
-                self.varint()?;
-            }
-            1 => {
-                self.raw(8)?;
-            }
-            2 => {
-                self.bytes(2)?;
-            }
-            5 => {
-                self.raw(4)?;
-            }
-            _ => return Err(Error::WireType),
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn overflow_is_rejected() {
-        assert_eq!(Reader::new(&[255; 10]).varint(), Err(Error::Varint));
+    fn overflow_and_nonminimal_varints_are_rejected() {
+        for bytes in [&[255; 10][..], &[0x80, 0], &[0x87, 0], &[0x80, 0x81, 0]] {
+            assert_eq!(Reader::new(bytes).varint(), Err(Error::Varint));
+        }
     }
     #[test]
     fn signed_roundtrip() {

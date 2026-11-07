@@ -1197,6 +1197,9 @@ mod tests {
         assert_eq!(c.relay.open([7; 16], epoch, 10_000), Reason::Ok);
         c.relay.receiver[0].pvt_valid = true;
         c.relay.receiver[0].pvt_received_us = 10_000;
+        let gga = b"$GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,*47\r\n";
+        c.relay.receiver[0].gga[..gga.len()].copy_from_slice(gga);
+        c.relay.receiver[0].gga_length = gga.len();
         c.report_gga(10_000).unwrap();
         assert!(c.last_gga_valid);
         c.tx.clear_pending();
