@@ -437,24 +437,45 @@ class DirectEntryTests(unittest.TestCase):
                 self.assertEqual(peer.executed, 2)
 
 
-class ProductionCoreTests(unittest.TestCase):
-    """CLI transport -> real PTY -> production C boot protocol and flash core."""
+class ProductionRustCoreTests(unittest.TestCase):
+    """CLI transport -> real PTY -> the actual Rust Boot parser/core."""
     @classmethod
     def setUpClass(cls):
-        compiler = shutil.which('cc')
-        if not compiler:
-            raise unittest.SkipTest('host C compiler unavailable')
+        provided = os.environ.get('H743_BOOT_PTY_PEER')
+        if provided:
+            cls.binary = Path(provided).resolve()
+            if not cls.binary.is_file():
+                raise AssertionError('H743_BOOT_PTY_PEER does not name a built Rust peer')
+            return
         project = Path(__file__).resolve().parents[2]
-        cls.binary = project / 'build/boot-cli-validation/host/boot_core_pty_peer'
-        cls.binary.parent.mkdir(parents=True, exist_ok=True)
-        built = subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                        '-I', str(project / 'Bootloader'),
-                        str(Path(__file__).parent / 'tests/boot_core_pty_peer.c'),
-                        str(project / 'Bootloader/boot_protocol.c'),
-                        str(project / 'Bootloader/boot_core.c'), '-o', str(cls.binary)],
-                       capture_output=True, text=True)
+        repository = project.parent
+        cargo_home = repository / '.runtime/toolchains/cargo'
+        cargo = cargo_home / 'bin/cargo'
+        env = dict(os.environ)
+        if cargo.is_file():
+            env.update(CARGO_HOME=str(cargo_home),
+                       RUSTUP_HOME=str(repository / '.runtime/toolchains/rustup'))
+            env['PATH'] = str(cargo_home / 'bin') + os.pathsep + env.get('PATH', '')
+        else:
+            selected = shutil.which('cargo')
+            if not selected:
+                raise unittest.SkipTest('pinned Rust host toolchain unavailable')
+            cargo = Path(selected)
+        import platform
+        machine = platform.machine()
+        targets = {'aarch64': 'aarch64-unknown-linux-gnu', 'x86_64': 'x86_64-unknown-linux-gnu'}
+        if machine not in targets:
+            raise unittest.SkipTest('unsupported Linux host architecture for PTY peer')
+        target = targets[machine]
+        output = repository / '.runtime/build/h743-boot-cli-tests'
+        env['CARGO_TARGET_DIR'] = str(output)
+        built = subprocess.run([str(cargo), 'build', '--locked', '--target', target,
+                                '-p', 'h743-boot-contract', '--example', 'boot_pty_peer'],
+                               cwd=project / 'rust', env=env,
+                               capture_output=True, text=True)
         if built.returncode:
-            raise AssertionError('production C PTY peer compilation failed:\n' + built.stdout + built.stderr)
+            raise AssertionError('production Rust PTY peer build failed:\n' + built.stdout + built.stderr)
+        cls.binary = output / target / 'debug/examples/boot_pty_peer'
 
     @contextlib.contextmanager
     def peer(self, directory, failure=None):
@@ -467,9 +488,9 @@ class ProductionCoreTests(unittest.TestCase):
         try:
             deadline = time.monotonic() + 3
             while not report.exists():
-                self.assertIsNone(process.poll(), 'production C peer terminated before ready')
+                self.assertIsNone(process.poll(), 'production Rust peer terminated before ready')
                 if time.monotonic() >= deadline:
-                    self.fail('production C peer startup timed out')
+                    self.fail('production Rust peer startup timed out')
                 time.sleep(0.005)
             yield path, report
         finally:
@@ -480,7 +501,7 @@ class ProductionCoreTests(unittest.TestCase):
             self.assertIn(process.returncode, (0, -15), error.decode())
             self.assertFalse(error, error.decode())
 
-    def test_flash_b_against_production_c_commit_manifest_and_preserve_a(self):
+    def test_flash_b_against_production_rust_commit_manifest_and_preserve_a(self):
         with tempfile.TemporaryDirectory() as directory:
             raw = image_bytes('B', 899)
             image = boot.Image('B', raw, hashlib.sha256(raw).hexdigest(), boot.crc32c(raw),
@@ -501,7 +522,7 @@ class ProductionCoreTests(unittest.TestCase):
             self.assertEqual(state['commit'], 1)
             self.assertEqual(state['run_slot'], 2)
 
-    def test_production_c_errors_cannot_commit_or_destroy_a(self):
+    def test_production_rust_errors_cannot_commit_or_destroy_a(self):
         for failure in ('timeout', 'crc', 'readback', 'erase', 'program'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 raw = image_bytes('B', 448)
@@ -534,7 +555,7 @@ class ProductionCoreTests(unittest.TestCase):
                     client._exchange(boot.DATA, 2, struct.pack('<I', 0) + raw)
                     client._exchange(boot.COMMIT, 2)
 
-    def test_production_c_retries_same_frame_without_duplicate_flashword(self):
+    def test_production_rust_retries_same_frame_without_duplicate_flashword(self):
         for failure in ('drop-once', 'begin-drop-once', 'commit-drop-once', 'crc-once', 'duplicate'):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 raw = image_bytes('B', 449)

@@ -47,7 +47,7 @@ source_sequence重新开始；MCU重启改变boot，计数器域变化依既有�
 ## 有界资源与带宽
 
 kind16内部固定视图90B，标准Protobuf最大132B，带normal header/CRC/COBS最大168B。
-总10Hz最多1680B/s（1M8N1最多1.68%线速，每帧1.68ms）。
+总10Hz最多1680B/s（460800 8N1最多3.65%线速，每帧约3.65ms）。
 仍受每main循环最多一条普通报告、credit、队列和过期策略约束；迟到跳过不追赶，
 不扩UART队列。probe改以独立20Hz CLOCK_REF相位协调，不依赖已停用LOC。
 接收端通过原会话/报告序列/计数器门控，再由独立原PVT身份去重。
@@ -71,17 +71,3 @@ kind16内部固定视图90B，标准Protobuf最大132B，带normal header/CRC/CO
 离线回归覆盖生产解析、椭球高、NED→ENU、64位seq无损、计时回绕、过期撤销、
 source epoch重置/恢复及严格Protobuf编解码。构建和测试结果另由提交记录说明；
 源码通过不表示固件已写入或车辆已验收。
-
-## 原始GNSS首阶段离线检查（collector扩展前）
-
-2026-11-04：公共协议`test_contract.py`共11项通过；生产模块的`test_gnss`、
-`test_binary_telemetry`、`test_fusion`、`test_navigation_replay`、`test_mcu_time_ref`、
-`test_gnss_time_decode`、`test_delayed_navigation`、`test_gnss_time_config`、
-`test_time_queue`、`test_gnss_epoch_confirmation`，按仓库CMake源文件集合直接GCC编译，
-普通和AddressSanitizer/UndefinedBehaviorSanitizer各10项通过。新增PVT字段、
-椭球高、64位身份、超时撤销、回绕、源重同步和恢复进入这些生产测试。
-生成的固件/C++/Python副本与公共生成目录逐字一致，`git diff --check`通过。
-
-当前环境缺少cmake、ROS/colcon、ARM工具链，且checkout没有STM32 HAL SDK目录，
-因此`make test`在缺cmake处停止，未完成全套make/固件或ROS构建；上述直接编译是
-所列模块的离线证据。完整生产构建、UART HAL抽取测试、在线生效和实车验收均未宣称完成。

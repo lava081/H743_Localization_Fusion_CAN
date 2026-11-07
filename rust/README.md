@@ -1,9 +1,11 @@
-# H743 Rust firmware candidate
+# H743 Rust firmware
 
 This workspace migrates the current collector-only firmware. Jetson retains
 localization/fusion; there is no MCU navigation fallback or CAN peripheral.
-Production acceptance, deployment, and coordinated host serial ownership remain
-required before this candidate replaces v5. No build command writes a device.
+The Rust collector and Boot/APP_A/APP_B update chain have passed on-device
+acceptance. Current APP_A is `h743-rust-collector-adc-v1-20261106`; APP_B is
+`h743-rust-app-b-typed-v1-20261106`, with the stable v3 Rust Boot unchanged.
+No build command writes a device.
 
 The pinned toolchain is Rust 1.94.0, `thumbv7em-none-eabihf`. `cargo.sh` uses the
 repository's isolated `.runtime/toolchains/{rustup,cargo}` and
@@ -108,10 +110,9 @@ upstream Embassy MIT notice is retained under `licenses/Embassy-MIT.txt`; Cargo
 package metadata records each dependency's own license. Preserve applicable
 upstream notices when packaging a release.
 
-Remaining acceptance includes exact v5 report/config/time/relay coverage,
-Google-Protobuf interoperability, malformed and CRC retry behavior, ADC/PPS
-register or instruction simulation, release ELF section/call audit, paired host
-460800 deployment, boot-to-A/B-to-Boot physical verification, and representative
-100 Hz IMU reports, periodic 20 Hz wheel and clock reports, and bidirectional
-utilization. Passing host tests or cross linking is not a hardware or
-physical-time accuracy claim.
+On-device acceptance covers selected A/B writes, intentional bad-CRC requests
+for exact retransmission, normal APP-to-Boot return, default A, fixed invalid-A
+failure frames, ADC batches and raw publication/time/relay observations. Detailed
+machine-specific receipts remain under `.runtime/evidence/`; they are not portable
+WCET, motion-direction, position-accuracy or physical-time guarantees. After Boot
+is stable, all ordinary APP updates use its selected-slot serial updater.

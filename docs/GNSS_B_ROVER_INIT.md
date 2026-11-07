@@ -1,6 +1,7 @@
 # B 接收机一次性 rover 初始化
 
-`App/runtime/gnss_b_rover_init.c` 提供固定接线、有限执行的初始化模块。
+接收机初始化是固定接线、有限执行的一次性维护任务，由主机工具或保留 Boot 回程的 Rust APP_B 完成。
+正常 Rust APP_A 不重放持久配置；原 C 初始化器实现已退役，相关上线记录仅保留硬件配置依据。
 当前APP_A仅采集转发原始观测，空间融合在Jetson；初始化不启用历史MCU导航模块。
 A 是 USART2 PA2/PA3，B 是 USART3 PB10/PB11；两路 MCU 连接对应接收机 UART1。
 B 的接收机 UART2 接收 A 的移动基站 RTCM。模块不根据接收机 UID 选择目标。

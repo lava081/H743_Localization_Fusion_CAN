@@ -1,78 +1,57 @@
-# H743 原始 GNSS / IMU / 物理轮速采集转发
+# H743 Rust 原始观测采集与分区维护
 
-产物目录见[构建、安装与日志约定](../docs/artifact-layout.md)，维护前阅读[代理约束](AGENT.md)。
+H743 仅采集、解析并转发 GNSS、九轴 IMU 和物理前轮观测；Jetson 执行空间定位与融合。
+固件不运行车辆导航融合、CAN 或旧融合输出，也不在失败时恢复这些旁路。
+唯一现役实现是 [rust 工作区](rust/README.md)，旧 C/HAL 实现从 Git 历史查阅。
 
-当前 H743 仅采集、解析并转发原始观测；Jetson 承担空间定位与融合。APP_A 不运行
-导航 pipeline、航向 observer、DR、轮速来源选择或 CAN，不生产旧融合位置、航向、
-TIMED_STATE、NAV_DIAG、HEADING_DIAG 或 selected WHEEL，也没有融合失败回退旁路。
-主机 FAST-LIVO2 使用 MID360s 内置 IMU；H743 六轴观测保持独立原始采集。
+当前已验收 APP_A 为 `h743-rust-collector-adc-v1-20261106`，APP_B 为
+`h743-rust-app-b-typed-v1-20261106`；稳定 Boot 为 `h743-rust-boot-v1-20261106`。
+USART1 PA9/PA10 使用 **460800 8N1**。采集、串口更新与短时负载验收不能证明车辆
+定位精度、物理同步总误差或最坏执行时间。
 
-现行 C collector 的 RAW_IMU 为100Hz，RAW_WHEEL/CLOCK_REF为20Hz；GNSS、配置审计、
-NTRIP/RTCM中继和健康诊断保留原身份、时间和质量门控。UART使用标准 Google Protobuf、
-COBS/CRC32C/session envelope，不提供文本业务串口。当前已验收基线为
-`h743-collector-no-can-v5-20261105`，主机UART为1M。镜像回读与功能验证结果分别记录。
+## 构建和验证
 
-## 当前接口与维护
-
-- A固定为USART2 PA2/PA3的moving base，B固定为USART3 PB10/PB11的rover。
-  接收机UID仅供诊断，不选路、不作身份白名单。B已更换为F9P-04B。
-- B曾由主机完成一次21键RAM/BBR/FLASH持久配置并精确读回；启动诊断与当前数据资格分开。
-  更换接收机的流程见[B配置](docs/GNSS_B_ROVER_INIT.md)。
-- RTCM经主机唯一H743串口owner、Protobuf分片及MCU有界单槽转发到GPIO固定A路；
-  配置/转发共用唯一GNSS TX owner，UART TC成功不等于接收机解算接纳。
-- PPS使用实际捕获、同源GNSS证据和单次coarse UTC seed；证据失效时撤销时间资格，
-  不把软件报文验证时间当成已知物理采样误差界。
-- 双天线vehicle heading仅在驱动应用一次+180°安装转换；保留原始基线与粗尺度门控，
-  不对原始IMU套用历史人工粗航向偏移。完整安装与精度仍需独立标定。
-- 物理轮速按已确认650mm外径、每圈160个运动事件脉冲构建；运行时不自动改径。
-
-协议见[PROTOCOL.md](docs/PROTOCOL.md)、[raw collector契约](docs/RAW_COLLECTOR.md)、
-[原始GNSS](docs/RAW_GNSS_HOST_FUSION.md)。
-历史MCU融合、粗航向、CAN与单APP整片烧录不再作为当前维护入口，相关历史实现从Git查阅。
-
-## 构建与必要回归
-
-C基线需要ARM GCC/newlib和GNU make，构建命令不操作设备：
+工具链固定 Rust 1.94.0，目标 `thumbv7em-none-eabihf`；依赖和局部 HAL 修正由 Cargo.lock
+及源码固定。命令不操作设备，输出隔离在根目录 `.runtime/build/`：
 
 ```sh
-make TOOLBIN=/path/to/toolchain/bin BUILD=build/firmware
-make test BUILD=build/validation
-make test-sanitize BUILD=build/validation
+cd rust
+./cargo.sh test --target aarch64-unknown-linux-gnu --workspace --lib
+WHEEL_PROFILE=/selected/profile.json WHEEL_PROFILE_SHA256=<expected-sha256> \
+  ./cargo.sh build --release -p h743-boot -p h743-app-a -p h743-app-b --features firmware
 ```
 
-当前C回归仅覆盖仍在线的raw采集、Boot完整性、时间、有限队列、RTCM与UART/DMA恢复。
-逐项用途见[测试说明](tests/README.md)。退役MCU融合、旧文本输出、旧CAN、人工粗偏移、
-三帧融合generation及稀疏SWD回放测试已删除；不再用历史功能测试数量代表当前功能覆盖。
+主机为 x86_64 时显式改用对应 host target。正式固件必须同时指定 profile 和期望 SHA；
+构建期从 `vehicle_geometry.wheel_radius_m` 生成外径与收据，运行中不读 profile 或自动改径。
+实际 release ELF 的向量、启动段、DMA 区和 SRAM Flash 写入闭包由
+`rust/platform/audit_elf.py` 审计。
 
-## Bootloader、APP_A和APP_B
+## 分区和升级
 
-2026-11-04新增布局以128KiB擦除扇区对齐：Bootloader `0x08000000`/128KiB，
-APP_A `0x08020000`/1664KiB，APP_B `0x081c0000`/256KiB。
-两个APP槽末尾各32B为Bootloader最后写入的完整性metadata，不属于链接可用空间。
-默认构建现在链接到APP_A；无烧写任务时Bootloader在1.5s接收窗口后启动合格APP_A。
-APP_A无效时留在Bootloader，每秒发送固定启动失败帧；不会自动运行APP_B。
-运行中的两个APP均支持现有Protobuf扩展请求进入Bootloader，串口分片由CRC32C保护，
-错误片请求有限重传，完整镜像读回通过后才提交metadata并启动本次所选槽。
+| 分区 | 起点 | 大小 |
+|---|---|---|
+| Boot | `0x08000000` | 128 KiB |
+| APP_A | `0x08020000` | 1664 KiB |
+| APP_B | `0x081c0000` | 256 KiB |
 
-```sh
-make bootloader BUILD=build/slots TOOLBIN=/path/to/toolchain/bin
-make app-a BUILD=build/slots TOOLBIN=/path/to/toolchain/bin
-make app-b BUILD=build/slots TOOLBIN=/path/to/toolchain/bin
-make factory BUILD=build/slots TOOLBIN=/path/to/toolchain/bin
-python3 tools/h743/h743_boot_cli.py plan --slot B --image build/slots/app-b/H743_APP_B.bin
-```
+两个 APP 的最后 32 字节由 Boot 最后提交完整性元数据，不属于链接空间。
+无任务默认启动完整的 APP_A；A 无效时停留 Boot，每秒发送固定启动失败帧，不自动运行 B。
+常规更新全部走 [Boot 串口 CLI](tools/h743/README.md)，只擦所选 APP，保护 Boot 和另一个槽。
+分片 CRC 错误请求有限重传，长度、整镜像 CRC、向量和元数据校验通过后才运行所选槽。
+APP_A 和 APP_B 均支持运行时 Protobuf 请求返回 Boot，ACK 必须真实发送完成后才复位。
+初装完整布局是另行审核的操作；裸 APP 不能当作全片镜像。不备份旧 Flash，不自动回滚或重刷。
 
-新布局常规升级只擦所选APP槽，保护Bootloader和另一个APP；**不能调用历史全片工具**。
-首次迁移产生 `build/slots/factory.bin`、HEX和JSON（Boot+APP_A+已提交metadata，APP_B空），
-需要另行实机安装与读回。上述构建不会操作硬件。
-分区、串口CLI、协议和首次安装步骤见[Bootloader说明](docs/BOOTLOADER.md)。
-Agent撰写APP_B前必须遵守[APP_B开发约束](AppB/AGENTS.md)，持续服务回Bootloader请求。
+## 采集合同
 
-## 发布边界
+- A 固定 USART2 PA2/PA3 moving base，B 固定 USART3 PB10/PB11 rover，均 115200。
+  接收机 UID 只作诊断，不选路、不授权。B 的一次性持久配置见 [配置说明](docs/GNSS_B_ROVER_INIT.md)。
+- RAW_IMU 100 Hz 是报告刷新率；现有 YB-MRA02 独立 RAW 身份约 25 Hz，RAW_MAG 报告 10 Hz。
+  重复报告保留源序号和接收时间，详见 [采样语义](rust/docs/imu_sampling.md)。
+- RAW_WHEEL/CLOCK_REF 报告 20 Hz。ADC 每秒约 100000 对样本，按 650 mm 外径、每圈
+  160 个运动事件脉冲构建；无脉冲时有限零读数不自动授予方向或运动有效性。
+- 保留 GNSS 配置审计、PPS/coarse UTC seed/probe、GPIO 固定路由的 NTRIP/RTCM，真实 UART TC
+  不等于接收机解算接纳；估计时间不冒充已知物理同步总误差界。
 
-常规升级只擦目标APP槽；首次Boot迁移另行审核完整布局与实际MCU UID、容量、保护和启动选项。
-不读取旧Flash作备份，不自动回滚或重复擦写。写入后按选定范围逐字节读回，并核对运行构建ID、
-主机接收、网页和录制的同源语义。镜像读回不能替代采集与实机负载验收。
-
-CLI与只读维护工具见[工具说明](tools/h743/README.md)。底层SWD共享实现仅服务明确审核的首次迁移，
-不能作为当前APP升级入口。用户数据、候选与自动证据保留在根`.runtime/`，不入Git。
+详细接口见 [协议](docs/PROTOCOL.md)、[原始观测](docs/RAW_COLLECTOR.md)、
+[Boot](docs/BOOTLOADER.md) 和 [代理约束](AGENT.md)。Agent 编写 APP_B 必须遵守
+[持续维护服务合同](rust/app_b/AGENTS.md)。机器私密配置、构建与验收证据放根 `.runtime/`，不入 Git。
