@@ -38,7 +38,11 @@ source_sequence重新开始；MCU重启改变boot，计数器域变化依既有�
 - `received_tick_us`为完整PVT校验解析时的软件TIM2 tick；`receive_age_ms`是报告
   时刻距该原PVT解析的HAL毫秒年龄。`received_monotonic_ns`是主机read批次时间，
   header.stamp是ROS发布准备时刻，均非物理采样时刻。串口/接收器延迟尚未实测界定。
-- `measurement_time`明确事件为PACKET_VALIDATED，physical_event_verified=false，
+- 原`received_tick_us/receive_age_ms/received_monotonic_ns`继续保留PACKET_VALIDATED传输语义。
+  主机可从当前A PPS CLOCK_REF及原有效区间估计nominal GNSS解算历元，使用既有
+  `measurement_time.event=GNSS_EPOCH`；无覆盖map不提供MCUtick，无新鲜probe不提供host估计，
+  未建立参考时保持PACKET_VALIDATED。关联的GPS周不等于独立B week/phase证明。
+  physical_event_verified=false，
   relative_fusion_eligible=false，absolute_alignment_eligible=false；不因为新增融合
   就降低现有时间资格要求。Jetson可将此作为有时延不确定性的显示估计输入，不能
   声称严格同步控制或已验证时间精度。重复快照不得给旧测量续期。
