@@ -1,5 +1,7 @@
 //! Sole owner of runtime DMA, peripheral pins, and bounded physical I/O.
 //! D-cache remains disabled until MPU cacheability and DMA are measured together.
+#[path = "power_adc.rs"]
+mod power_adc;
 use crate::board::{self, InitError, modify, read, write};
 use core::{
     future::Future,
@@ -15,6 +17,8 @@ use embassy_stm32::{
     peripherals::*,
     usart::{Config, RingBufferedUartRx, Uart, UartRx, UartTx},
 };
+use h743_boot_contract::power::{PowerRaw, PowerStartError};
+use power_adc::PowerAdc;
 
 bind_interrupts!(struct Irqs {
  USART1 => embassy_stm32::usart::InterruptHandler<USART1>;
@@ -113,6 +117,7 @@ pub struct Board {
     _a_tx: UartTx<'static, Async>,
     _b_tx: UartTx<'static, Async>,
     _adc: Adc<'static, ADC1>,
+    power: PowerAdc,
     _adc_dma: Peri<'static, DMA1_CH4>,
     _tim2: Peri<'static, TIM2>,
     _tim3: Peri<'static, TIM3>,
@@ -172,6 +177,9 @@ impl Board {
             ..Default::default()
         };
         let adc = Adc::new_with_config(p.ADC1, adc_cfg);
+        // ADC3/PC1 is a separate owner. No power conversion starts until a
+        // host request; ADC1's TIM3/regular/DMA configuration remains untouched.
+        let power = PowerAdc::new(p.ADC3, p.PC1);
         let origin = unsafe { init_timers_adc() };
         // Preserve production IWDG1 configuration exactly; no IRQ reload hides a
         // stalled foreground loop.
@@ -213,6 +221,7 @@ impl Board {
             _a_tx: a_tx,
             _b_tx: b_tx,
             _adc: adc,
+            power,
             _adc_dma: p.DMA1_CH4,
             _tim2: p.TIM2,
             _tim3: p.TIM3,
@@ -227,6 +236,12 @@ impl Board {
     }
     pub fn now_us(&self) -> u64 {
         timer_now()
+    }
+    pub fn start_power_sample(&mut self, now_us: u64) -> Result<(), PowerStartError> {
+        self.power.start(now_us)
+    }
+    pub fn poll_power_sample(&mut self, now_us: u64) -> Option<PowerRaw> {
+        self.power.poll(now_us)
     }
     pub fn adc_origin_us(&self) -> u64 {
         self.adc_origin_us

@@ -60,6 +60,11 @@ for name,body in messages:
   lines.append('        if self.offset as usize + self.data.len() > self.total_length as usize { return Err(Error::Domain); }')
  elif name=='GNSS_GGA':
   lines.append('        if self.pvt_valid == self.gga.is_empty() { return Err(Error::Domain); }')
+ elif name=='POWER_SAMPLE_REQ':
+  lines.append('        if self.request_nonce == [0; 16] { return Err(Error::Domain); }')
+ elif name=='POWER_SAMPLE':
+  lines+=['        if self.echo_nonce == [0; 16] { return Err(Error::Domain); }',
+          '        if (self.status == 0 && (!self.input_voltage_v.is_finite() || self.input_voltage_v < 0.0)) || (self.status != 0 && !self.input_voltage_v.is_nan()) { return Err(Error::Domain); }']
  lines+=['        Ok(())','    }','    fn encode(&self, output: &mut [u8]) -> Result<usize, Error> {','        self.validate()?;', '        let '+('mut ' if fields else '')+'w = Writer::new(output);']
  for t,n,tag in fields:
   e='self.'+ident(n)

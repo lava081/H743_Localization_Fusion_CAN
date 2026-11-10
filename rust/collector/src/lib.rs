@@ -5,6 +5,7 @@ mod app;
 pub mod config;
 pub mod gnss;
 pub mod imu;
+pub mod power;
 pub mod relay;
 pub mod runtime;
 pub mod time;

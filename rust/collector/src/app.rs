@@ -4,6 +4,7 @@ use crate::{
     config::Config,
     gnss::{Gnss, Receiver},
     imu::Imu,
+    power::Power,
     relay::{Reason, Relay, RelayState, TxOwner},
     runtime::{self, ActiveTx, Completion, Periodic, Priority, TxFrame, TxOutcome, TxQueue},
     time::{Decoder, Pps, Session, TimeRef},
@@ -88,6 +89,7 @@ pub struct Collector {
     status_source: usize,
     relay_retry: [Option<u64>; 2],
     last_gga_valid: bool,
+    power: Power,
 }
 impl Collector {
     pub fn new(identity: Identity, now: u64) -> Self {
@@ -133,10 +135,24 @@ impl Collector {
             status_source: 0,
             relay_retry: [None; 2],
             last_gga_valid: false,
+            power: Power::new(),
         }
     }
     pub fn feed_imu(&mut self, byte: u8, now: u64) {
         self.imu.feed(byte, now);
+    }
+    pub fn take_power_request(&mut self) -> bool {
+        self.power.take_request()
+    }
+    pub fn power_started(
+        &mut self,
+        result: Result<(), h743_boot_contract::power::PowerStartError>,
+        now: u64,
+    ) {
+        self.power.start_result(result, now);
+    }
+    pub fn power_completed(&mut self, result: h743_boot_contract::power::PowerRaw, now: u64) {
+        self.power.complete(result, now);
     }
     pub fn feed_gnss(&mut self, source: Receiver, byte: u8, now: u64) {
         let i = source.index();
@@ -291,6 +307,7 @@ impl Collector {
         self.update_time_support(now);
         self.service_boot(now);
         self.service_relay_ack(now);
+        self.service_power_reply(now);
         if self.last_gga_valid && self.relay.open && self.relay_retry[1].is_none() {
             let status = self.relay.status(now);
             if status.target_source < 2 {
@@ -370,7 +387,7 @@ impl Collector {
                     build: Bytes::new(BUILD).expect("build identifier must be ASCII1..63"),
                     uart_baud: runtime::UART_BAUD,
                     tick_hz: 1_000_000,
-                    capabilities: 3,
+                    capabilities: 7,
                     clock_provenance: 1,
                     init_status: 0,
                 };
@@ -588,6 +605,7 @@ struct PendingAck {
 }
 #[derive(Debug)]
 enum HostCommand {
+    Power(envelope::Header, pb::PowerSampleReq),
     Boot(envelope::Header, pb::BootEnterReq),
     Probe(envelope::Header),
     Seed(envelope::Header, pb::CoarseUtcSeed),
@@ -599,6 +617,7 @@ enum HostCommand {
 impl HostCommand {
     fn decode(header: envelope::Header, payload: &[u8]) -> Result<Self, pb::Error> {
         Ok(match header.kind {
+            20 => Self::Power(header, pb::PowerSampleReq::decode(payload)?),
             249 => Self::Boot(header, pb::BootEnterReq::decode(payload)?),
             240 => {
                 if !payload.is_empty() {
@@ -645,6 +664,26 @@ impl Collector {
     }
     fn consume_host(&mut self, command: HostCommand, now: u64) {
         match command {
+            HostCommand::Power(header, request) => {
+                if !self.session.boot_valid() || header.boot_id != self.session.boot_id() {
+                    self.stats.payload_rejected = self.stats.payload_rejected.wrapping_add(1);
+                    return;
+                }
+                if let Some(response) = self.power.request(request.request_nonce, now) {
+                    let result = self.queue_message(
+                        &response,
+                        Priority::Telemetry,
+                        Completion::Ordinary,
+                        now,
+                    );
+                    if matches!(
+                        result,
+                        Err(runtime::Error::Payload(_) | runtime::Error::Wire(_))
+                    ) {
+                        self.stats.report_invalid = self.stats.report_invalid.wrapping_add(1);
+                    }
+                }
+            }
             HostCommand::Boot(header, p) => {
                 if !self.boot.accept(
                     header.attempt_sequence,
@@ -800,6 +839,20 @@ impl Collector {
             HostCommand::Unknown => {
                 self.stats.host_unknown = self.stats.host_unknown.wrapping_add(1)
             }
+        }
+    }
+    fn service_power_reply(&mut self, now: u64) {
+        let Some(response) = self.power.response(now) else {
+            return;
+        };
+        let result = self.queue_message(&response, Priority::Telemetry, Completion::Ordinary, now);
+        let retry = matches!(result, Err(runtime::Error::Full | runtime::Error::Rate));
+        self.power.response_queued(now, !retry);
+        if matches!(
+            result,
+            Err(runtime::Error::Payload(_) | runtime::Error::Wire(_))
+        ) {
+            self.stats.report_invalid = self.stats.report_invalid.wrapping_add(1);
         }
     }
     fn relay_command_allowed(&mut self, header: envelope::Header) -> bool {

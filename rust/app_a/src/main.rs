@@ -55,6 +55,14 @@ fn main() -> ! {
                 Err(_) => collector.discontinuity(input, now),
             }
         }
+        let now = board.now_us();
+        if let Some(sample) = board.poll_power_sample(now) {
+            collector.power_completed(sample, board.now_us());
+        }
+        if collector.take_power_request() {
+            let result = board.start_power_sample(board.now_us());
+            collector.power_started(result, board.now_us());
+        }
         if let Some(block) = board.adc(&mut adc)
             && (block.missed || collector.feed_adc(&adc, block.received_us).is_err())
         {

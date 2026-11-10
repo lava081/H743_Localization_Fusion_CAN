@@ -17,7 +17,8 @@ HELLO 和接收器/运行时诊断、配置审计、time/relay/Boot 事务。旧
 报告 attempt 在准入前消耗；原观测 source_sequence 与接收时间只随真实新包/ADC 批次推进。
 
 HELLO 携带 UID、build、实际线速和 boot-valid；APP_A capabilities bit0 表示 host RX DMA、
-bit1 表示 collector-only，init_status=0 表示初始化成功，不授予 GNSS、轮速或时间质量。
+bit1 表示 collector-only，bit2（0x4）表示支持主机按需电压采样；新版本通常为 capabilities=7。
+init_status=0 表示初始化成功，不授予 GNSS、轮速、时间或电压测量质量。
 APP_B capabilities=0，其 init_status 沿用独立维护位：bit0 UART RX 错误、bit1 维护循环间隔
 超过 100us、bit2 hook 超过 50us 后暂停；它们累计而非 APP_A 的初始化失败码。
 随机 boot nonce 来自有界硬件 RNG，不以 UID/tick 伪造；重启和计数域改变不允许旧完成续鲜。
@@ -34,3 +35,37 @@ BOOT_ENTER_REQ249/ACK250 使用当前 boot nonce、request nonce 和匹配请求
 
 报告率、独立样本率和有限预算见 [RAW_COLLECTOR.md](RAW_COLLECTOR.md)、
 [采样语义](../rust/docs/imu_sampling.md)；程序员必须保留各层身份、时间和拒收原因。
+
+
+## 主机触发 12V 电压采样
+
+`POWER_SAMPLE_REQ`（kind20）与 `POWER_SAMPLE`（kind21）均为标准 ProtoV3 消息，
+沿用普通30B头、完整 MCU boot nonce、COBS 与 CRC32C；不使用串口文本、JSON或私有结构体。
+主机须先取得新鲜且带 bit2 的 collector HELLO。旧 collector capabilities=3 与
+APP_B capabilities=0 不支持该功能，应显示不可用，不能把串口无回应当作0V。
+该准入独立于GNSS Fix、PPS、时钟映射或导航可用性。
+
+请求仅带一个非零16字节 `request_nonce`，头中的 boot nonce 必须匹配当前MCU会话。
+MCU只保留一个采样事务；相同待完成nonce不重启ADC，其他nonce在忙时得到BUSY。
+最近完成nonce的重试返回原结果及原采样tick，不重新采样；只缓存最近一个结果，
+更旧已淘汰nonce视为新的显式请求。主机不得复用nonce，只接纳当前inflight的boot/echo_nonce。
+没有主机请求时，MCU不启动PC1转换，也不周期推送电压。
+
+响应字段为 `echo_nonce/status/sample_tick_us/input_voltage_v/raw_pc1/raw_ref/vdda_mv/resolution_bits`。
+只有status=OK时 `input_voltage_v` 为有效、有限且非负的还原电压；其余status必须为NaN，
+不得显示为零。状态依次为：0OK、1BUSY、2TIMEOUT、3ADC_ERROR、4INVALID_REFERENCE、
+5CALIBRATION_INVALID、6SATURATED、7CLOCK_ERROR、8UNAVAILABLE。ADC固定16bit。
+`sample_tick_us` 是前台确认本次转换完成的单调tick，不是已验证的物理孔径时刻或UTC时间。
+主机年龄包含 `response.clock_us - sample_tick_us` 与收到响应后的主机单调经过时间；
+缓存重发不能续鲜，时序不一致或boot变化必须撤销资格。
+
+PC1/J1.7由独占ADC3采样并同次读取VREFINT，避免使用轮速的ADC1 regular序列或DMA。
+根据工厂VREFINT校准估计参考电压，再按100kΩ/10kΩ分压的11倍还原输入：
+`input_voltage_v = raw_pc1/65535 × vdda_mv/1000 × 11`。
+`vdda_mv` 是VREFINT推得的ADC参考估值，板上VREF+与VDDA同源时才等于VDDA。
+R3/R4容差、R5及总测量误差尚无标定证明；原始ADC读数或小数位数不能当作精度保证。
+
+网页可见时由主机聚合最多每秒一次请求，隐藏时暂停，重新可见立即申请一次新采样；
+多个可见页面共用一个在途事务。12V还原读数与CAN反馈总电压分开显示，互不替代。
+请求最大54B、响应最大86B，1Hz分别增加54B/s上行与86B/s下行；沿用原有限TX队列和预算，
+不扩队列、不提高已有报告频率、不放宽RTCM或Boot维护期限。

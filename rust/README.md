@@ -151,7 +151,7 @@ no additional Boot Flash write is needed.
 | USART1 host / USART6 IMU kernel | PCLK2, 64 MHz | PCLK2, 100 MHz |
 | USART2/3 GNSS kernel | PCLK1, 64 MHz | PCLK1, 100 MHz |
 | APB timer kernel | Not used here | 200 MHz with the existing APB /2 and TIMPRE setting |
-| PLL2_P / ADC | Not used here | 25 / M5 × N64 / P8 = 40 MHz; APP_A ADC /2 = 20 MHz |
+| PLL2_P / ADC | Not used here | 25 / M5 × N64 / P8 = 40 MHz; revision V ADC1 PRESC /2 then internal /2 = 10 MHz analog; on-demand ADC3 PRESC /1 then internal /2 = 20 MHz analog |
 
 APP_A retains its TIM2 prescaler 199 (1 MHz), TIM3 period 1999 at 200 MHz (100 kHz),
 ADC acquisition, report rates and interrupt priorities. APP_B does not start
