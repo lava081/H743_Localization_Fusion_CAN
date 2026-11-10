@@ -1,7 +1,8 @@
 Rust Boot implements the deployed H7BLv1 wire contract; the former C
 implementation is available from Git history. It uses `h743-boot-contract` for admission, retries and image validity,
-and `h743-platform::boot::Board` for the only UART/Flash owner. UART1 is
-460800 8N1. Runtime APP_A/B packets remain Protobuf within the v3 COBS envelope.
+and `h743-platform::boot::Board` for the only UART/Flash owner. USART1 uses
+PB14 TX / PB15 RX (AF4), 460800 8N1, matching APP_A/B. Runtime APP_A/B packets
+remain Protobuf within the v3 COBS envelope.
 
 The layout stays Boot `0x08000000`/128KiB, APP_A `0x08020000`/1664KiB,
 APP_B `0x081c0000`/256KiB. Each APP reserves its last 32 bytes for the manifest.

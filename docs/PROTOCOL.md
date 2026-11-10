@@ -4,7 +4,8 @@
 `rust/protocol` 消息、host C++/Python 元数据和 host nanopb codec。旧 MCU C typed-view
 及其独立 wire_v3 实现已退役；canonical nanopb 仍由主机原生桥接使用。
 
-USART1 为 460800 8N1，标准 Google Protobuf payload、COBS 零分隔和 CRC32C；无文本或
+主机 USART1 使用 PB14 TX / PB15 RX（AF4），460800 8N1，Boot、APP_A/B 一致。
+标准 Google Protobuf payload、COBS 零分隔和 CRC32C；无文本或
 旧定长 payload fallback。普通头 30B：version=3、kind、boot nonce[16]、per-kind attempt u32、
 report clock_us u64；事务 kind240..246、248..250 使用 22B 头，kind247 仍为普通头。
 raw 最大 768B、wire 最大 774B。未知/重复/缺 required 字段、错误 enum/bytes/varint、CRC

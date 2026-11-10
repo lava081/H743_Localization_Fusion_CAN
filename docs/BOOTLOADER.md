@@ -3,6 +3,9 @@
 Boot `0x08000000`/128KiB，APP_A `0x08020000`/1664KiB，APP_B `0x081c0000`/256KiB。
 槽末 32B 由 Boot 最后写入 commit，应用链接不可使用它。布局和协议由
 `rust/boot_contract` 定义，平台 Flash 原语在 SRAM 执行。
+主机链路为 USART1 PB14 TX / PB15 RX（AF4），460800 8N1，Boot 与 APP_A/B 必须一致。
+旧 PA9/PA10 固件迁移需要显式更新 Boot 和两个 APP；普通 APP 串口更新器不写 Boot，
+不能只更新 APP 后将迁移视为完成。主机 RX 接 PB14、TX 接 PB15，并共地。
 
 普通开机监听 1.5 秒，无任务只跳转通过完整性校验的 A；维护请求或 INFO claim 后空闲
 30 秒恢复 A。A 缺失/不完整则留在 Boot，以约 1Hz 发送固定 24B 帧：

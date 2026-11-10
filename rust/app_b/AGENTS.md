@@ -10,7 +10,8 @@ steps with deadlines; do not busy-wait, disable interrupts for long periods,
 reinitialize the host UART, access another owner's DMA or stop the outer loop.
 The supervisor pauses an over-budget hook while continuing maintenance.
 
-UART1 is 460800 8N1. APP_B never changes the default APP_A slot. A normal reset
+USART1 uses PB14 TX / PB15 RX (AF4), 460800 8N1, matching Boot and APP_A.
+APP_B never changes the default APP_A slot. A normal reset
 returns through Boot to APP_A; a matching validated BootEnter request commits the
 existing RTC backup-register marker then resets into maintenance.
 

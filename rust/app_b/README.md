@@ -1,5 +1,6 @@
 `h743_app_b::run` supplies a temporary APP_B with a 1Hz HELLO and continuously
-available Protobuf BootEnter service on USART1 at 460800 8N1. Use its bounded
+available Protobuf BootEnter service on USART1 PB14 TX / PB15 RX (AF4) at
+460800 8N1, matching Boot and APP_A. Use its bounded
 experiment hook for a small validation or one-time peripheral configuration.
 Keep the outer loop after the experiment succeeds, fails, or finishes.
 

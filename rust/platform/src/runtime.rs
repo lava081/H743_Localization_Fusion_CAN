@@ -142,9 +142,10 @@ impl Board {
         }
         let mut cfg = Config::default();
         cfg.baudrate = crate::HOST_BAUD;
-        let (host_tx, host) = Uart::new(p.USART1, p.PA10, p.PA9, p.DMA1_CH3, p.DMA1_CH5, Irqs, cfg)
-            .map_err(|_| InitError::Uart)?
-            .split();
+        let (host_tx, host) =
+            Uart::new(p.USART1, p.PB15, p.PB14, p.DMA1_CH3, p.DMA1_CH5, Irqs, cfg)
+                .map_err(|_| InitError::Uart)?
+                .split();
         cfg.baudrate = crate::GNSS_BAUD;
         let (a_tx, a) = Uart::new(p.USART2, p.PA3, p.PA2, p.DMA1_CH6, p.DMA1_CH0, Irqs, cfg)
             .map_err(|_| InitError::Uart)?

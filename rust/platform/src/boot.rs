@@ -30,7 +30,7 @@ impl Board {
         let mut config = UartConfig::default();
         config.baudrate = crate::HOST_BAUD;
         let uart =
-            Uart::new_blocking(p.USART1, p.PA10, p.PA9, config).map_err(|_| InitError::Uart)?;
+            Uart::new_blocking(p.USART1, p.PB15, p.PB14, config).map_err(|_| InitError::Uart)?;
         // Preserve deployed IWDG1 prescaler64/reload2000, including handoff.
         unsafe {
             write(0x5800_4800, 0x5555);

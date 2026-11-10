@@ -9,7 +9,10 @@ H743 仅采集、解析并转发 GNSS、九轴 IMU 和物理前轮观测；Jetso
 
 维护链路在 2026-11-07 的实板验收基线为 APP_A `h743-rust-collector-protofix-v1-20261107`、
 APP_B `h743-rust-app-b-protofix-v1-20261107`；稳定 Boot 为 `h743-rust-boot-v1-20261106`。
-USART1 PA9/PA10 使用 **460800 8N1**。采集、串口更新与短时负载验收不能证明车辆
+该实板基线使用 USART1 PA9/PA10、460800 8N1。当前源码已将 Boot、APP_A、APP_B 的
+主机串口统一改为 **USART1 PB14 TX / PB15 RX（AF4），460800 8N1**；需同步更新 Boot 和
+两个 APP，并将主机 RX 接 PB14、TX 接 PB15、共地。普通 APP 串口更新器不写 Boot，
+因此仅更新 APP 不能完成此引脚迁移。采集、串口更新与短时负载验收不能证明车辆
 定位精度、物理同步总误差或最坏执行时间。
 
 ## 构建和验证

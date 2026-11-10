@@ -82,7 +82,11 @@ The monotonic clock is extended from TIM2 overflow, and PPS is the actual PA15
 TIM2_CH1 capture with overcapture/IRQ delay retained. ADC buffers are copied only
 from the completed half; boundary crossings and lost halves revoke input timing.
 
-UART1 PA9/PA10 is 460800 8N1. GPIO-fixed A is USART2 PA2/PA3, B is USART3
+The current Boot/APP_A/APP_B source uses USART1 PB14 TX / PB15 RX (AF4),
+460800 8N1. Connect host RX to PB14 and host TX to PB15 with a shared ground.
+The 2026-11-07 hardware baseline used PA9/PA10; this pin migration requires an
+explicit Boot update as well as both APPs. The ordinary selected-slot updater
+cannot update Boot. GPIO-fixed A is USART2 PA2/PA3, B is USART3
 PB10/PB11; both remain115200. IMU USART6 PC7 remains115200. UART DMA reception
 never stops for parsing or TX. DMA buffers live in32B-aligned D2 SRAM1; D-cache
 stays disabled until MPU/cache policy and actual DMA timing are jointly verified.
