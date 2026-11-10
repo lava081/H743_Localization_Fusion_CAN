@@ -10,6 +10,58 @@ B 的接收机 UART2 接收 A 的移动基站 RTCM。模块不根据接收机 UI
 模块本身不选择启动镜像、不复位 MCU，也不提供任意 UBX 透传入口。调用方负责
 执行时机、独占 GNSS 配置发送权及安全的硬件波特率切换。
 
+## 2026-11-10：固定 B 的 UART1 最小恢复
+
+本次 `rust/app_b/src/recovery.rs` 是独立于历史 21 项初始化器的有限实验。
+默认 APP_B 仍为只读探测；只有显式启用 `recover-b`（例如
+`--features firmware,recover-b`）才执行这项恢复。它只操作固定接线的 B：
+USART3 PB10 TX / PB11 RX 对接接收机 UART1，不根据 UID 选路。
+A 尚未取得通信证据，所以本次不复制 A 参数，也不宣称完成双天线初始化。
+
+实验先在 115200 只读检查，首个 RAM 查询超时才切换一次到已实测的 38400。
+下列 10 项在 RAM、BBR、Flash 全部一致时跳过写入；否则至多发送一条
+version 0、layers 7（RAM+BBR+Flash）的 CFG-VALSET：
+
+| 固定 key | 目标 |
+|---|---|
+| `0x40520001` UART1-BAUDRATE，U4 | 115200 |
+| `0x10520005` UART1-ENABLED，L | 1 |
+| `0x10730001` UART1INPROT-UBX，L | 1 |
+| `0x10730004` UART1INPROT-RTCM3X，L | 1 |
+| `0x10740001` UART1OUTPROT-UBX，L | 1 |
+| `0x10740002` UART1OUTPROT-NMEA，L | 0 |
+| `0x10740004` UART1OUTPROT-RTCM3X，L | 0 |
+| `0x20910007` NAV-PVT UART1，U1 | 1，每导航历元 |
+| `0x2091008e` NAV-RELPOSNED UART1，U1 | 1，每导航历元 |
+| `0x20030001` TMODE-MODE，E1 | 0，关闭 fixed/survey-in |
+
+UART1 帧格式保持已有可读的 8N1。不写 UART2、RATE、PPS、卫星信号或其他端口；
+特别是不将尚未核实的 A/B UART2 波特率、导航周期或参考时系强行配成一致。
+实验在写前后逐层读取固定 18 项 UART2/导航速率守护集，比较精确值和存在掩码。
+RAM 必须完整；BBR/Flash 的原有缺项或对应 NAK 与存储零值分开记录，并须在写后保持。
+目标 10 项写后三层都必须完整、精确一致。缺 ACK 不重写；明确 NAK、格式损坏、
+RX 连续性丢失、读回不符或守护项改变均停止，不重置接收机、不自动恢复出厂。
+
+`h743_app_b::run` 持续拥有主机 USART1 PB14/PB15、460800 和 BootEnter 服务。
+每个恢复 hook 最多读取一个传感器字节、写一个字节、解析一个配置项；不忙等。
+TX 必须在 100ms 内达到真实 TC，查询响应期限为 TC 后 500ms，换速 UE/ACK 总期限
+100ms；VALSET 达到 TC 后等待 200ms，再将 MCU B 侧切到 115200。
+总实验期限 20s，50us hook 门限不变。TX 未完成时终态保留缓冲与外设所有权。
+这些有限工作量和 host harness 不能证明实板时限，仍需实机核对暂停位和维护回程。
+
+HELLO 临时 build 后缀例如 `Brec DONE W1 A0 N0 L7 G7 E0 Qd`：
+`W` 为持久写请求次数（0/1），`A/N` 为 VALSET ACK/NAK 诊断，`L` 和 `G`
+分别为目标三层完整读回、守护三层不变的位掩码（bit0 RAM、bit1 BBR、bit2 Flash）。
+`SKIP W0 L7 G7` 表示原配置已合格；`DONE W1 L7 G7` 才表示本次写后核对完成。
+`E` 是十六进制原因：0正常、1换速超时、2TX/TC超时、3查询超时、4NAK、5格式、
+6目标读回不符、7守护项改变、8RX中断、9时钟倒退、a总期限、bUART1读回线速矛盾。
+`Q` 为查询位置，0..5 对应写前 RAM目标/守护、BBR目标/守护、Flash目标/守护，
+8..d 对应相同顺序的写后查询。失败不保留 L/G 成功资格；不在现有 kind14 中塞入
+不属于其 keygroup 的恢复字段。完成/失败后只持续维护和报告，不再发送模块命令。
+
+本节依据 [u-blox F9 HPG1.32 接口说明 UBX-22008968 R01](https://content.u-blox.com/sites/default/files/documents/u-blox-F9-HPG-1.32_InterfaceDescription_UBX-22008968.pdf)
+第 95–97、250、261–262、267、270–272 页。历史 21 项流程及其旧硬件结果保留如下。
+
 ## 2026-11-05上线结果
 
 首次配对APP_A为`h743-collector-slots-v4-20261105`，之后已升级为删除CAN的
