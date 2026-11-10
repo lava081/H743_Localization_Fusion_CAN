@@ -7,8 +7,14 @@ use h743_boot_contract::{
 use h743_protocol::{
     envelope::{self, Header, Stream},
     protobuf::{Bytes, Message},
-    BootEnterAck, BootEnterReq, Hello,
+    BootEnterAck, BootEnterReq, GnssConfigAudit, Hello,
 };
+/// A bounded experiment updates its HELLO identity and optionally reports an
+/// existing, semantically unchanged GNSS RAM audit through the sole host TX.
+pub struct ExperimentReport {
+    pub build: Bytes<63>,
+    pub audit: Option<GnssConfigAudit>,
+}
 pub const UART_BAUD: u32 = 460800;
 pub const BUILD: &str = match option_env!("H743_BUILD_APP_B") {
     Some(value) => value,
@@ -94,7 +100,10 @@ impl Tx {
 }
 /// The hook may do one bounded experiment step. Never wait for an external device.
 /// A completed/failed experiment must keep returning here, preserving Boot-return.
-pub fn run(h: &mut impl AppHardware, mut experiment: impl FnMut(&mut dyn AppHardware)) -> ! {
+pub fn run(
+    h: &mut impl AppHardware,
+    mut experiment: impl FnMut(&mut dyn AppHardware) -> Option<ExperimentReport>,
+) -> ! {
     let Some(boot) = h.boot_nonce().filter(|b| *b != [0; 16]) else {
         h.reset_to_boot()
     };
@@ -102,6 +111,9 @@ pub fn run(h: &mut impl AppHardware, mut experiment: impl FnMut(&mut dyn AppHard
     let mut rx = Stream::new(126);
     let mut tx = Tx::new();
     let mut sequence = 0u32;
+    let mut audit_sequence = 0u32;
+    let mut experiment_build = Bytes::new(BUILD.as_bytes()).unwrap();
+    let mut pending_audit = None;
     let mut hello_at = h.now_us().wrapping_sub(1000000);
     let mut last_rx = h.now_us();
     let mut status = 0u32;
@@ -156,7 +168,7 @@ pub fn run(h: &mut impl AppHardware, mut experiment: impl FnMut(&mut dyn AppHard
             let p = Hello {
                 boot_valid: true,
                 device_uid: h.device_uid(),
-                build: Bytes::new(BUILD.as_bytes()).unwrap(),
+                build: experiment_build,
                 uart_baud: UART_BAUD,
                 tick_hz: 1000000,
                 capabilities: 0,
@@ -174,13 +186,32 @@ pub fn run(h: &mut impl AppHardware, mut experiment: impl FnMut(&mut dyn AppHard
                 hello_at = now;
             }
         }
+        if tx.idle() {
+            if let Some(audit) = pending_audit {
+                let header = Header {
+                    kind: GnssConfigAudit::KIND,
+                    boot_id: boot,
+                    attempt_sequence: audit_sequence,
+                    clock_us: now,
+                };
+                if tx.enqueue(header, &audit, None, now) {
+                    audit_sequence = audit_sequence.wrapping_add(1);
+                    pending_audit = None;
+                }
+            }
+        }
         tx.service(h, &mut enter, now);
         if enter.take_reset() {
             h.reset_to_boot()
         }
         if !paused {
             let began = h.now_us();
-            experiment(h);
+            if let Some(report) = experiment(h) {
+                experiment_build = report.build;
+                if report.audit.is_some() {
+                    pending_audit = report.audit;
+                }
+            }
             if h.now_us().wrapping_sub(began) > HOOK_BUDGET_US {
                 paused = true;
                 status |= 4;

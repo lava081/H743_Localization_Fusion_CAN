@@ -2,8 +2,8 @@
 #![no_main]
 #[cortex_m_rt::entry]
 fn main() -> ! {
-    match h743_platform::boot::Board::new() {
-        Ok(mut board) => h743_app_b::run(&mut board, |_| {}),
+    match h743_platform::boot::Board::new_with_probe() {
+        Ok((mut board, _ports)) => h743_app_b::run(&mut board, |_| None),
         Err(_) => h743_platform::boot::reset_to_boot(),
     }
 }

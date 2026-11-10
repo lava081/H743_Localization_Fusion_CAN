@@ -5,6 +5,7 @@ edition = "2021"
 [dependencies]
 h743-boot-contract = { path = "../boot_contract" }
 h743-protocol = { path = "../protocol" }
+h743-collector = { path = "../collector" }
 [features]
 firmware = []
 [[bin]]

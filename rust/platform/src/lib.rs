@@ -20,3 +20,6 @@ pub mod boot;
 pub mod entropy;
 #[cfg(target_arch = "arm")]
 pub mod runtime;
+
+#[cfg(target_arch = "arm")]
+pub mod probe;

@@ -4,7 +4,7 @@ use crate::board::{self, CycleClock, InitError, modify, read, write};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use embassy_stm32::{
     mode::Blocking,
-    usart::{Config as UartConfig, Uart},
+    usart::{Config as UartConfig, Uart, UartRx},
 };
 use h743_boot_contract::{Flash, Hardware, Slot};
 
@@ -22,6 +22,14 @@ pub struct Board {
 }
 impl Board {
     pub fn new() -> Result<Self, InitError> {
+        Self::new_inner(false).map(|(board, _)| board)
+    }
+    /// APP_B acquires sensor UARTs alongside the host, with no second HAL init.
+    pub fn new_with_probe() -> Result<(Self, crate::probe::Ports), InitError> {
+        let (board, ports) = Self::new_inner(true)?;
+        Ok((board, ports.ok_or(InitError::Uart)?))
+    }
+    fn new_inner(with_probe: bool) -> Result<(Self, Option<crate::probe::Ports>), InitError> {
         // Consume a checked request before any clock code can run. The RCC
         // configuration below also preserves BDCR exactly across handoff.
         let requested = consume_request();
@@ -31,6 +39,18 @@ impl Board {
         config.baudrate = crate::HOST_BAUD;
         let uart =
             Uart::new_blocking(p.USART1, p.PB15, p.PB14, config).map_err(|_| InitError::Uart)?;
+        let ports = if with_probe {
+            config.baudrate = crate::GNSS_BAUD;
+            let a =
+                Uart::new_blocking(p.USART2, p.PA3, p.PA2, config).map_err(|_| InitError::Uart)?;
+            let b = Uart::new_blocking(p.USART3, p.PB11, p.PB10, config)
+                .map_err(|_| InitError::Uart)?;
+            config.baudrate = crate::IMU_BAUD;
+            let imu = UartRx::new_blocking(p.USART6, p.PC7, config).map_err(|_| InitError::Uart)?;
+            Some(crate::probe::Ports::new(a, b, imu))
+        } else {
+            None
+        };
         // Preserve deployed IWDG1 prescaler64/reload2000, including handoff.
         unsafe {
             write(0x5800_4800, 0x5555);
@@ -42,12 +62,15 @@ impl Board {
             core::ptr::read_volatile(0x1ff1_e880 as *const u16) == 2048
                 && read(FLASH + 0x1c) & (1 << 31) == 0
         };
-        Ok(Self {
-            _uart: uart,
-            clock,
-            requested,
-            layout,
-        })
+        Ok((
+            Self {
+                _uart: uart,
+                clock,
+                requested,
+                layout,
+            },
+            ports,
+        ))
     }
     pub fn now_us(&mut self) -> u64 {
         self.clock.now_us()

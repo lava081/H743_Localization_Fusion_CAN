@@ -424,6 +424,7 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "h743-boot-contract",
+ "h743-collector",
  "h743-platform",
  "h743-protocol",
 ]

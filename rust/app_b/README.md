@@ -22,3 +22,4 @@ explicit selected-profile `WHEEL_PROFILE` and `WHEEL_PROFILE_SHA256` environment
 variables and `../cargo.sh build -p h743-app-b --features firmware --release`; the shared
 linker selects `0x081c0000` and excludes the final 32-byte manifest. Supply the
 raw image to the existing host CLI; only Boot commits the manifest.
+
