@@ -132,3 +132,60 @@ failure frames, ADC batches and raw publication/time/relay observations. Detaile
 machine-specific receipts remain under `.runtime/evidence/`; they are not portable
 WCET, motion-direction, position-accuracy or physical-time guarantees. After Boot
 is stable, all ordinary APP updates use its selected-slot serial updater.
+
+## Clock domains and APP_B execution budget (2026-11-10)
+
+APP_A already runs at 400 MHz. APP_B's sensor maintenance path now shares only
+`board::runtime_peripherals()` RCC configuration with APP_A; it does not construct
+runtime UART DMA, ADC, TIM2/TIM3 or IRQ owners. Boot's ordinary `Board::new()` keeps
+its existing HSI64 configuration. Apply this change through an APP_B update;
+no additional Boot Flash write is needed.
+
+| Domain | Boot ordinary path | APP_A and APP_B sensor maintenance path |
+|---|---|---|
+| Source | HSI64 | HSE 25 MHz oscillator |
+| PLL1 | Not selected | 25 / M5 × N160 = 800 MHz VCO; P2 = 400 MHz |
+| CPU / DWT | 64 MHz | 400 MHz, D1CPRE /1 |
+| HCLK | 64 MHz | CPU /2 = 200 MHz |
+| PCLK1/2/3/4 | 64 MHz | HCLK /2 = 100 MHz |
+| USART1 host / USART6 IMU kernel | PCLK2, 64 MHz | PCLK2, 100 MHz |
+| USART2/3 GNSS kernel | PCLK1, 64 MHz | PCLK1, 100 MHz |
+| APB timer kernel | Not used here | 200 MHz with the existing APB /2 and TIMPRE setting |
+| PLL2_P / ADC | Not used here | 25 / M5 × N64 / P8 = 40 MHz; APP_A ADC /2 = 20 MHz |
+
+APP_A retains its TIM2 prescaler 199 (1 MHz), TIM3 period 1999 at 200 MHz (100 kHz),
+ADC acquisition, report rates and interrupt priorities. APP_B does not start
+those sampling peripherals. Its unique Cortex-M owner keeps I-cache enabled and
+D-cache disabled. `CycleClock` uses the selected CPU clock: 400 MHz for APP_B,
+64 MHz for Boot. Hook 50us and maintenance-gap 100us thresholds and every protocol
+or sensor deadline remain expressed in the same microseconds.
+
+The sensor port owner snapshots `rcc::frequency::<USART2>()` and its USART3/USART6 counterparts after
+HAL initialization, checking each kernel is 100 MHz. This HAL query reads the
+actual RCC mux and its initialized frequency table. Baud switching retains
+OVER16/PRESC1 and real TX TC/UE ACK ownership, and computes BRR from the stored
+peripheral kernel rather than CPU frequency. At 100 MHz, requested 115200 uses
+BRR 868 and 460800 uses BRR 217 (nominal divisor error about +0.0064%); this arithmetic
+is not a physical wire-rate measurement. Receiver configuration and host wire
+rate still require on-device readback and traffic acceptance.
+
+The measured device ID `0x20036450` has REV_ID 0x2003, revision V according to
+[ST ES0392 Rev16, table 2 and §2.2.21](https://www.st.com/resource/en/errata_sheet/es0392-stm32h742xig-and-stm32h743xig-device-limitations-stmicroelectronics.pdf).
+[ST DS12110 Rev11, tables 112–113](https://www.st.com/resource/en/datasheet/stm32h743vi.pdf#page=210)
+allows revision V CPU 400/HCLK 200/PCLK 100 MHz at VOS1. VOS0 permits 480/240/120 MHz
+with the LDO enabled and junction temperature at most 105°C; revision Y/W lack
+VOS0. Thus this device's silicon revision does not prohibit 480 MHz. This change
+uses the already operating VOS1/400 MHz tree: APP_B gains 6.25 times as many CPU
+cycles per microsecond compared with 64 MHz. That ratio is an execution-budget
+comparison, not a measured application speedup. APP_A's possible 400→480 MHz
+increase is only 20% and currently has no demonstrated need; it would require a
+separate VOS, bus, sampling and thermal review. UART baud, receiver navigation
+rate and physical sample freshness do not rise with CPU frequency.
+
+Long APP_B survey reports previously triggered the 50us hook pause at 64 MHz;
+short reports completed with the 100us service-gap flag still set. Raising the
+maintenance CPU frequency addresses that observed execution constraint while
+retaining all budget checks. Release compilation and clock arithmetic alone do
+not establish that it has passed: final acceptance must observe the new build,
+correct host 460800 communication, B's 115200 configuration readback, finite
+survey progress and maintenance return, and record any remaining budget flags.

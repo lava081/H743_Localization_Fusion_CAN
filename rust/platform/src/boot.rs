@@ -34,11 +34,17 @@ impl Board {
         // Consume a checked request before any clock code can run. The RCC
         // configuration below also preserves BDCR exactly across handoff.
         let requested = consume_request();
-        let p = embassy_stm32::init(board::preserving_config()?);
+        let p = if with_probe {
+            // Reuse APP_A's qualified HSE25/PLL1 VOS1 clock tree only.
+            // No runtime DMA, ADC, timer or interrupt owners are constructed.
+            board::runtime_peripherals()?
+        } else {
+            embassy_stm32::init(board::preserving_config()?)
+        };
         let core = if with_probe {
             // APP_B retains the sole core token, as the runtime board does.
             // Configure caches before any sensor I/O or maintenance hook runs;
-            // data cache remains disabled and HSI64/UART clocks do not change.
+            // data cache remains disabled for both application board variants.
             let mut core = cortex_m::Peripherals::take().ok_or(InitError::Clock)?;
             core.SCB.disable_dcache(&mut core.CPUID);
             core.SCB.enable_icache();
@@ -46,7 +52,12 @@ impl Board {
         } else {
             None
         };
-        let clock = CycleClock::new(64_000_000)?;
+        let core_hz = if with_probe {
+            crate::CORE_HZ
+        } else {
+            64_000_000
+        };
+        let clock = CycleClock::new(core_hz)?;
         let mut config = UartConfig::default();
         config.baudrate = crate::HOST_BAUD;
         let uart =
@@ -59,7 +70,7 @@ impl Board {
                 .map_err(|_| InitError::Uart)?;
             config.baudrate = crate::IMU_BAUD;
             let imu = UartRx::new_blocking(p.USART6, p.PC7, config).map_err(|_| InitError::Uart)?;
-            Some(crate::probe::Ports::new(a, b, imu))
+            Some(crate::probe::Ports::new(a, b, imu)?)
         } else {
             None
         };

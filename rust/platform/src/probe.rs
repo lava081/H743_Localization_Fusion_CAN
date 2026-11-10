@@ -1,8 +1,10 @@
 //! APP_B owns these three sensor UARTs exclusively, without DMA or interrupts.
 //! The host remains owned by `boot::Board`; no method here addresses USART1.
-use crate::board::{modify, read, uart_byte, write};
+use crate::board::{InitError, modify, read, uart_byte, write};
 use embassy_stm32::{
     mode::Blocking,
+    peripherals::{USART2, USART3, USART6},
+    rcc,
     usart::{Uart, UartRx},
 };
 
@@ -13,6 +15,13 @@ pub enum Port {
     Imu,
 }
 impl Port {
+    fn index(self) -> usize {
+        match self {
+            Self::GnssA => 0,
+            Self::GnssB => 1,
+            Self::Imu => 2,
+        }
+    }
     fn base(self) -> usize {
         match self {
             Self::GnssA => 0x4000_4400,
@@ -28,18 +37,30 @@ pub struct Ports {
     _a: Uart<'static, Blocking>,
     _b: Uart<'static, Blocking>,
     _imu: UartRx<'static, Blocking>,
+    kernel_hz: [u32; 3],
 }
 impl Ports {
     pub(crate) fn new(
         a: Uart<'static, Blocking>,
         b: Uart<'static, Blocking>,
         imu: UartRx<'static, Blocking>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, InitError> {
+        // Use the same mux-aware clock source as each HAL UART constructor.
+        // The RCC tree is fixed for this board lifetime; no reinit is exposed.
+        let kernel_hz = [
+            rcc::frequency::<USART2>().0,
+            rcc::frequency::<USART3>().0,
+            rcc::frequency::<USART6>().0,
+        ];
+        if kernel_hz.iter().any(|hz| *hz != crate::APB_HZ) {
+            return Err(InitError::Clock);
+        }
+        Ok(Self {
             _a: a,
             _b: b,
             _imu: imu,
-        }
+            kernel_hz,
+        })
     }
     pub fn disable(&mut self, port: Port) {
         // Sole UART owner. A switch is only started after physical TX completion.
@@ -49,12 +70,13 @@ impl Ports {
         unsafe { read(port.base() + 0x1c) & ((1 << 21) | (1 << 22)) == 0 }
     }
     pub fn enable_at(&mut self, port: Port, baud: u32) {
-        // Board::new_with_probe uses reset-default HSI64/APB /1 and UART kernel
-        // clocks, never runtime PLL clocks. All supported candidates use OVER16.
+        // Sensor kernel clocks are verified at construction, independently of
+        // the 400MHz CPU clock. All supported candidates use OVER16/PRESC /1.
         // The caller has observed both ACKs low and owns no active TX or DMA.
         let base = port.base();
+        let kernel_hz = self.kernel_hz[port.index()];
         unsafe {
-            write(base + 0x0c, (64_000_000 + baud / 2) / baud);
+            write(base + 0x0c, (kernel_hz + baud / 2) / baud);
             write(base + 0x2c, 0); // PRESC /1
             write(base + 0x18, 1 << 3); // RQR.RXFRQ: discard prior-candidate RX FIFO/RDR
             write(base + 0x20, 15); // clear stale receive errors
