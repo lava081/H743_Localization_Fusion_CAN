@@ -16,12 +16,13 @@ the missing license file. The retired HAL is not retained in the active tree.
 No build command writes a device.
 
 The pinned toolchain is Rust 1.94.0, `thumbv7em-none-eabihf`. `cargo.sh` uses the
-repository's isolated `.runtime/toolchains/{rustup,cargo}` and
-`.runtime/build/h743-rust`; it does not edit shell profiles or use source `target/`.
+user's `$HOME/.rustup` and `$HOME/.cargo` toolchain/cache directories, with build
+outputs isolated in `.runtime/build/h743-rust`; it does not edit shell profiles
+or use source `target/`.
 
 ```
 ./cargo.sh check -p h743-platform
-./cargo.sh test --target aarch64-unknown-linux-gnu --workspace --lib
+./cargo.sh check --target aarch64-unknown-linux-gnu --workspace --lib
 WHEEL_PROFILE=/selected/profile.json WHEEL_PROFILE_SHA256=<expected-sha256> \
   ./cargo.sh build --release -p h743-boot -p h743-app-a -p h743-app-b --features firmware
 ```

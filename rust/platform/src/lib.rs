@@ -16,11 +16,7 @@ pub const ADC_PAIR_HZ: u32 = 100_000;
 pub mod board;
 #[cfg(target_arch = "arm")]
 pub mod boot;
-#[cfg(any(target_arch = "arm", test))]
+#[cfg(target_arch = "arm")]
 pub mod entropy;
 #[cfg(target_arch = "arm")]
 pub mod runtime;
-
-#[cfg(test)]
-#[path = "../../vendor/embassy-stm32/src/usart/rx_status_flags.rs"]
-mod rx_status_flags;

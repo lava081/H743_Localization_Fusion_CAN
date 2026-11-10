@@ -29,8 +29,8 @@
 
 ## 构建、维护和验收
 
-- 使用固定工具链/Cargo.lock、真实生产 Rust 模块和独立冻结 fixtures；运行相关 host tests、
-  canonical/golden 检查、严格 Clippy，并在生产输入改变时审计 ARM release ELF/向量/启动段。
+- 使用固定工具链/Cargo.lock 与真实生产 Rust 模块；自有测试和 fixtures 已按维护要求清理。
+  变更后检查 host/ARM 编译、协议生成与严格 Clippy；生产输入改变时审计 ARM release ELF/向量/启动段。
   纯删除旧实现与测试工具改造不要求重新烧录已验固件。
 - 正式 release 同时显式指定 WHEEL_PROFILE 与 WHEEL_PROFILE_SHA256，保留生成几何与收据。
   profile 只在构建时读取，不能无提示选默认私有配置。

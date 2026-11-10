@@ -2,10 +2,10 @@
 set -euo pipefail
 rust_project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 rust_repo_dir="$(cd -- "$rust_project_dir/../.." && pwd)"
-export RUSTUP_HOME="$rust_repo_dir/.runtime/toolchains/rustup"
-export CARGO_HOME="$rust_repo_dir/.runtime/toolchains/cargo"
+export RUSTUP_HOME="$HOME/.rustup"
+export CARGO_HOME="$HOME/.cargo"
 export CARGO_TARGET_DIR="$rust_repo_dir/.runtime/build/h743-rust"
-export PATH="$CARGO_HOME/bin:$PATH"
+export PATH="$HOME/.cargo/bin:$PATH"
 rust_release_requested=0
 rust_previous_arg=""
 for rust_cargo_arg in "$@"; do
@@ -27,4 +27,4 @@ else
     unset WHEEL_PROFILE_HOST_DEFAULT
 fi
 cd "$rust_project_dir"
-exec "$CARGO_HOME/bin/cargo" "$@"
+exec cargo "$@"

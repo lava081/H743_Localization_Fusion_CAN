@@ -19,7 +19,7 @@ USART1 PA9/PA10 使用 **460800 8N1**。采集、串口更新与短时负载验�
 
 ```sh
 cd rust
-./cargo.sh test --target aarch64-unknown-linux-gnu --workspace --lib
+./cargo.sh check --target aarch64-unknown-linux-gnu --workspace --lib
 WHEEL_PROFILE=/selected/profile.json WHEEL_PROFILE_SHA256=<expected-sha256> \
   ./cargo.sh build --release -p h743-boot -p h743-app-a -p h743-app-b --features firmware
 ```

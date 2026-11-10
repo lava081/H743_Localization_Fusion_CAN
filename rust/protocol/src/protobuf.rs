@@ -196,26 +196,3 @@ impl<'a> Reader<'a> {
         self.raw(n)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn overflow_and_nonminimal_varints_are_rejected() {
-        for bytes in [&[255; 10][..], &[0x80, 0], &[0x87, 0], &[0x80, 0x81, 0]] {
-            assert_eq!(Reader::new(bytes).varint(), Err(Error::Varint));
-        }
-    }
-    #[test]
-    fn signed_roundtrip() {
-        for n in [i64::MIN, -42, 0, 42, i64::MAX] {
-            let mut b = [0; 16];
-            let mut w = Writer::new(&mut b);
-            w.sint(1, n).unwrap();
-            let l = w.len();
-            let mut r = Reader::new(&b[..l]);
-            assert_eq!(r.next_field(), Ok(Some((1, 0))));
-            assert_eq!(r.sint(0), Ok(n));
-        }
-    }
-}

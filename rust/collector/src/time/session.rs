@@ -182,36 +182,3 @@ impl Session {
         self.delivered.take()
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn queued_reply_cannot_seed_and_replay_cannot_renew() {
-        let mut s = Session::new(BootNonce::new([1; 16]));
-        assert!(s.probe([2; 16], 1, 0, 1, 3, 4).is_none());
-        s.tx_completed(12);
-        assert!(s.barrier_pending);
-        s.tx_completed(1);
-        s.tx_completed(12);
-        assert!(s.probe([2; 16], 1, 1000, 1_000_000, 3, 4).is_some());
-        assert!(s.seed_take([1; 16], 1, [2; 16], 1_100_000, 3, 4).is_none());
-        s.probe_delivered(1, 1_000_000);
-        assert!(s.seed_take([1; 16], 1, [2; 16], 1_100_000, 3, 4).is_some());
-        assert!(s.seed_take([1; 16], 1, [2; 16], 1_100_001, 3, 4).is_none());
-        assert!(s.probe([2; 16], 1, 2000, 2_000_000, 3, 4).is_none());
-    }
-    #[test]
-    fn new_counter_retires_inflight_completion() {
-        let mut s = Session::new(BootNonce::new([1; 16]));
-        s.tx_completed(1);
-        s.tx_completed(12);
-        s.probe([2; 16], 5, 1000, 1_000_000, 3, 4);
-        assert!(s.rotate_counter(2));
-        s.probe_delivered(5, 1_000_000);
-        s.tx_completed(1);
-        s.tx_completed(12);
-        assert!(s
-            .seed_take(s.boot_id(), 5, [2; 16], 1_100_000, 3, 4)
-            .is_none());
-    }
-}

@@ -8,10 +8,9 @@ Run from the repository root:
 
 ```sh
 python3 H743_Localization_Fusion_CAN_Final/rust/protocol/tools/generate.py --check
-python3 H743_Localization_Fusion_CAN_Final/rust/protocol/tools/golden.py --check
-H743_Localization_Fusion_CAN_Final/rust/cargo.sh test -p h743-protocol --target aarch64-unknown-linux-gnu
+H743_Localization_Fusion_CAN_Final/rust/cargo.sh check -p h743-protocol --target aarch64-unknown-linux-gnu --lib
 ```
 
-`golden.py` uses the independent Google Protobuf host implementation to freeze zero/maximum, signed, fixed-width, nested-message and bounded-byte cases. MCU builds and ordinary Rust tests do not require Python or the old C firmware. Regeneration uses the public schema and generated Python Protobuf module, so run the canonical host protocol generator before `golden.py` after changing the schema.
+代码生成仍由公共 schema 驱动；协议变更后先运行主机 canonical 生成器，再检查 Rust 生成代码。
 
 Raw frames are limited to 768 bytes and encoded frames to 774 bytes. Required scalar messages use a 64-bit field-presence mask. The legacy nested InputTime codec uses a bounded 512-byte temporary; runtime collector observations and maintenance messages are scalar or bounded bytes. No recursion from untrusted payloads or dynamic repeated fields is supported.

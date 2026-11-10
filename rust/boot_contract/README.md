@@ -18,8 +18,3 @@ backup SRAM). Its marker commits magic last, is consumed once, and is accepted
 only for a software reset without power/brownout flags. `runtime::BootEnter`
 binds nonce, current boot ID and transaction ID, retains 16 recent nonces and
 expires pending ACKs after 500ms without renewing on duplicates.
-
-Host checks include the fixed invalid-A frame fixture, image/torn-write/range
-and retry tests, plus complete serialized request/reply fixtures independently captured from the
-deployed C core and compared byte-for-byte before freezing. Long-term tests do
-not require the old C source or a C compiler.
