@@ -11,7 +11,8 @@ H743 仅采集、解析并转发 GNSS、九轴 IMU 和物理前轮观测；Jetso
 APP_B `h743-rust-app-b-protofix-v1-20261107`；稳定 Boot 为 `h743-rust-boot-v1-20261106`。
 该实板基线使用 USART1 PA9/PA10、460800 8N1。当前源码已将 Boot、APP_A、APP_B 的
 主机串口统一改为 **USART1 PB14 TX / PB15 RX（AF4），460800 8N1**；需同步更新 Boot 和
-两个 APP，并将主机 RX 接 PB14、TX 接 PB15、共地。普通 APP 串口更新器不写 Boot，
+两个 APP。PB14/PB15 是 MCU 侧 UART 引脚，经 RS-232 电平收发器连接主机 232 端口：
+PB14 TX 送往主机 RX，主机 TX 经收发器送入 PB15 RX，并连接信号地。普通 APP 串口更新器不写 Boot，
 因此仅更新 APP 不能完成此引脚迁移。采集、串口更新与短时负载验收不能证明车辆
 定位精度、物理同步总误差或最坏执行时间。
 

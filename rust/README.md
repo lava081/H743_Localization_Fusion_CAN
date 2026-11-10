@@ -83,7 +83,10 @@ TIM2_CH1 capture with overcapture/IRQ delay retained. ADC buffers are copied onl
 from the completed half; boundary crossings and lost halves revoke input timing.
 
 The current Boot/APP_A/APP_B source uses USART1 PB14 TX / PB15 RX (AF4),
-460800 8N1. Connect host RX to PB14 and host TX to PB15 with a shared ground.
+460800 8N1 with normal UART polarity and no hardware flow control. PB14/PB15
+are MCU-side UART pins; connect the host RS-232 port through an RS-232 level
+transceiver. PB14 TX feeds host RX through that transceiver, and host TX feeds
+PB15 RX through it, with a shared signal ground.
 The 2026-11-07 hardware baseline used PA9/PA10; this pin migration requires an
 explicit Boot update as well as both APPs. The ordinary selected-slot updater
 cannot update Boot. GPIO-fixed A is USART2 PA2/PA3, B is USART3

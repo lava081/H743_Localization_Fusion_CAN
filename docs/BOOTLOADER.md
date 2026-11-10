@@ -5,7 +5,9 @@ Boot `0x08000000`/128KiB，APP_A `0x08020000`/1664KiB，APP_B `0x081c0000`/256Ki
 `rust/boot_contract` 定义，平台 Flash 原语在 SRAM 执行。
 主机链路为 USART1 PB14 TX / PB15 RX（AF4），460800 8N1，Boot 与 APP_A/B 必须一致。
 旧 PA9/PA10 固件迁移需要显式更新 Boot 和两个 APP；普通 APP 串口更新器不写 Boot，
-不能只更新 APP 后将迁移视为完成。主机 RX 接 PB14、TX 接 PB15，并共地。
+不能只更新 APP 后将迁移视为完成。PB14/PB15 是 MCU 侧 UART 引脚，主机链路使用
+RS-232 电平收发器：PB14 TX 经收发器送往主机 RX，主机 TX 经收发器送入 PB15 RX，
+并连接信号地。固件保持普通 UART 极性、8N1 和无硬件流控。
 
 普通开机监听 1.5 秒，无任务只跳转通过完整性校验的 A；维护请求或 INFO claim 后空闲
 30 秒恢复 A。A 缺失/不完整则留在 Boot，以约 1Hz 发送固定 24B 帧：
