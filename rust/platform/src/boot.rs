@@ -15,6 +15,7 @@ const ERRORS: u32 = 0x17ee_0000;
 const MAGIC: u32 = 0x3742_4c52;
 
 pub struct Board {
+    _core: Option<cortex_m::Peripherals>,
     _uart: Uart<'static, Blocking>,
     clock: CycleClock,
     requested: bool,
@@ -34,6 +35,17 @@ impl Board {
         // configuration below also preserves BDCR exactly across handoff.
         let requested = consume_request();
         let p = embassy_stm32::init(board::preserving_config()?);
+        let core = if with_probe {
+            // APP_B retains the sole core token, as the runtime board does.
+            // Configure caches before any sensor I/O or maintenance hook runs;
+            // data cache remains disabled and HSI64/UART clocks do not change.
+            let mut core = cortex_m::Peripherals::take().ok_or(InitError::Clock)?;
+            core.SCB.disable_dcache(&mut core.CPUID);
+            core.SCB.enable_icache();
+            Some(core)
+        } else {
+            None
+        };
         let clock = CycleClock::new(64_000_000)?;
         let mut config = UartConfig::default();
         config.baudrate = crate::HOST_BAUD;
@@ -64,6 +76,7 @@ impl Board {
         };
         Ok((
             Self {
+                _core: core,
                 _uart: uart,
                 clock,
                 requested,
