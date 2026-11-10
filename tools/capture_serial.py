@@ -9,7 +9,8 @@ import time
 from pathlib import Path
 
 p=argparse.ArgumentParser()
-p.add_argument('--port',default='/dev/h743_localization')
+p.add_argument('--port','--device',default='/dev/ttyTHS1',
+               help='released H743 host RS-232 UART (default: /dev/ttyTHS1)')
 p.add_argument('--seconds',type=float,default=30)
 p.add_argument('--baud',type=int,default=460800,help='UART baud (default: 460800)')
 p.add_argument('--output',type=Path,required=True)

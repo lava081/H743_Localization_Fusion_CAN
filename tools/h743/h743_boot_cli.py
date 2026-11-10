@@ -24,6 +24,10 @@ import termios
 import time
 from typing import Callable
 
+# Confirmed Jetson onboard RS-232 route to USART1 PB14/PB15. A native
+# maintenance owner supplies its own actual device; never scan USB fallbacks.
+DEFAULT_DEVICE = '/dev/ttyTHS1'
+
 MAGIC = b'H7BL'
 VERSION = 1
 LAYOUT = 1
@@ -568,14 +572,15 @@ def parser() -> argparse.ArgumentParser:
         if name == 'run':
             command.add_argument('--slot', choices=tuple(SLOTS), required=True)
     for command in (commands.choices[name] for name in ('info', 'flash', 'run', 'abort')):
-        command.add_argument('--device', help='released Jetson-H743 serial device (or returned by --maintenance-socket)')
+        command.add_argument('--device',
+                             help=f'released H743 host RS-232 UART (direct default: {DEFAULT_DEVICE}; maintenance uses owner device)')
         command.add_argument('--maintenance-socket', help='native-owner boot maintenance SOCK_SEQPACKET path')
         entry = command.add_mutually_exclusive_group()
         entry.add_argument('--direct-enter', action='store_true', help='request boot from APP over an already released UART')
         entry.add_argument('--already-in-boot', action='store_true',
                            help='explicitly acquire the native-owner UART without APP handshake; requires --maintenance-socket and real Bootloader INFO')
         command.add_argument('--baud', type=int, default=460800,
-                             help='Bootloader target baud (default: 460800; use 1000000 for legacy C Bootloader)')
+                             help='Bootloader target baud (default: 460800)')
         command.add_argument('--app-baud', type=int,
                              help='APP baud for --direct-enter (defaults to --baud; native maintenance uses owner readback)')
         command.add_argument('--timeout', type=float, default=5.0)
@@ -609,10 +614,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise BootError('maintenance lease must be in 1000..600000 milliseconds')
             if not 0 <= args.retries <= 8:
                 raise BootError('retries must be in 0..8')
-            if not args.device and not args.maintenance_socket:
-                raise BootError('--device or --maintenance-socket is required')
             if args.direct_enter and args.maintenance_socket:
-                raise BootError('--direct-enter requires an already released --device, not --maintenance-socket')
+                raise BootError('--direct-enter requires a released direct UART, not --maintenance-socket')
             if args.already_in_boot and not args.maintenance_socket:
                 raise BootError('--already-in-boot requires --maintenance-socket')
 
@@ -632,26 +635,30 @@ def main(argv: list[str] | None = None) -> int:
                             serial.set_baud(args.baud)
                     client = BootClient(serial, args.timeout, args.erase_timeout, overall_deadline, args.retries)
                     if args.command == 'info':
-                        return client.info()
-                    if args.command == 'run':
-                        return client.run(args.slot)
-                    if args.command == 'abort':
-                        return client.abort()
-                    return client.flash(image, abort_incomplete=args.abort_incomplete)
+                        result = client.info()
+                    elif args.command == 'run':
+                        result = client.run(args.slot)
+                    elif args.command == 'abort':
+                        result = client.abort()
+                    else:
+                        result = client.flash(image, abort_incomplete=args.abort_incomplete)
+                    result['device'] = device
+                    return result
 
             if args.maintenance_socket:
                 if args.lease_ms < int((args.erase_timeout + 30 + args.timeout + 5) * 1000):
                     raise BootError('maintenance lease is shorter than erase/commit deadlines')
                 operation = 'acquire_bootloader' if args.already_in_boot else 'enter'
                 with MaintenanceLease(args.maintenance_socket, args.timeout, args.lease_ms, operation) as lease:
-                    if args.device and args.device != lease.ready['device']:
+                    if args.device is not None and args.device != lease.ready['device']:
                         raise BootError('--device differs from native-owner released UART')
                     result = operate(lease.ready['device'], lease.ready['baud'], lease.deadline)
                     result['owner_uart_baud'] = lease.ready['baud']
                     result['app_baud'] = lease.ready['baud'] if operation == 'enter' else None
                     result['maintenance_operation'] = operation
             else:
-                result = operate(args.device, args.app_baud or args.baud)
+                device = args.device if args.device is not None else DEFAULT_DEVICE
+                result = operate(device, args.app_baud or args.baud)
         if args.command in ('info', 'flash', 'run', 'abort'):
             result['boot_baud'] = args.baud
             if args.direct_enter:
