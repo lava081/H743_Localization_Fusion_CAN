@@ -1,0 +1,11 @@
+# APP_B experiments stay local; only the maintenance infrastructure is versioned.
+*
+!.gitignore
+!AGENTS.md
+!Cargo.toml
+!README.md
+!build.rs
+!src/
+src/*
+!src/lib.rs
+!src/main.rs

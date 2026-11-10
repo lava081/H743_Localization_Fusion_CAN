@@ -19,3 +19,14 @@ Do not erase Boot, APP_A or either slot's last 32-byte manifest. Package this
 image with the existing host updater so Boot validates length, image CRC and
 vectors before committing the manifest. Hardware tests and flashing are owned
 by the parent task; host tests alone do not prove on-device acceptance.
+
+
+## Local experiments and tracking
+
+`app_b/.gitignore` ignores this directory by default and explicitly allows only
+its generic maintenance infrastructure. Keep local experiment sources, features,
+manifests and lockfiles ignored inside `app_b`; do not move them to `.runtime`
+or force-add them. The tracked library and baseline entry must build without
+those local files. Local firmware still calls `h743_app_b::run` and follows every
+maintenance, ownership, deadline and Boot-return requirement above. Build output
+and hardware evidence remain under the root `.runtime/`.

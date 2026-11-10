@@ -12,9 +12,9 @@ B 的接收机 UART2 接收 A 的移动基站 RTCM。模块不根据接收机 UI
 
 ## 2026-11-10：固定 B 的 UART1 最小恢复
 
-本次 `rust/app_b/src/recovery.rs` 是独立于历史 21 项初始化器的有限实验。
-默认 APP_B 仍为只读探测；只有显式启用 `recover-b`（例如
-`--features firmware,recover-b`）才执行这项恢复。它只操作固定接线的 B：
+本次恢复由本地 APP_B 有限实验执行，独立于历史 21 项初始化器。
+实验源码、入口及其 feature 仅保存在 `app_b` 的忽略范围内，不进入 Git；
+已跟踪的 APP_B 仅提供通用维护框架。该恢复只操作固定接线的 B：
 USART3 PB10 TX / PB11 RX 对接接收机 UART1，不根据 UID 选路。
 A 尚未取得通信证据，所以本次不复制 A 参数，也不宣称完成双天线初始化。
 
