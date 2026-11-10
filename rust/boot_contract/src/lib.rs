@@ -1,6 +1,8 @@
 #![no_std]
 //! Shared, allocation-free H7BL and runtime maintenance contracts.
 pub mod runtime;
+/// Fixed receiver UART contract; independent of the host maintenance link.
+pub const GNSS_UART_BAUD: u32 = 460_800;
 pub const SECTOR_BYTES: u32 = 0x20000;
 pub const MAX_PAYLOAD: usize = 256;
 pub const MAX_FRAME: usize = 280;

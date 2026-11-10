@@ -311,7 +311,7 @@ impl Relay {
             && a.rtcm_input
             && a.ubx_input
             && a.ubx_output
-            && a.baud == 115200
+            && a.baud == h743_boot_contract::GNSS_UART_BAUD
             && a.moving_output
             && a.moving_rate > 0;
         if self.status.target_ready
@@ -715,7 +715,8 @@ impl Relay {
             }
         }
         if self.status.state == RelayState::Queued && self.status.target_ready && self.open {
-            let wire_us = (self.total as u64 * 10_000_000).div_ceil(115200);
+            let wire_us = (self.total as u64 * 10_000_000)
+                .div_ceil(u64::from(h743_boot_contract::GNSS_UART_BAUD));
             if now >= self.deadline_us || wire_us >= self.deadline_us - now {
                 self.clear_slot();
                 inc(&mut self.status.expired);

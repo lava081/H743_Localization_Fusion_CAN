@@ -5,7 +5,7 @@ pub mod backup;
 pub mod timing;
 
 pub const HOST_BAUD: u32 = 460_800;
-pub const GNSS_BAUD: u32 = 115_200;
+pub use h743_boot_contract::GNSS_UART_BAUD as GNSS_BAUD;
 pub const IMU_BAUD: u32 = 115_200;
 pub const CORE_HZ: u32 = 400_000_000;
 pub const APB_HZ: u32 = 100_000_000;

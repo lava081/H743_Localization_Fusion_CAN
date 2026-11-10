@@ -50,7 +50,7 @@ APP_A 和 APP_B 均支持运行时 Protobuf 请求返回 Boot，ACK 必须真实
 
 ## 采集合同
 
-- A 固定 USART2 PA2/PA3 moving base，B 固定 USART3 PB10/PB11 rover，均 115200。
+- A 固定 USART2 PA2/PA3 moving base，B 固定 USART3 PB10/PB11 rover，接收机 UART1 均为 460800；A UART2 TX → B UART2 RX 也为 460800。
   接收机 UID 只作诊断，不选路、不授权。B 的一次性持久配置见 [配置说明](docs/GNSS_B_ROVER_INIT.md)。
 - RAW_IMU 100 Hz 是报告刷新率；现有 YB-MRA02 独立 RAW 身份约 25 Hz，RAW_MAG 报告 10 Hz。
   重复报告保留源序号和接收时间，详见 [采样语义](rust/docs/imu_sampling.md)。

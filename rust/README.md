@@ -90,7 +90,7 @@ PB15 RX through it, with a shared signal ground.
 The 2026-11-07 hardware baseline used PA9/PA10; this pin migration requires an
 explicit Boot update as well as both APPs. The ordinary selected-slot updater
 cannot update Boot. GPIO-fixed A is USART2 PA2/PA3, B is USART3
-PB10/PB11; both remain115200. IMU USART6 PC7 remains115200. UART DMA reception
+PB10/PB11; both receiver UART1 links use460800. The one-way A UART2 → B UART2 link also uses460800. IMU USART6 PC7 remains115200. UART DMA reception
 never stops for parsing or TX. DMA buffers live in32B-aligned D2 SRAM1; D-cache
 stays disabled until MPU/cache policy and actual DMA timing are jointly verified.
 I-cache is enabled independently; actual execution margins remain subject to measurement. All hot-path

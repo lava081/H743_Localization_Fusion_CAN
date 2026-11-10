@@ -2,7 +2,7 @@
 
 `Collector` owns the protocol/session and sensor state. The platform owns UART/DMA, ADC, PPS capture, watchdog and reset. Feed only validated DMA copies into the collector, and report every UART or ADC discontinuity before accepting later bytes/samples. All processing is bounded and runs outside interrupt handlers.
 
-The collection policy is fixed GPIO/UART A=source 10 and B=source 11, YB raw IMU=source 20, physical ADC wheel=source 30. Receiver UID is diagnostic. A and B receiver UART1 stay at 115200; the host UART runs at 460800 8N1. A alone accepts RTCM and time configuration. B startup performs read-only proof/audit; commissioning uses the explicit existing host procedure and does not blindly alternate baud or repeat persistent writes at boot.
+The collection policy is fixed GPIO/UART A=source 10 and B=source 11, YB raw IMU=source 20, physical ADC wheel=source 30. Receiver UID is diagnostic. A and B receiver UART1 use 460800; the host UART runs at 460800 8N1. A alone accepts RTCM and time configuration. B startup performs read-only proof/audit; commissioning uses the explicit existing host procedure and does not blindly alternate baud or repeat persistent writes at boot.
 
 Periodic reports preserve current production rates: accel/gyro 100 Hz, wheel 20 Hz, CLOCK_REF 20 Hz, PVT 5 Hz per receiver. Independent uncalibrated magnetic axes use RAW_MAG 10 Hz and retain the exact raw IMU packet's epoch, sequence, receive time and validity. SI conversion does not establish magnetic calibration, vehicle alignment or true north. No MCU navigation fusion or CAN output is initialized.
 
