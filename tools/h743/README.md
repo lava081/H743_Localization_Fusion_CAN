@@ -17,13 +17,5 @@ python3 h743_boot_cli.py flash --slot A --image /path/app-a.bin --sha256 <expect
 新鲜维护边界的完整合同。共享 `h743_flash_backend.py` 只保留该入口所需物理操作，无独立 CLI、
 旧单 APP/sector 出版或 backup/rollback 旁路；普通更新不能调用它。
 
-离线必要验证：
-
-```sh
-python3 -m unittest test_h743_boot_cli test_factory_image test_flash_factory test_flash_backend
-```
-
-PTY peer 由实际 `rust/boot_contract` 编译，不复制另一个 Boot 实现；内存 Flash 仅模拟介质、
-故障和物理完成事件。协议跨语言验收入口为主工程 `deployment/tools/integration_time_contract.py`，
-使用实际 Rust 编解码、host C++/nanopb 与 Google Python，无设备、ROS 图或生产运行时编译。
-`capture_maintenance_guard.py` 与其测试仍负责 host 绑定/所有权证据；fixtures 只作离线回归。
+协议源与生产生成工具保留；自有测试、PTY peer 与冻结测试输入已清理。
+`capture_maintenance_guard.py` 继续负责 host 绑定和所有权证据。

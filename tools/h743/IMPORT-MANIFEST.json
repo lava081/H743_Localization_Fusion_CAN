@@ -2,7 +2,7 @@
   "test_fixture_algorithm_sha256": "fd8d2fa2542be87e46c4511aa2a1eb83a19713fe31626b662f551518bf35162c",
   "source_pyocd_module_sha256": "a70ed6a621e46c16b697697aa4cd45f64281fdd143339aef3d74b66b1e40858b",
   "publisher_bytes_changed": false,
-  "tests_use_tracked_offline_fixtures": true,
+  "tests_use_tracked_offline_fixtures": false,
   "relocation": {
     "from": "tools/h743",
     "to": "H743_Localization_Fusion_CAN_Final/tools/h743",
