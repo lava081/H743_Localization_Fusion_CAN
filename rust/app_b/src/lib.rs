@@ -58,7 +58,7 @@ impl Tx {
         let Ok(n) = msg.encode(&mut p) else {
             return false;
         };
-        let Ok(n) = envelope::encode(header, &p[..n], &mut self.bytes) else {
+        let Ok(n) = envelope::encode_bounded::<TX_BYTES>(header, &p[..n], &mut self.bytes) else {
             return false;
         };
         self.length = n;

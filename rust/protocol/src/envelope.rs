@@ -45,15 +45,25 @@ pub fn crc32c(data: &[u8]) -> u32 {
     c ^ u32::MAX
 }
 pub fn encode(header: Header, payload: &[u8], output: &mut [u8]) -> Result<usize, Error> {
+    encode_bounded::<RAW_CAPACITY>(header, payload, output)
+}
+/// Encode the same public envelope with a caller-bounded raw scratch array.
+/// Small maintenance frames need not clear all 768 bytes on each foreground pass.
+/// `N` limits scratch space only; the public raw/wire capacities stay unchanged.
+pub fn encode_bounded<const N: usize>(
+    header: Header,
+    payload: &[u8],
+    output: &mut [u8],
+) -> Result<usize, Error> {
     if header.kind == 0 {
         return Err(Error::Kind);
     }
     let h = header_bytes(header.kind);
     let n = h + payload.len();
-    if n + 4 > RAW_CAPACITY {
+    if n + 4 > RAW_CAPACITY || n + 4 > N {
         return Err(Error::Capacity);
     }
-    let mut raw = [0u8; RAW_CAPACITY];
+    let mut raw = [0u8; N];
     raw[0] = VERSION;
     raw[1] = header.kind;
     raw[2..18].copy_from_slice(&header.boot_id);
