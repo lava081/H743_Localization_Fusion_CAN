@@ -148,6 +148,9 @@ pub fn run(
                 }
             }
         }
+        // Encoding maintenance frames and running a sensor step are separate
+        // foreground batches. RX is serviced again before the next batch.
+        let mut encoded = false;
         // Maintenance ACK has priority over the next periodic HELLO.
         if let Some(ack) = enter.pending_ack((now / 1000) as u32) {
             let p = BootEnterAck {
@@ -162,6 +165,7 @@ pub fn run(
             };
             if tx.enqueue(header, &p, Some(ack), now) {
                 enter.mark_queued();
+                encoded = true;
             }
         }
         if now.wrapping_sub(hello_at) >= 1000000 && tx.idle() {
@@ -184,6 +188,7 @@ pub fn run(
             if tx.enqueue(header, &p, None, now) {
                 sequence = sequence.wrapping_add(1);
                 hello_at = now;
+                encoded = true;
             }
         }
         if tx.idle() {
@@ -197,6 +202,7 @@ pub fn run(
                 if tx.enqueue(header, &audit, None, now) {
                     audit_sequence = audit_sequence.wrapping_add(1);
                     pending_audit = None;
+                    encoded = true;
                 }
             }
         }
@@ -204,7 +210,7 @@ pub fn run(
         if enter.take_reset() {
             h.reset_to_boot()
         }
-        if !paused {
+        if !paused && !encoded {
             let began = h.now_us();
             if let Some(report) = experiment(h) {
                 experiment_build = report.build;
