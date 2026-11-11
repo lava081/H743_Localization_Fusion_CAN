@@ -96,5 +96,5 @@ for name,body in messages:
  lines+=['        }',f'        if seen != {sum(1<<(int(tag)-1) for _,_,tag in fields)} {{ return Err(Error::Required); }}','        value.validate()?;', '        Ok(value)','    }','}']
 output='\n'.join(lines)+'\n';dest=pathlib.Path(__file__).resolve().parents[1]/'src/generated.rs'
 if '--check' in sys.argv:
- if not dest.exists() or dest.read_text()!=output:raise SystemExit('generated.rs stale; run protocol/tools/generate.py')
+ if not dest.exists() or dest.read_text()!=output:raise SystemExit('generated.rs stale; run proto/tools/generate.py')
 else:dest.write_text(output)

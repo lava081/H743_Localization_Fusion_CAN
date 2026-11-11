@@ -1,5 +1,5 @@
 //! Live-boot and actual physical-TC witness ledger. Queueing is not delivery.
-use h743_protocol::BootNonce;
+use h743_proto::BootNonce;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionHeader {
     pub kind: u8,

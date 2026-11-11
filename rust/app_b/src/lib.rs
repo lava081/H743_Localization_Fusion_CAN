@@ -1,10 +1,10 @@
 #![no_std]
 //! Temporary APP_B. Experiments must return within 50us; maintenance always runs.
-use h743_boot_contract::{
+use h743_contract::{
     runtime::{BootAck, BootEnter, ACK_KIND, ENTER_KIND},
     AppHardware,
 };
-use h743_protocol::{
+use h743_proto::{
     envelope::{self, Header, Stream},
     protobuf::{Bytes, Message},
     BootEnterAck, BootEnterReq, GnssConfigAudit, Hello,

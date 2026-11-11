@@ -1,9 +1,9 @@
 //! Host-triggered supply samples. Hardware owns one ADC flight; this owner
 //! binds it to a nonce and retains only the most recent completed response.
-use h743_boot_contract::power::{
+use h743_contract::power::{
     PowerRaw, PowerStartError, PowerStatus, ADC_BITS, DIVIDER_DEN, DIVIDER_NUM, VREFINT_CAL_MV,
 };
-use h743_protocol::PowerSample;
+use h743_proto::PowerSample;
 
 const REPLY_RETRY_US: u64 = 5_000;
 const REPLY_WINDOW_US: u64 = 200_000;

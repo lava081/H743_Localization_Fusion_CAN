@@ -6,7 +6,7 @@ use embassy_stm32::{
     mode::Blocking,
     usart::{Config as UartConfig, Uart, UartRx},
 };
-use h743_boot_contract::{Flash, Hardware, Slot};
+use h743_contract::{Flash, Hardware, Slot};
 
 const FLASH: usize = 0x5200_2000;
 const RCC: usize = 0x5802_4400;
@@ -148,10 +148,10 @@ impl Hardware for Board {
         board::boot_transmit(&mut self.clock, bytes)
     }
     fn uart_try_write(&mut self, byte: u8) -> bool {
-        h743_boot_contract::AppHardware::uart_try_write(self, byte)
+        h743_contract::AppHardware::uart_try_write(self, byte)
     }
     fn uart_tx_complete(&mut self) -> bool {
-        h743_boot_contract::AppHardware::uart_tx_complete(self)
+        h743_contract::AppHardware::uart_tx_complete(self)
     }
     fn watchdog_feed(&mut self) {
         board::feed_watchdog();
@@ -398,7 +398,7 @@ unsafe extern "C" fn h743_fault_handler(mut stack: *mut u32, exc_return: u32) {
     }
 }
 
-impl h743_boot_contract::AppHardware for Board {
+impl h743_contract::AppHardware for Board {
     fn now_us(&mut self) -> u64 {
         self.clock.now_us()
     }
@@ -475,7 +475,7 @@ pub fn init_failed(error: InitError) -> ! {
         core::ptr::read_volatile(0x1ff1_e880 as *const u16) == 2048
             && read(FLASH + 0x1c) & (1 << 31) == 0
     };
-    if layout && h743_boot_contract::image_valid(&mut ReadOnly, Slot::A) {
+    if layout && h743_contract::image_valid(&mut ReadOnly, Slot::A) {
         unsafe { jump(Slot::A.origin()) }
     }
     loop {

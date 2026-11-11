@@ -1,5 +1,5 @@
 Rust Boot implements the deployed H7BLv1 wire contract; the former C
-implementation is available from Git history. It uses `h743-boot-contract` for admission, retries and image validity,
+implementation is available from Git history. It uses `h743-contract` for admission, retries and image validity,
 and `h743-platform::boot::Board` for the only UART/Flash owner. USART1 uses
 PB14 TX / PB15 RX (AF4), 460800 8N1, matching APP_A/B. Runtime APP_A/B packets
 remain Protobuf within the v3 COBS envelope.
@@ -25,7 +25,7 @@ platform's read-only valid-A fallback, never timed writes or a fabricated clock.
 Build and host compilation checks from `rust/`:
 
 ```sh
-./cargo.sh check -p h743-boot-contract -p h743-boot -p h743-app-b --target aarch64-unknown-linux-gnu --lib
+./cargo.sh check -p h743-contract -p h743-boot -p h743-app-b --target aarch64-unknown-linux-gnu --lib
 WHEEL_PROFILE=/selected/profile.json WHEEL_PROFILE_SHA256=<expected-sha256> \
   ./cargo.sh build -p h743-boot -p h743-app-b --features firmware --release
 ```

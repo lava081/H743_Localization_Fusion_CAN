@@ -650,7 +650,7 @@ impl Config {
             self.keys[17].desired = divider;
             self.keys[18].desired = 1;
             self.status.additional_max_bytes_per_second = 56 + 24000 / period;
-            if self.keys[19].value != h743_boot_contract::GNSS_UART_BAUD
+            if self.keys[19].value != h743_contract::GNSS_UART_BAUD
                 || self.keys[20].value != 1
                 || self.keys[21].value != 1
             {

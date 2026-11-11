@@ -90,11 +90,11 @@ def manifest_files(source):
 
 MCU_INPUT_DIRS=('rust',)
 MCU_REQUIRED=('rust/Cargo.toml','rust/Cargo.lock','rust/rust-toolchain.toml','rust/.cargo/config.toml',
-              'rust/build.rs','rust/cargo.sh','rust/protocol/tools/generate.py','rust/linker/boot.x','rust/linker/app_a.x','rust/linker/app_b.x',
+              'rust/build.rs','rust/cargo.sh','rust/proto/tools/generate.py','rust/linker/boot.x','rust/linker/app_a.x','rust/linker/app_b.x',
               'rust/platform/src/board.rs','rust/platform/src/boot.rs','rust/platform/src/runtime.rs',
               'rust/platform/src/backup.rs','rust/collector/build.rs','rust/collector/src/app.rs',
-              'rust/boot/src/lib.rs','rust/boot_contract/src/lib.rs','rust/boot_contract/src/runtime.rs',
-              'rust/app_a/src/main.rs','rust/app_b/src/lib.rs','rust/protocol/src/generated.rs')
+              'rust/boot/src/lib.rs','rust/contract/src/lib.rs','rust/contract/src/runtime.rs',
+              'rust/app_a/src/main.rs','rust/app_b/src/lib.rs','rust/proto/src/generated.rs')
 SOURCE_SUFFIXES=('.rs','.toml','.lock','.x','.py','.sh')
 
 

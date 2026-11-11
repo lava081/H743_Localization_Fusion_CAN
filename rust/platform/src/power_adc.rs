@@ -1,6 +1,6 @@
 //! Host-requested PC1 / VREFINT samples from the sole ADC3 owner.
 //! No ADC1/ADC12, TIM3, DMA or IRQ configuration is touched by this module.
-use h743_boot_contract::power::{PowerRaw, PowerStartError, PowerStatus};
+use h743_contract::power::{PowerRaw, PowerStartError, PowerStatus};
 
 const REQUEST_US: u64 = 20_000;
 const REGULATOR_US: u64 = 20;

@@ -1,6 +1,6 @@
 //! Two-channel 100 kHz ADC wheel pulse decoder, preserving the production
 //! short/long pulse installation mapping and 160 motion events/revolution.
-use h743_protocol::RawWheel;
+use h743_proto::RawWheel;
 pub const ADC_MAX_SAMPLES: usize = 2048;
 pub const SAMPLE_PERIOD_US: u64 = 10;
 pub mod geometry {

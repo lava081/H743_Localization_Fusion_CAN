@@ -1,6 +1,6 @@
 //! YB-MRA02 parser. Vendor packets use an additive checksum (not a CRC).
 //! No axis remapping, attitude fusion, heading policy or calibration is applied.
-use h743_protocol::{RawImu, RawMag};
+use h743_proto::{RawImu, RawMag};
 const TIMEOUT_US: u64 = 100_000;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stats {

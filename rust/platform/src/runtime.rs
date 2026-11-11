@@ -17,7 +17,7 @@ use embassy_stm32::{
     peripherals::*,
     usart::{Config, RingBufferedUartRx, Uart, UartRx, UartTx},
 };
-use h743_boot_contract::power::{PowerRaw, PowerStartError};
+use h743_contract::power::{PowerRaw, PowerStartError};
 use power_adc::PowerAdc;
 
 bind_interrupts!(struct Irqs {

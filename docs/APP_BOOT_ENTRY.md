@@ -5,7 +5,7 @@ boot nonce、请求序号、16B request nonce，CRC32C/COBS 外层不变。请�
 有限期限及重放记录后，由唯一 TX owner 发送 ACK；只有匹配回执的实际 UART TC 成功才能
 写一次性 RTC marker 并 SYSRESETREQ。编码入队或 DMA 搬运完成不能替代物理 TC。
 
-实现位于 `rust/boot_contract/src/runtime.rs`、collector 的 Boot 事务服务及平台备份寄存器
+实现位于 `rust/contract/src/runtime.rs`、collector 的 Boot 事务服务及平台备份寄存器
 边界。Boot 在 HAL 时钟初始化前消费 marker，避免初始化清备份域后丢失维护请求。
 没有请求的普通启动默认 A；维护请求/已 claim 的 Boot 空闲 30 秒后恢复完整 A。
 

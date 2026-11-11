@@ -1,7 +1,7 @@
 //! One-owner runtime TX, periodic deadlines and physical-completion metadata.
 //! All traffic, including maintenance and RTCM acknowledgements, shares the
 //! link budget; queue space and airtime are separate bounded resources.
-use h743_protocol::{
+use h743_proto::{
     envelope::{self, Header, ENCODED_CAPACITY},
     WireMessage,
 };
@@ -41,7 +41,7 @@ pub struct TxFrame {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    Payload(h743_protocol::Error),
+    Payload(h743_proto::Error),
     Wire(envelope::Error),
     Full,
     Rate,
@@ -95,7 +95,7 @@ impl TxFrame {
             else {
                 return Ok(false);
             };
-            let reply = h743_protocol::ProbeReply {
+            let reply = h743_proto::ProbeReply {
                 echo_nonce: host_nonce,
                 m2_tick_us,
                 m3_delta_us: delta as u32,

@@ -3,7 +3,7 @@ name = "h743-boot"
 version = "0.1.0"
 edition = "2021"
 [dependencies]
-h743-boot-contract = { path = "../boot_contract" }
+h743-contract = { path = "../contract" }
 [features]
 firmware = []
 [[bin]]

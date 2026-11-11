@@ -1,7 +1,8 @@
 //! One-owner, nonblocking board power-sample boundary.
 pub const ADC_BITS: u8 = 16;
 pub const VREFINT_CAL_MV: u32 = 3300;
-pub const DIVIDER_NUM: u32 = 11;
+// User-confirmed input conversion factor; not an externally calibrated resistor ratio.
+pub const DIVIDER_NUM: u32 = 22;
 pub const DIVIDER_DEN: u32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

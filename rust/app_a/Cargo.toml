@@ -15,6 +15,6 @@ required-features = ["firmware"]
 [dependencies]
 h743-platform.workspace = true
 h743-collector.workspace = true
-h743-protocol.workspace = true
+h743-proto.workspace = true
 cortex-m.workspace = true
 cortex-m-rt.workspace = true

@@ -10,8 +10,8 @@ use crate::{
     time::{Decoder, Pps, Session, TimeRef},
     wheel::{self, Wheel},
 };
-use h743_boot_contract::runtime::{BootAck, BootEnter};
-use h743_protocol::{
+use h743_contract::runtime::{BootAck, BootEnter};
+use h743_proto::{
     self as pb,
     envelope::{self, Stream},
     BootNonce, Bytes, Message, WireMessage,
@@ -146,12 +146,12 @@ impl Collector {
     }
     pub fn power_started(
         &mut self,
-        result: Result<(), h743_boot_contract::power::PowerStartError>,
+        result: Result<(), h743_contract::power::PowerStartError>,
         now: u64,
     ) {
         self.power.start_result(result, now);
     }
-    pub fn power_completed(&mut self, result: h743_boot_contract::power::PowerRaw, now: u64) {
+    pub fn power_completed(&mut self, result: h743_contract::power::PowerRaw, now: u64) {
         self.power.complete(result, now);
     }
     pub fn feed_gnss(&mut self, source: Receiver, byte: u8, now: u64) {

@@ -1,7 +1,7 @@
 //! GPIO-bound u-blox observation collector. UID is diagnostic data, never admission.
 //! Epoch ordering, loss-of-fix revocation and three-epoch clock-domain recovery
 //! follow the production C driver. Received time is validation, not acquisition.
-use h743_protocol::{DualGnss, GnssPvt};
+use h743_proto::{DualGnss, GnssPvt};
 pub const WEEK_MS: u32 = 604_800_000;
 pub const MAX_AGE_US: u64 = 1_500_000;
 pub const UBX_MAX_PAYLOAD: usize = 8 + 12 * 255;

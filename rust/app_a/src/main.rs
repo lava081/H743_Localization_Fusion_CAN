@@ -7,7 +7,7 @@ use h743_collector::gnss::Receiver;
 use h743_collector::runtime::TxOutcome;
 use h743_collector::{Collector, GnssTx, Identity, Input, PpsCapture};
 use h743_platform::runtime::{Board, Port, TxPort};
-use h743_protocol::BootNonce;
+use h743_proto::BootNonce;
 
 struct PendingGnss {
     frame: GnssTx,

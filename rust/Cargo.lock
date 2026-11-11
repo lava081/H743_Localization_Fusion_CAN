@@ -414,7 +414,7 @@ dependencies = [
  "cortex-m-rt",
  "h743-collector",
  "h743-platform",
- "h743-protocol",
+ "h743-proto",
 ]
 
 [[package]]
@@ -423,10 +423,10 @@ version = "0.1.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
- "h743-boot-contract",
  "h743-collector",
+ "h743-contract",
  "h743-platform",
- "h743-protocol",
+ "h743-proto",
 ]
 
 [[package]]
@@ -435,22 +435,22 @@ version = "0.1.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
- "h743-boot-contract",
+ "h743-contract",
  "h743-platform",
 ]
-
-[[package]]
-name = "h743-boot-contract"
-version = "0.1.0"
 
 [[package]]
 name = "h743-collector"
 version = "0.1.0"
 dependencies = [
- "h743-boot-contract",
- "h743-protocol",
+ "h743-contract",
+ "h743-proto",
  "serde_json",
 ]
+
+[[package]]
+name = "h743-contract"
+version = "0.1.0"
 
 [[package]]
 name = "h743-platform"
@@ -459,11 +459,11 @@ dependencies = [
  "cortex-m",
  "cortex-m-rt",
  "embassy-stm32",
- "h743-boot-contract",
+ "h743-contract",
 ]
 
 [[package]]
-name = "h743-protocol"
+name = "h743-proto"
 version = "0.1.0"
 
 [[package]]

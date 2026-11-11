@@ -1,6 +1,6 @@
 #![no_std]
 //! Single-owner maintenance loop; flash and architecture operations live in platform.
-use h743_boot_contract::*;
+use h743_contract::*;
 pub const INVALID_A_FRAME: [u8; 24] = [
     0x48, 0x37, 0x42, 0x4c, 1, 0xf0, 1, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xbb, 0xaa, 0x84,
     0x83,

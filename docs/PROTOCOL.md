@@ -1,7 +1,7 @@
 # H743 公共协议
 
 唯一公共协议源是主工程 `protocol/h743/v3/h743.proto`。它生成当前 Rust
-`rust/protocol` 消息、host C++/Python 元数据和 host nanopb codec。旧 MCU C typed-view
+`rust/proto` 消息、host C++/Python 元数据和 host nanopb codec。旧 MCU C typed-view
 及其独立 wire_v3 实现已退役；canonical nanopb 仍由主机原生桥接使用。
 
 主机 USART1 使用 PB14 TX / PB15 RX（AF4），460800 8N1，Boot、APP_A/B 一致。
@@ -60,8 +60,9 @@ MCU只保留一个采样事务；相同待完成nonce不重启ADC，其他nonce�
 缓存重发不能续鲜，时序不一致或boot变化必须撤销资格。
 
 PC1/J1.7由独占ADC3采样并同次读取VREFINT，避免使用轮速的ADC1 regular序列或DMA。
-根据工厂VREFINT校准估计参考电压，再按100kΩ/10kΩ分压的11倍还原输入：
-`input_voltage_v = raw_pc1/65535 × vdda_mv/1000 × 11`。
+根据工厂VREFINT校准估计参考电压。100kΩ/10kΩ分压的理论还原倍率为11；
+当前固件按用户确认使用22倍换算输入电压，这一倍率不代表已完成外部计量标定：
+`input_voltage_v = raw_pc1/65535 × vdda_mv/1000 × 22`。
 `vdda_mv` 是VREFINT推得的ADC参考估值，板上VREF+与VDDA同源时才等于VDDA。
 R3/R4容差、R5及总测量误差尚无标定证明；原始ADC读数或小数位数不能当作精度保证。
 
