@@ -15,3 +15,21 @@ The front wheel input is ADC1 channel 16/17, interleaved at 100 kHz per channel.
 TX storage is four 774-byte slots including an in-flight slot. Telemetry leaves one slot and 128 bytes of burst credit for urgent maintenance. Relay ACKs use the shared airtime budget plus a 9353 B/s slack budget, have at most one queued ACK and yield to telemetry. All output shares 32256 B/s credit with 1024 bytes burst. Queue age expires at 150 ms and physical TX is bounded by the platform. Full/rate/expiry/error counts are explicit; a pending relay acknowledgement retries every 5 ms. At 460800 8N1 the sustained admission allowance leaves 30% capacity, and the burst admits at most 33280 bytes in any one second, leaving 27.78%. This is an enqueue bound: frames already queued at the start can also depart during that second, so it does not establish the same physical-wire window bound. Source rates and precision are not reduced to obtain this margin. Current Rust+MAG traffic and the separate theoretical pressure models are recorded in [the link ledger](../../docs/LINK_BUDGET_460800_20261106.md).
 
 Set `H743_BUILD` to a printable 1..63-byte build identifier for release provenance. HELLO and RUNTIME_DIAG report it. Project-owned regressions and frozen test fixtures have been removed. Compilation checks do not establish physical installation, sensor calibration, PPS uncertainty, baud electrical margin or hardware acceptance.
+
+## Dual-GNSS source semantics and host gates
+
+The MCU forwards the receiver's checksum-valid raw RELPOS event, baseline and
+reported accuracy without a vehicle-size or navigation-accuracy threshold.
+Installation-specific baseline envelopes and heading-accuracy policy belong to
+the host. Historical rejection bits 4 (physical baseline range) and 8 (heading
+accuracy limit) remain reserved and are not reused; archived observations that
+carry those source rejections are not reinterpreted as valid by the host.
+
+Receiver validity/moving-reference flags and carrier semantics, UBX version and
+HP representation, integer-domain checks, epoch/order/recovery and finite age
+remain checked. A negative signed UBX baseline cannot be represented by the
+public u32 field and is rejected as numerical-domain reason 2. Zero, short or
+long nonnegative representable baselines and the complete u32 accuracy are
+retained; they do not grant heading or navigation eligibility. The host's
+vehicle profile independently rejects zero or out-of-envelope lengths, poor
+accuracy and invalid receiver state. No MCU fusion or CAN is reintroduced.

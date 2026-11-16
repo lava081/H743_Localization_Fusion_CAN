@@ -595,15 +595,14 @@ impl State {
         if p[0] != 1 {
             reason |= 1
         }
-        if coordinates.iter().any(Option::is_none) {
+        // The wire exposes baseline as u32: malformed HP/overflow or a negative
+        // signed UBX length cannot be represented as a valid raw observation.
+        if coordinates.iter().any(Option::is_none) || length < 0 {
             reason |= 2
         }
-        if !(2400..=4300).contains(&length) {
-            reason |= 4
-        }
-        if u32at(p, 52) > 18_000_000 {
-            reason |= 8
-        }
+        // Historical reason bits 4 (vehicle baseline envelope) and 8 (heading
+        // accuracy threshold) remain reserved. Installation/quality policy is
+        // evaluated by the host from the unmodified raw fields, not on MCU.
         if flags & 0x127 != 0x127 {
             reason |= 16
         }
