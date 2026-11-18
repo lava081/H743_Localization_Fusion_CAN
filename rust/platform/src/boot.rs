@@ -21,16 +21,36 @@ pub struct Board {
     requested: bool,
     layout: bool,
 }
+type ProbePpsBoard = (
+    Board,
+    crate::probe::Ports,
+    embassy_stm32::gpio::Input<'static>,
+);
+type BoardParts = (
+    Board,
+    Option<crate::probe::Ports>,
+    Option<embassy_stm32::gpio::Input<'static>>,
+);
 impl Board {
     pub fn new() -> Result<Self, InitError> {
-        Self::new_inner(false).map(|(board, _)| board)
+        Self::new_inner(false, false).map(|(board, _, _)| board)
     }
     /// APP_B acquires sensor UARTs alongside the host, with no second HAL init.
     pub fn new_with_probe() -> Result<(Self, crate::probe::Ports), InitError> {
-        let (board, ports) = Self::new_inner(true)?;
+        let (board, ports, _) = Self::new_inner(true, false)?;
         Ok((board, ports.ok_or(InitError::Uart)?))
     }
-    fn new_inner(with_probe: bool) -> Result<(Self, Option<crate::probe::Ports>), InitError> {
+    /// A maintenance experiment may independently observe the PPS pin as an
+    /// input. APP_A's TIM2/PA15 owner is not constructed in this board variant.
+    pub fn new_with_pps_probe() -> Result<ProbePpsBoard, InitError> {
+        let (board, ports, pps) = Self::new_inner(true, true)?;
+        Ok((
+            board,
+            ports.ok_or(InitError::Uart)?,
+            pps.ok_or(InitError::Clock)?,
+        ))
+    }
+    fn new_inner(with_probe: bool, with_pps: bool) -> Result<BoardParts, InitError> {
         // Consume a checked request before any clock code can run. The RCC
         // configuration below also preserves BDCR exactly across handoff.
         let requested = consume_request();
@@ -62,6 +82,8 @@ impl Board {
         config.baudrate = crate::HOST_BAUD;
         let uart =
             Uart::new_blocking(p.USART1, p.PB15, p.PB14, config).map_err(|_| InitError::Uart)?;
+        let pps = with_pps
+            .then(|| embassy_stm32::gpio::Input::new(p.PA15, embassy_stm32::gpio::Pull::None));
         let ports = if with_probe {
             config.baudrate = crate::GNSS_BAUD;
             let a =
@@ -94,6 +116,7 @@ impl Board {
                 layout,
             },
             ports,
+            pps,
         ))
     }
     pub fn now_us(&mut self) -> u64 {
