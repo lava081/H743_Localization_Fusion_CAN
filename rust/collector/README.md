@@ -16,20 +16,31 @@ TX storage is four 774-byte slots including an in-flight slot. Telemetry leaves 
 
 Set `H743_BUILD` to a printable 1..63-byte build identifier for release provenance. HELLO and RUNTIME_DIAG report it. Project-owned regressions and frozen test fixtures have been removed. Compilation checks do not establish physical installation, sensor calibration, PPS uncertainty, baud electrical margin or hardware acceptance.
 
-## Dual-GNSS source semantics and host gates
+## Dual-GNSS source semantics and vehicle geometry
 
-The MCU forwards the receiver's checksum-valid raw RELPOS event, baseline and
-reported accuracy without a vehicle-size or navigation-accuracy threshold.
-Installation-specific baseline envelopes and heading-accuracy policy belong to
-the host. Historical rejection bits 4 (physical baseline range) and 8 (heading
-accuracy limit) remain reserved and are not reused; archived observations that
-carry those source rejections are not reinterpreted as valid by the host.
+The build-only parser reads `vehicle_geometry.length_m` from the explicitly
+selected, SHA256-bound profile, with `vehicle_geometry.units.length = "m"`.
+Positive length is rounded to integer millimetres as `L_mm = floor(length_m *
+1000 + 0.5)`. The firmware uses the closed coarse mounting envelope
+`[floor(L_mm / 2), ceil(3 * L_mm / 2)]`. Both bounds must fit positive int32
+millimetres. Missing, nonnumeric, nonfinite, nonpositive or unrepresentable
+geometry fails the build; there is no runtime profile read or vehicle fallback.
+`wheel_geometry.rs` and `wheel_geometry_receipt.json` include the generated
+vehicle length and baseline bounds alongside the unchanged wheel scale.
 
-Receiver validity/moving-reference flags and carrier semantics, UBX version and
-HP representation, integer-domain checks, epoch/order/recovery and finite age
-remain checked. A negative signed UBX baseline cannot be represented by the
-public u32 field and is rejected as numerical-domain reason 2. Zero, short or
-long nonnegative representable baselines and the complete u32 accuracy are
-retained; they do not grant heading or navigation eligibility. The host's
-vehicle profile independently rejects zero or out-of-envelope lengths, poor
-accuracy and invalid receiver state. No MCU fusion or CAN is reintroduced.
+RELPOS outside that interval, including zero, sets source rejection mask value
+`4` and withdraws current admission. The checksum-valid raw event is still
+forwarded with its original baseline, heading, accuracy, flags, raw counter,
+iTOW and receive time. This broad envelope is not measured antenna spacing,
+installation verification, a heading-accuracy guarantee or navigation permission.
+The host independently derives the same envelope from the selected profile.
+Historical source rejections remain rejections; new bounds never retroactively
+qualify old observations. Heading-accuracy rejection mask value `8` stays unused
+on the MCU; the host owns navigation accuracy and installation policy.
+
+Receiver validity/moving-reference flags and Float/Fixed carrier semantics,
+UBX version and HP representation, integer-domain checks, epoch/order/recovery
+and finite age remain checked. A negative signed UBX baseline cannot be
+represented by the public u32 field and retains numerical-domain reason `2`.
+The entire representable raw accuracy remains intact. No MCU fusion or CAN is
+introduced, and no report rate, queue, deadline or interrupt priority changes.

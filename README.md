@@ -29,7 +29,12 @@ WHEEL_PROFILE=/selected/profile.json WHEEL_PROFILE_SHA256=<expected-sha256> \
 ```
 
 主机为 x86_64 时显式改用对应 host target。正式固件必须同时指定 profile 和期望 SHA；
-构建期从 `vehicle_geometry.wheel_radius_m` 生成外径与收据，运行中不读 profile 或自动改径。
+构建期从 `vehicle_geometry.wheel_radius_m` 生成外径，并由同一配置的 `length_m` 生成
+双天线基线闭区间：车长先以 `floor(length_m * 1000 + 0.5)` 取整毫米，再取半车长至
+一点五倍车长（下界向下、上界向上取整）。单位必须显式为米；非法或溢出几何使构建失败。
+生成常量与收据绑定该 profile 的 SHA256，运行中不读配置或自动改径。范围外的原始 RELPOS
+仍完整转发，仅以拒收掩码值 `4` 撤销准入；该宽包络不代表精确天线标定或导航资格，详见
+[双天线语义](rust/collector/README.md#dual-gnss-source-semantics-and-vehicle-geometry)。
 实际 release ELF 的向量、启动段、DMA 区和 SRAM Flash 写入闭包由
 `rust/platform/audit_elf.py` 审计。
 

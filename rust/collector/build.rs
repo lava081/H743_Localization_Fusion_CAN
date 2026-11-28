@@ -1,4 +1,4 @@
-//! Build-only wheel geometry binding. Private profile contents never enter firmware.
+//! Build-only vehicle geometry binding. Private profile contents never enter firmware.
 use std::{
     env, fs,
     io::Write,
@@ -76,12 +76,42 @@ fn main() {
         radius.is_finite() && radius > 0.0 && diameter_f32.is_finite() && diameter_f32 > 0.0,
         "wheel radius must produce a finite positive f32 diameter"
     );
+    let length = geometry
+        .get("length_m")
+        .and_then(|v| v.as_f64())
+        .expect("length_m must be numeric");
+    let length_mm = (length * 1000.0 + 0.5).floor();
+    assert!(
+        length.is_finite()
+            && length > 0.0
+            && length_mm.is_finite()
+            && length_mm >= 2.0
+            && length_mm <= i32::MAX as f64,
+        "vehicle length must round to positive int32 millimetres with a positive half-length"
+    );
+    let length_mm = length_mm as i64;
+    let baseline_min_mm = length_mm / 2;
+    let baseline_max_mm = length_mm + (length_mm + 1) / 2;
+    assert!(
+        baseline_max_mm <= i32::MAX as i64,
+        "vehicle-length baseline envelope must fit positive int32 millimetres"
+    );
     let out = env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR");
     let out = Path::new(&out);
-    let header=format!("// Generated at build time from a SHA256-bound vehicle profile.\n// Profile SHA256: {digest}\npub const WHEEL_RADIUS_M: f64 = f64::from_bits(0x{:016x});\npub const WHEEL_DIAMETER_M: f32 = f32::from_bits(0x{:08x});\n",radius.to_bits(),diameter_f32.to_bits());
+    let header = format!(
+        "// Generated at build time from a SHA256-bound vehicle profile.\n\
+         // Profile SHA256: {digest}\n\
+         pub const WHEEL_RADIUS_M: f64 = f64::from_bits(0x{:016x});\n\
+         pub const WHEEL_DIAMETER_M: f32 = f32::from_bits(0x{:08x});\n\
+         pub const VEHICLE_LENGTH_MM: i32 = {length_mm};\n\
+         pub const GNSS_BASELINE_MIN_MM: i32 = {baseline_min_mm};\n\
+         pub const GNSS_BASELINE_MAX_MM: i32 = {baseline_max_mm};\n",
+        radius.to_bits(),
+        diameter_f32.to_bits()
+    );
     let header_path = out.join("wheel_geometry.rs");
     fs::write(&header_path, &header).expect("cannot write wheel constants");
-    let receipt = serde_json::json!({"schema":"h743-wheel-geometry-build-v1","profile_path":path,"profile_sha256":digest,"vehicle_geometry":geometry,"wheel_radius_m":radius,"wheel_diameter_m":diameter,"wheel_diameter_f32_bits":format!("0x{:08x}",diameter_f32.to_bits()),"meters_per_pulse_f32_bits":format!("0x{:08x}",(std::f32::consts::PI*diameter_f32/160.0).to_bits()),"generated_file":"wheel_geometry.rs","generated_sha256":sha256(header.as_bytes()),"firmware_expression":"core::f32::consts::PI * geometry::WHEEL_DIAMETER_M / 160.0","runtime_profile_io":false});
+    let receipt = serde_json::json!({"schema":"h743-wheel-geometry-build-v1","profile_path":path,"profile_sha256":digest,"vehicle_geometry":geometry,"vehicle_length_m":length,"vehicle_length_mm":length_mm,"gnss_baseline_min_mm":baseline_min_mm,"gnss_baseline_max_mm":baseline_max_mm,"gnss_baseline_policy":"closed interval [floor(L_mm/2), ceil(3*L_mm/2)]; L_mm=floor(length_m*1000+0.5)","wheel_radius_m":radius,"wheel_diameter_m":diameter,"wheel_diameter_f32_bits":format!("0x{:08x}",diameter_f32.to_bits()),"meters_per_pulse_f32_bits":format!("0x{:08x}",(std::f32::consts::PI*diameter_f32/160.0).to_bits()),"generated_file":"wheel_geometry.rs","generated_sha256":sha256(header.as_bytes()),"firmware_expression":"core::f32::consts::PI * geometry::WHEEL_DIAMETER_M / 160.0","runtime_profile_io":false});
     fs::write(
         out.join("wheel_geometry_receipt.json"),
         serde_json::to_vec_pretty(&receipt).unwrap(),

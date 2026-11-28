@@ -31,7 +31,14 @@ Release builds require an explicitly selected `WHEEL_PROFILE` and its expected
 `WHEEL_PROFILE_SHA256`. The collector's build-only JSON parser reads
 `vehicle_geometry.wheel_radius_m`, doubles it at build time, and generates a typed
 f32 diameter plus a receipt containing path/hash, geometry and generated-file
-SHA256 under Cargo OUT_DIR. The runtime never opens a profile or changes radius.
+SHA256 under Cargo OUT_DIR. The same input's `vehicle_geometry.length_m` binds
+positive integer vehicle millimetres (`floor(length_m * 1000 + 0.5)`) and the
+inclusive GNSS baseline envelope `[floor(L_mm/2), ceil(3*L_mm/2)]`. These generated
+constants and receipt fields fail the build for missing, nonfinite or out-of-range
+geometry. The MCU marks out-of-envelope RELPOS with rejection mask value `4`
+while retaining the complete raw event; navigation accuracy and installation
+qualification remain host responsibilities. See [collector semantics](collector/README.md).
+The runtime never opens a profile or changes radius.
 The pulse scale stays `PI * diameter_f32 / 160.0`. `cargo.sh` binds the checked-in
 public sd9 profile only for non-release host checks; a release cannot silently use
 that default. `serde_json =1.0.145` is a host build dependency and never links into

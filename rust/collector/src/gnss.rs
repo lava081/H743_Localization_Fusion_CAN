@@ -1,6 +1,7 @@
 //! GPIO-bound u-blox observation collector. UID is diagnostic data, never admission.
 //! Epoch ordering, loss-of-fix revocation and three-epoch clock-domain recovery
 //! follow the production C driver. Received time is validation, not acquisition.
+use crate::wheel::geometry::{GNSS_BASELINE_MAX_MM, GNSS_BASELINE_MIN_MM};
 use h743_proto::{DualGnss, GnssPvt};
 pub const WEEK_MS: u32 = 604_800_000;
 pub const MAX_AGE_US: u64 = 1_500_000;
@@ -600,9 +601,11 @@ impl State {
         if coordinates.iter().any(Option::is_none) || length < 0 {
             reason |= 2
         }
-        // Historical reason bits 4 (vehicle baseline envelope) and 8 (heading
-        // accuracy threshold) remain reserved. Installation/quality policy is
-        // evaluated by the host from the unmodified raw fields, not on MCU.
+        // Build-bound coarse vehicle envelope; preserve the raw event below
+        // even when its baseline cannot qualify. Accuracy reason 8 stays unused.
+        if !(GNSS_BASELINE_MIN_MM..=GNSS_BASELINE_MAX_MM).contains(&length) {
+            reason |= 4
+        }
         if flags & 0x127 != 0x127 {
             reason |= 16
         }
