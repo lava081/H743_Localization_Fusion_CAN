@@ -27,4 +27,6 @@ else
     unset WHEEL_PROFILE_HOST_DEFAULT
 fi
 cd "$rust_project_dir"
-exec cargo "$@"
+python3 "$rust_project_dir/vendor/prepare_embassy.py"
+# Keep firmware panic locations stable when the pinned dependency is external.
+exec cargo --config "target.thumbv7em-none-eabihf.rustflags=[\"--remap-path-prefix=$rust_repo_dir/.runtime/deps/h743-rust/embassy-stm32-0.6.0=vendor/embassy-stm32\"]" "$@"

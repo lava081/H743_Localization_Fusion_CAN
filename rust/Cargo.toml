@@ -26,4 +26,4 @@ debug = 2
 panic = "abort"
 
 [patch.crates-io]
-embassy-stm32 = { path = "vendor/embassy-stm32" }
+embassy-stm32 = { path = "../../.runtime/deps/h743-rust/embassy-stm32-0.6.0" }

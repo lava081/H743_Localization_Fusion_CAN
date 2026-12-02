@@ -18,13 +18,20 @@ No build command writes a device.
 The pinned toolchain is Rust 1.94.0, `thumbv7em-none-eabihf`. `cargo.sh` uses the
 user's `$HOME/.rustup` and `$HOME/.cargo` toolchain/cache directories, with build
 outputs isolated in `.runtime/build/h743-rust`; it does not edit shell profiles
-or use source `target/`.
+or use source `target/`. Before invoking Cargo it verifies the pinned
+`embassy-stm32-0.6.0.crate` in that cache and materializes its USART RX fix under
+`.runtime/deps/h743-rust/embassy-stm32-0.6.0`. The complete dependency tree and
+`h743-origin.json` receipt are checked on every invocation. The tracked inputs
+are `vendor/prepare_embassy.py`, the complete `vendor/rx_status_flags.rs` helper
+and `licenses/Embassy-MIT.txt`; the full upstream HAL is a build dependency.
+If the crate cache is missing, run `cargo info embassy-stm32@0.6.0 --registry
+crates-io` outside this workspace once. Subsequent builds work offline.
 
 ```
-./cargo.sh check -p h743-platform
-./cargo.sh check --target aarch64-unknown-linux-gnu --workspace --lib
+./cargo.sh check --offline --locked -p h743-platform
+./cargo.sh check --offline --locked --target aarch64-unknown-linux-gnu --workspace --lib
 WHEEL_PROFILE=/selected/profile.json WHEEL_PROFILE_SHA256=<expected-sha256> \
-  ./cargo.sh build --release -p h743-boot -p h743-app-a -p h743-app-b --features firmware
+  ./cargo.sh build --offline --locked --release -p h743-boot -p h743-app-a -p h743-app-b --features firmware
 ```
 
 Release builds require an explicitly selected `WHEEL_PROFILE` and its expected
