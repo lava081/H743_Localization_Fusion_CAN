@@ -51,7 +51,9 @@ WHEEL_PROFILE=/selected/profile.json WHEEL_PROFILE_SHA256=<expected-sha256> \
 常规更新全部走 [Boot 串口 CLI](tools/h743/README.md)，只擦所选 APP，保护 Boot 和另一个槽。
 分片 CRC 错误请求有限重传，长度、整镜像 CRC、向量和元数据校验通过后才运行所选槽。
 APP_A 和 APP_B 均支持运行时 Protobuf 请求返回 Boot，ACK 必须真实发送完成后才复位。
-初装完整布局是另行审核的操作；裸 APP 不能当作全片镜像。不备份旧 Flash，不自动回滚或重刷。
+首次安装使用 [ST-Link + probe-rs](tools/h743/README.md#首次烧录st-link--probe-rs仅-bootloader)，
+仅擦写首个 128KiB Bootloader 扇区，随后通过 Boot 串口分别安装 APP_A/B。
+不作全片擦除，不备份旧 Flash，不自动回滚或重刷。
 
 ## 采集合同
 

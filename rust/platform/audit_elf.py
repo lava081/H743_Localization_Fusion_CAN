@@ -11,11 +11,14 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--toolbin", type=pathlib.Path, required=True)
 parser.add_argument("--images", type=pathlib.Path, required=True)
 parser.add_argument("--output", type=pathlib.Path, required=True)
+parser.add_argument("--image", action="append", choices=("boot", "app-a", "app-b"),
+                    help="audit only selected images; default: boot, app-a and app-b")
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
 slots = {"boot": (0x08000000, 128 * 1024), "app-a": (0x08020000, 1664 * 1024 - 32), "app-b": (0x081C0000, 256 * 1024 - 32)}
 reports = {}
-for name, (origin, capacity) in slots.items():
+for name in dict.fromkeys(args.image or slots):
+    origin, capacity = slots[name]
     elf = args.images / f"h743-{name}"
     sections = subprocess.check_output([str(args.toolbin / "arm-none-eabi-objdump"), "-h", str(elf)], text=True)
     parsed = {m[1]: tuple(int(m[i], 16) for i in (2, 3, 4)) for m in re.finditer(r"^\s*\d+\s+(\S+)\s+([0-9a-f]+)\s+([0-9a-f]+)\s+([0-9a-f]+)", sections, re.M)}

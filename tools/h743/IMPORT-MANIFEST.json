@@ -1,23 +1,36 @@
 {
-  "test_fixture_algorithm_sha256": "fd8d2fa2542be87e46c4511aa2a1eb83a19713fe31626b662f551518bf35162c",
-  "source_pyocd_module_sha256": "a70ed6a621e46c16b697697aa4cd45f64281fdd143339aef3d74b66b1e40858b",
-  "publisher_bytes_changed": false,
-  "tests_use_tracked_offline_fixtures": false,
-  "relocation": {
-    "from": "tools/h743",
-    "to": "H743_Localization_Fusion_CAN_Final/tools/h743",
+  "schema": "h743-maintenance-tool-provenance-v3",
+  "historical_pyocd_import": {
+    "test_fixture_algorithm_sha256": "fd8d2fa2542be87e46c4511aa2a1eb83a19713fe31626b662f551518bf35162c",
+    "source_pyocd_module_sha256": "a70ed6a621e46c16b697697aa4cd45f64281fdd143339aef3d74b66b1e40858b",
     "publisher_bytes_changed": false,
-    "observer_bytes_changed": false,
-    "algorithm_source": ".runtime/vendor/pyocd (local, hash-pinned, not versioned)"
+    "tests_use_tracked_offline_fixtures": false,
+    "relocation": {
+      "from": "tools/h743",
+      "to": "H743_Localization_Fusion_CAN_Final/tools/h743",
+      "publisher_bytes_changed": false,
+      "observer_bytes_changed": false,
+      "algorithm_source": ".runtime/vendor/pyocd (local, hash-pinned, not versioned)"
+    }
   },
-  "schema": "h743-maintenance-tool-provenance-v2",
   "retired_publishers": {
     "h743_flash_application.py": "15523a5211b051cc0ecc236fd0e33dc457842ac0248dd85003d1ab4f3ca77f45",
     "h743_flash_publisher_sector.py": "3ee78ec37ddef045cb2e4fe99cd0b5196fb37f12172dcee614da25119120be4d"
   },
-  "current_factory_backend": {
-    "path": "h743_flash_backend.py",
-    "sha256": "53701d8568d084785413cbbf8a879c4012e0894d17ae9e133166d4f1d25fa527"
+  "current_initial_installation": {
+    "entrypoint": "h743_flash_factory.py",
+    "backend": "h743_flash_backend.py",
+    "backend_sha256": "385b2bccb973cd9a6aaf389a4f6ddfc937496beae3446197ad68fed3fb96b1fd",
+    "implementation": "probe_rs/src/main.rs",
+    "dependency": "probe-rs=0.31.0",
+    "dependency_lock": "probe_rs/Cargo.lock",
+    "probe": "ST-Link / SWD",
+    "user_flash_scope": {
+      "base": 134217728,
+      "bytes": 131072
+    },
+    "erase_policy": "one Boot sector; never whole-chip erase",
+    "app_a_app_b": "outside permitted write range"
   },
-  "note": "Retired publisher hashes identify historical source only; they do not review the new Rust factory/backend. Ordinary APP updates use h743_boot_cli.py."
+  "note": "Historical pyOCD hashes are provenance only and do not review the probe-rs backend. Initial installation writes Bootloader only; APP updates use h743_boot_cli.py."
 }

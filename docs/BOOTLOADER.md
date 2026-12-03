@@ -31,11 +31,17 @@ WHEEL_PROFILE=/selected/profile.json WHEEL_PROFILE_SHA256=<expected-sha256> \
   ./cargo.sh build --release -p h743-boot -p h743-app-a -p h743-app-b --features firmware
 ```
 
-将 release ELF 经 `rust/platform/audit_elf.py` 审计后转换 BIN，用 `build_factory_image.py`
-构造明确布局的初装镜像，或用 `h743_boot_cli.py package/plan/flash` 做目标 APP 包。
-普通 APP 更新全部走串口；SWD factory 入口仅用于另行审核的首次安装，默认只离线验证。
-它核对 UID/保护/启动选项、Rust 输入/几何收据、host ABI 和完整布局，不备份旧 Flash，
-不自动回滚/重试，也不把镜像一致等同原始采集或实车负载验收。
+首次安装使用 **ST-Link + probe-rs，仅烧录 Bootloader**：单独构建 `h743-boot`，
+将 release ELF 经 `rust/platform/audit_elf.py --image boot` 审计后转换 BIN，
+交给 `h743_flash_factory.py` 的 Bootloader-only 合同核对。入口默认离线；明确执行时只擦写
+`0x08000000–0x08020000` 首个 128KiB 扇区，APP_A/B 和末尾 commit 区均不在允许范围。
+不使用全片 EraseChip，不把 `build_factory_image.py` 生成的 Boot+A 镜像作为初装输入。
+
+它核对探针/MCU UID、2MiB 容量、保护/启动选项、Rust 源码、Boot release ELF 审计与
+固定 probe-rs 后端，不要求已安装 APP 或主机 APP ABI 配对。不写选项字节，不备份旧 Flash，
+不自动回滚/重试。烧录后复位并核对首扇区读回；空白 APP_A 时留在 Boot，后续 APP_A/B
+全部使用 `h743_boot_cli.py package/plan/flash` 串口更新。已有有效 A 时保留默认启动 A 的行为。
+实际命令、合同和维护收据见[首次烧录步骤](../tools/h743/README.md#首次烧录st-link--probe-rs仅-bootloader)。
 
 语言无关主机工具见 [工具 README](../tools/h743/README.md)。APP_B 编写者遵守
 [持续维护服务要求](../rust/app_b/AGENTS.md)，不可为了实验关闭返回 Boot 的入口。
