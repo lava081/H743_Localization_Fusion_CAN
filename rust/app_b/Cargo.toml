@@ -1,6 +1,6 @@
 [package]
 name = "h743-app-b"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 [dependencies]
 h743-contract = { path = "../contract" }

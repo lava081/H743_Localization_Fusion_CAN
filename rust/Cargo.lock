@@ -408,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "h743-app-a"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
@@ -419,7 +419,7 @@ dependencies = [
 
 [[package]]
 name = "h743-app-b"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "h743-boot"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "h743-collector"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "h743-contract",
  "h743-proto",
@@ -450,11 +450,11 @@ dependencies = [
 
 [[package]]
 name = "h743-contract"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "h743-platform"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "h743-proto"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "hash32"

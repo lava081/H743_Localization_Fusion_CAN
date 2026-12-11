@@ -1,6 +1,6 @@
 [package]
 name = "h743-platform"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
