@@ -22,8 +22,8 @@
   空间安装转换由主机应用一次；原始 IMU 不套旧人工航向偏移，轮速不混入 CAN/GNSS 派生速度。
 - RAW_IMU 100 Hz 是发布刷新，当前物理 RAW 身份约 25 Hz；MAG 10 Hz 使用同一 RAW 身份，
   wheel/CLOCK_REF 20 Hz。序号、原接收时间、有效位和未知物理误差必须保真。
-- 前轮 80 齿/160 个运动事件脉冲，外径由正式构建显式 profile 的 wheel_radius_m 换算，当前
-  650 mm。运行中不读配置或自动改径；GNSS/融合/CAN 结果不能冒充独立轮径真值。
+- 前轮 80 齿/160 个运动事件脉冲，标称外径 650 mm，同时完整转发原始脉冲计数与区间时刻供主机标定。
+  固件全车型统一通用，不引入单车几何编译分支；双天线基线门控与空间安装标定均在主机侧执行。
 - PPS 是实际 TIM2_CH1 捕获；GNSS 同源 cohort、UTC seed、probe 和 RTCM 都保留原会话、
   有限期限与真实发送完成证据。LOCKED/ESTIMATE 不是同步总精度保证。
 
@@ -32,8 +32,6 @@
 - 使用固定工具链/Cargo.lock 与真实生产 Rust 模块；自有测试和 fixtures 已按维护要求清理。
   变更后检查 host/ARM 编译、协议生成与严格 Clippy；生产输入改变时审计 ARM release ELF/向量/启动段。
   纯删除旧实现与测试工具改造不要求重新烧录已验固件。
-- 正式 release 同时显式指定 WHEEL_PROFILE 与 WHEEL_PROFILE_SHA256，保留生成几何与收据。
-  profile 只在构建时读取，不能无提示选默认私有配置。
 - Boot 稳定后 APP 更新全部使用 460800 Boot 串口更新器，只擦选定 APP；保护 Boot、另一槽和
   保留的 32B commit 区。ACK 必须真实 TC 完成后才跳转，APP_B 始终服务返回 Boot。
 - 初装完整 factory 布局单独核对 UID、容量、保护、启动选项和源码/主机 ABI；默认工具只离线。
@@ -43,4 +41,4 @@
 - 区分源码实现、离线验证、现场运行、代表性负载与实车运动精度。静止无轮脉冲时不伪造方向或
   kinematic valid；短窗口、hAcc、CRC 或 mock 不能证明整车厘米级精度。
 
-本仓库支持独立构建并由 GitHub Actions 自动产出经审计的 Release 固件包（`h743-firmware-<tag>.tar.gz`）与静态 `h743-probe-rs` 烧录后端；整车项目主机端不保留本地交叉编译链与构建中间产物，直接消费 GitHub Release 产物。本地构建输出仅放被忽略的 `build/`，私密配置与现场证据不提交入库。
+本仓库支持独立构建并由 GitHub Actions 自动产出经审计的通用裸 ELF 固件（`h743-boot.elf`、`h743-app-a.elf`、`h743-app-b.elf`）直接发布至 GitHub Release；整车项目主机端不保留本地交叉编译链与构建中间产物，直接消费 Release ELF（首次 ST-Link 烧录使用官方预构建 `probe-rs`）。本地构建输出仅放被忽略的 `build/`，私密配置与现场证据不提交入库。

@@ -6,26 +6,6 @@ export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$rust_repo_dir/build/rust-target}"
 export PATH="$CARGO_HOME/bin:$PATH"
-rust_release_requested=0
-rust_previous_arg=""
-for rust_cargo_arg in "$@"; do
-    if [[ "$rust_cargo_arg" == "--release" || "$rust_cargo_arg" == "--profile=release" ||
-          ( "$rust_previous_arg" == "--profile" && "$rust_cargo_arg" == "release" ) ]]; then
-        rust_release_requested=1
-    fi
-    rust_previous_arg="$rust_cargo_arg"
-done
-if (( rust_release_requested )) && [[ -z "${WHEEL_PROFILE:-}" || -z "${WHEEL_PROFILE_SHA256:-}" ]]; then
-    printf '%s\n' 'release requires explicit WHEEL_PROFILE and WHEEL_PROFILE_SHA256' >&2
-    exit 2
-fi
-if [[ -z "${WHEEL_PROFILE:-}" ]]; then
-    export WHEEL_PROFILE_HOST_DEFAULT=1
-    export WHEEL_PROFILE="$rust_repo_dir/profiles/sd8.json"
-    export WHEEL_PROFILE_SHA256="$(sha256sum -- "$WHEEL_PROFILE" | cut -d' ' -f1)"
-else
-    unset WHEEL_PROFILE_HOST_DEFAULT
-fi
 cd "$rust_project_dir"
 python3 "$rust_project_dir/vendor/prepare_embassy.py"
 # Keep firmware panic locations stable when the pinned dependency is external.

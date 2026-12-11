@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import struct
-from h743_boot_cli import BootError, SLOTS, crc32c, load_image
+from h743_boot_cli import BootError, SLOTS, crc32c, extract_elf32_flash, load_image
 BASE, END, BOOT_BYTES = 0x08000000, 0x08200000, 0x20000
 
 
@@ -37,7 +37,8 @@ def assemble(boot_path: Path, app_path: Path, output: Path):
     outputs = {output.resolve(), output.with_suffix('.hex').resolve(), output.with_suffix('.json').resolve()}
     if outputs & {boot_path.resolve(), app_path.resolve()}:
         raise BootError('factory outputs must differ from input images')
-    boot = boot_path.read_bytes()
+    boot_raw = boot_path.read_bytes()
+    boot = extract_elf32_flash(boot_raw, BASE, BOOT_BYTES) if boot_raw[:4] == b'\x7fELF' else boot_raw
     if not 8 <= len(boot) <= BOOT_BYTES:
         raise BootError('boot image exceeds its128KiB partition')
     msp, reset = struct.unpack_from('<II', boot)

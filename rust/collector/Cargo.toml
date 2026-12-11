@@ -7,6 +7,3 @@ license = "MIT"
 [dependencies]
 h743-proto = { path = "../proto" }
 h743-contract = { path = "../contract" }
-
-[build-dependencies]
-serde_json = "=1.0.145"

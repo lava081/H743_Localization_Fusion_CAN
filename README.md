@@ -19,31 +19,21 @@ PB14 TX 送往主机 RX，主机 TX 经收发器送入 PB15 RX，并连接信号
 ## 构建和验证
 
 工具链固定 Rust 1.94.0，目标 `thumbv7em-none-eabihf`；依赖和局部 HAL 修正由 Cargo.lock
-及源码固定。命令不操作设备，本地构建输出隔离在被 Git 忽略的 `build/`：
+及源码固定。固件对所有车辆统一通用，不包含单车几何编译分支；主机侧按各自车型配置独立执行轮径标定与双天线基线门控。本地构建输出隔离在被 Git 忽略的 `build/`：
 
 ```sh
 ./rust/cargo.sh check --target x86_64-unknown-linux-gnu --workspace --lib
-WHEEL_PROFILE="$PWD/profiles/sd8.json" WHEEL_PROFILE_SHA256="$(sha256sum profiles/sd8.json | cut -d' ' -f1)" \
-  ./rust/cargo.sh build --release -p h743-boot -p h743-app-a -p h743-app-b --features firmware
+./rust/cargo.sh build --release -p h743-boot -p h743-app-a -p h743-app-b --features firmware
 ```
 
 主机为 aarch64 时改用 `aarch64-unknown-linux-gnu`。推送至 `main` 的固件或构建输入变更由
 [`.github/workflows/build-firmware.yml`](.github/workflows/build-firmware.yml) 自动执行
-Protobuf 契约核对、主机与 ARM 严格 Clippy、Boot 与各车型（`profiles/sd8.json`、`profiles/sd9.json`）
-APP_A/APP_B Release 编译、`rust/platform/audit_elf.py` 段边界/SRAM 写入闭包审计、
-`rust/platform/startup_audit.py` Cortex-M7 Reset 仿真，以及静态 `h743-probe-rs`（`linux-arm64` /
-`linux-x86_64`）打包，并发布 GitHub Release。车端主机无需保留 Rust 或 `arm-none-eabi`
-编译工具链，可直接以 Release 固件包（`--release-bundle`）作为唯一产物输入更新槽位。
-
-正式固件必须同时指定 profile 和期望 SHA；
-构建期从 `vehicle_geometry.wheel_radius_m` 生成外径，并由同一配置的 `length_m` 生成
-双天线基线闭区间：车长先以 `floor(length_m * 1000 + 0.5)` 取整毫米，再取半车长至
-一点五倍车长（下界向下、上界向上取整）。单位必须显式为米；非法或溢出几何使构建失败。
-生成常量与收据绑定该 profile 的 SHA256，运行中不读配置或自动改径。范围外的原始 RELPOS
-仍完整转发，仅以拒收掩码值 `4` 撤销准入；该宽包络不代表精确天线标定或导航资格，详见
-[双天线语义](rust/collector/README.md#dual-gnss-source-semantics-and-vehicle-geometry)。
-实际 release ELF 的向量、启动段、DMA 区和 SRAM Flash 写入闭包由
-`rust/platform/audit_elf.py` 审计。
+Protobuf 契约核对、主机与 ARM 严格 Clippy、统一 `Boot` / `APP_A` / `APP_B` Release 编译、
+`rust/platform/audit_elf.py` 段边界/SRAM 写入闭包审计与 `rust/platform/startup_audit.py`
+Cortex-M7 Reset 仿真，并将裸 ELF 产物（`h743-boot.elf`、`h743-app-a.elf`、`h743-app-b.elf`）
+直接发布到 GitHub Release（不打包压缩归档）。车端主机无需保留 Rust 或 `arm-none-eabi`
+编译工具链，`h743_boot_cli.py` 直接读取 `.elf` 完成串口分区更新，首次 ST-Link 烧录 Bootloader
+直接使用官方预构建 `probe-rs` 工具。
 
 ## 分区和升级
 

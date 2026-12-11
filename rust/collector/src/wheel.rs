@@ -3,10 +3,10 @@
 use h743_proto::RawWheel;
 pub const ADC_MAX_SAMPLES: usize = 2048;
 pub const SAMPLE_PERIOD_US: u64 = 10;
-pub mod geometry {
-    include!(concat!(env!("OUT_DIR"), "/wheel_geometry.rs"));
-}
-pub const METERS_PER_PULSE: f32 = core::f32::consts::PI * geometry::WHEEL_DIAMETER_M / 160.0;
+/// Nominal 650 mm front tire physical scale (160 motion events/revolution).
+/// Raw pulse counts and interval ticks are forwarded alongside for host calibration.
+pub const NOMINAL_WHEEL_DIAMETER_M: f32 = 0.650;
+pub const METERS_PER_PULSE: f32 = core::f32::consts::PI * NOMINAL_WHEEL_DIAMETER_M / 160.0;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     BatchLength,
