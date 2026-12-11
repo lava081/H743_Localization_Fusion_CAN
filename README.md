@@ -32,8 +32,12 @@ Protobuf 契约核对、主机与 ARM 严格 Clippy、统一 `Boot` 与生产 `A
 `rust/platform/audit_elf.py` 段边界/SRAM 写入闭包审计与 `rust/platform/startup_audit.py`
 Cortex-M7 Reset 仿真，并将裸 ELF 产物（`h743-boot.elf`、`h743-app-a.elf`）直接发布到
 GitHub Release（不打包压缩归档；`APP_B` 仅为临时实验槽模板，生产 Release 不编译发布）。
-车端主机无需保留 Rust 或 `arm-none-eabi` 编译工具链，`h743_boot_cli.py` 直接读取 `.elf`
-完成串口分区更新，首次 ST-Link 烧录 Bootloader 直接使用官方预构建 `probe-rs` 工具。
+车端主机无需保留 Rust 或 `arm-none-eabi` 编译工具链；下一次更新时统一使用
+[`tools/h743/h743_release_fetch.py`](tools/h743/h743_release_fetch.py) 下载对应 Release 的
+`h743-boot.elf` 与 `h743-app-a.elf`，同时核对 SHA-256 与离线 ELF 分区/向量预检，并将副本及
+`SHA256SUMS.txt` 保留在被 Git 忽略的 `build/releases/<tag>/`。随后直接从该目录通过
+`h743_boot_cli.py` 读取 `.elf` 完成串口分区更新，首次 ST-Link 烧录 Bootloader 直接使用官方预构建
+`probe-rs` 与 `h743_flash_factory.py`。
 
 ## 分区和升级
 
@@ -45,11 +49,11 @@ GitHub Release（不打包压缩归档；`APP_B` 仅为临时实验槽模板，�
 
 两个 APP 的最后 32 字节由 Boot 最后提交完整性元数据，不属于链接空间。
 无任务默认启动完整的 APP_A；A 无效时停留 Boot，每秒发送固定启动失败帧，不自动运行 B。
-常规更新全部走 [Boot 串口 CLI](tools/h743/README.md)，只擦所选 APP，保护 Boot 和另一个槽。
+常规更新统一先用 `tools/h743/h743_release_fetch.py` 在被忽略的 `build/releases/<tag>/` 下载并核验 Release 副本，再从该目录走 [Boot 串口 CLI](tools/h743/README.md)，只擦所选 APP，保护 Boot 和另一个槽。
 分片 CRC 错误请求有限重传，长度、整镜像 CRC、向量和元数据校验通过后才运行所选槽。
 APP_A 和 APP_B 均支持运行时 Protobuf 请求返回 Boot，ACK 必须真实发送完成后才复位。
-首次安装使用 [ST-Link + probe-rs](tools/h743/README.md#首次烧录st-link--probe-rs仅-bootloader)，
-仅擦写首个 128KiB Bootloader 扇区，随后通过 Boot 串口分别安装 APP_A/B。
+首次安装从 `build/releases/<tag>/h743-boot.elf` 使用 [ST-Link + probe-rs](tools/h743/README.md#首次烧录st-link--probe-rs仅-bootloader)，
+仅擦写首个 128KiB Bootloader 扇区，随后通过 Boot 串口从 `build/releases/<tag>/h743-app-a.elf` 安装 `APP_A`（及按需安装 `APP_B`）。
 不作全片擦除，不备份旧 Flash，不自动回滚或重刷。
 
 ## 采集合同
