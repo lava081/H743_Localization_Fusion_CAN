@@ -10,8 +10,16 @@ Boot INFO、所选 APP 分片更新/CRC 重传/COMMIT/RUN，以及明确 ABORT�
 `--app-baud`/`--baud` 覆盖，不保留旧 C 实现或自动降回 1M。
 
 ```sh
-python3 h743_boot_cli.py plan --slot A --image /path/app-a.bin --sha256 <expected-sha>
-python3 h743_boot_cli.py flash --slot A --image /path/app-a.bin --sha256 <expected-sha> \
+# 推荐：直接使用 GitHub Actions Release 固件包（无需本地编译链或手动解压）
+python3 tools/h743/h743_boot_cli.py plan --slot A \
+  --release-bundle /path/h743-firmware-<tag>.tar.gz --profile sd8
+python3 tools/h743/h743_boot_cli.py flash --slot A \
+  --release-bundle /path/h743-firmware-<tag>.tar.gz --profile sd8 \
+  --maintenance-socket /path/h743-gnss-relay.sock.boot --baud 460800
+
+# 或显式指定单槽 BIN 与期望 SHA256
+python3 tools/h743/h743_boot_cli.py plan --slot A --image /path/app-a.bin --sha256 <expected-sha>
+python3 tools/h743/h743_boot_cli.py flash --slot A --image /path/app-a.bin --sha256 <expected-sha> \
   --maintenance-socket /path/h743-gnss-relay.sock.boot --baud 460800
 ```
 
@@ -42,32 +50,33 @@ ST-Link 使用 SWDIO、SWCLK、GND 和目标板参考电压连接，目标板须
 500kHz；ST-Link V2 可使用不高于该值的实际档位（例如 480kHz）。probe-rs 普通 attach
 会为清理硬件断点短暂暂停并恢复原运行核；入口在连接前再次核对维护边界，attach 不复位 MCU。
 
-从仓库根目录构建固定 `probe-rs=0.31.0` 的主机后端；它与 MCU 固件工作区分开：
+GitHub Actions Release 已自动构建并发布 `h743-probe-rs-linux-arm64-<tag>.tar.gz` 与
+`h743-probe-rs-linux-x86_64-<tag>.tar.gz`（含静态链接 `h743-probe-rs`、`describe.json`
+及 `source-sha256.json`），车端主机无需保留本地 Rust 工具链即可核验与使用。
+在独立开发环境中如需从本仓库源码构建固定 `probe-rs=0.31.0` 的主机后端（与 MCU 固件工作区分开）：
 
 ```sh
-CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$PWD/.runtime/build/h743-probe-rs" \
-  nice -n 10 cargo +1.94.0 build --locked --release \
-  --manifest-path H743_Localization_Fusion_CAN_Final/tools/h743/probe_rs/Cargo.toml
-.runtime/build/h743-probe-rs/release/h743-probe-rs --describe
+CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR="$PWD/build/h743-probe-rs" \
+  cargo +1.94.0 build --locked --release \
+  --manifest-path tools/h743/probe_rs/Cargo.toml
+build/h743-probe-rs/release/h743-probe-rs --describe
 ```
 
 `--describe` 只输出内建目标/算法/允许范围，不枚举探针或接触 USB；无参数及 `--help`
 同样不接设备。后端通过一个持续的 probe-rs 会话完成身份核对、首扇区擦写和复位后读回，
 不会逐条启动多个 CLI 会话。后端程序供已审核的 Python 入口使用，不直接作为烧录命令。
 
-Boot 可单独构建和审计，不要求预先构建/烧录 APP。构建脚本仍要求显式 profile 与 SHA：
+Boot 镜像与审计收据已包含在 Release 包的 `boot/` 目录中；独立开发构建时也可单独构建和审计：
 
 ```sh
-cd H743_Localization_Fusion_CAN_Final/rust
-WHEEL_PROFILE=/selected/profile.json WHEEL_PROFILE_SHA256=<expected-sha256> \
-  ./cargo.sh build --locked --release -p h743-boot --features firmware
-cd ../..
-python3 H743_Localization_Fusion_CAN_Final/rust/platform/audit_elf.py \
-  --toolbin /usr/bin --images .runtime/build/h743-rust/thumbv7em-none-eabihf/release \
-  --image boot --output .runtime/evidence/h743-initial-boot/elf-audit
+WHEEL_PROFILE="$PWD/profiles/sd8.json" WHEEL_PROFILE_SHA256="$(sha256sum profiles/sd8.json | cut -d' ' -f1)" \
+  ./rust/cargo.sh build --locked --release -p h743-boot --features firmware
+python3 rust/platform/audit_elf.py \
+  --toolbin /usr/bin --images build/rust-target/thumbv7em-none-eabihf/release \
+  --image boot --output build/elf-audit
 arm-none-eabi-objcopy -O binary \
-  .runtime/build/h743-rust/thumbv7em-none-eabihf/release/h743-boot \
-  .runtime/evidence/h743-initial-boot/bootloader.bin
+  build/rust-target/thumbv7em-none-eabihf/release/h743-boot \
+  build/bootloader.bin
 ```
 
 审核合同使用 `h743-bootloader-publication-v1`。所有文件描述符均为规范化绝对路径及 SHA256，
@@ -111,11 +120,11 @@ arm-none-eabi-objcopy -O binary \
 先离线验证已审核合同，再明确执行。以下命令从仓库根目录运行：
 
 ```sh
-python3 H743_Localization_Fusion_CAN_Final/tools/h743/h743_flash_factory.py \
+python3 tools/h743/h743_flash_factory.py \
   --contract /absolute/bootloader-contract.json --contract-sha256 <reviewed-contract-sha256>
-python3 H743_Localization_Fusion_CAN_Final/tools/h743/h743_flash_factory.py \
+python3 tools/h743/h743_flash_factory.py \
   --contract /absolute/bootloader-contract.json --contract-sha256 <reviewed-contract-sha256> \
-  --execute --output /absolute/repo/.runtime/evidence/h743-initial-boot/attempt-001
+  --execute --output /absolute/journal/attempt-001
 ```
 
 不加 `--execute` 只检查本地文件，不运行后端、不打开设备。执行时镜像补 `0xff` 到首扇区，

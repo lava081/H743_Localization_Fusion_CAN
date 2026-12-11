@@ -1,0 +1,688 @@
+// Canonical contract: protocol/h743/v3/h743.proto. Actual payloads are Google Protobuf.
+// Outer framing is COBS + CRC32C. Normal header30B; transaction header22B. See README.md.
+syntax = "proto2";
+package h743.v3;
+import "h743_options.proto";
+// Domain metadata defines strict ranges and an INTERNAL adapter, never another wire format.
+option (h743.contract.logical_schema_json) = "{\"schema_name\":\"H743 Google Protobuf binary v3\",\"version\":3,\"byte_order\":\"little\",\"header_bytes\":30,\"crc_bytes\":4,\"raw_capacity\":768,\"encoded_capacity\":774,\"header_format\":\"<BB16sIQ\",\"crc32c\":{\"polynomial_reflected\":\"82F63B78\",\"initial\":\"FFFFFFFF\",\"xorout\":\"FFFFFFFF\",\"check_123456789\":\"E3069283\"},\"enums\":{\"mode\":[\"NO_SENSORS\",\"GNSS_ONLY\",\"IMU_ONLY\",\"WHEEL_ONLY\",\"GNSS_IMU\",\"GNSS_WHEEL\",\"IMU_WHEEL\",\"FULL\"],\"wheel_source\":[\"NONE\",\"PHYSICAL\",\"CAN\"],\"heading_source\":[\"NONE\",\"UNALIGNED\",\"IMU_ALIGNED\",\"DUAL_GNSS\",\"DUAL_REALIGNED\",\"DUAL_RECOVERING\",\"COURSE_INIT\",\"IMU_INITIAL\",\"IMU_PROVISIONAL\",\"IMU_MANUAL_COARSE\"],\"rtk_state\":[\"NO_FIX\",\"GNSS\",\"RTK_FLOAT\",\"RTK_FIXED\"],\"coord\":[\"UNKNOWN\",\"ENU\"],\"capture_mode\":[\"UNKNOWN\",\"tim2_ch1\"],\"pps_source\":[\"UNKNOWN\",\"gps_pps\"],\"time_event\":[\"UNKNOWN\",\"RECEIPT\",\"STATE_EVALUATION\",\"EXPOSURE_START_DECLARED\",\"FRAME_END_DECLARED\",\"LIDAR_FIRST_POINT\",\"IMU_SAMPLE\",\"WHEEL_INTERVAL\",\"FSYNC_COMMAND\",\"GNSS_EPOCH\",\"PACKET_VALIDATED\"],\"time_quality\":[\"UNKNOWN\",\"ESTIMATE\",\"TRANSPORT_BOUND\",\"TOTAL_BOUND\"],\"clock_state\":[\"UNSYNCED\",\"ACQUIRING\",\"LOCKED\",\"HOLDOVER\",\"FAULT\"],\"relay_state\":[\"IDLE\",\"ASSEMBLING\",\"UART_QUEUED\",\"UART_SENDING\",\"UART_COMPLETE\",\"REJECTED\",\"CLOSED\"],\"relay_reason\":[\"OK\",\"NOT_READY\",\"BUSY\",\"SESSION\",\"EPOCH\",\"LENGTH\",\"ORDER\",\"EXPIRED\",\"CRC\",\"TX_ERROR\",\"CLOCK\",\"IDENTITY\",\"DUPLICATE\",\"TX_STALLED\"],\"gnss_role\":[\"UNKNOWN\",\"MOVING_BASE\",\"ROVER\"],\"gnss_audit_status\":[\"UNKNOWN\",\"WAITING\",\"READBACK\",\"TIMEOUT\",\"MALFORMED\",\"TX_ERROR\"],\"power_status\":[\"OK\",\"BUSY\",\"TIMEOUT\",\"ADC_ERROR\",\"INVALID_REFERENCE\",\"CALIBRATION_INVALID\",\"SATURATED\",\"CLOCK_ERROR\",\"UNAVAILABLE\"]},\"kinds\":[{\"name\":\"HELLO\",\"rate_hz\":1,\"fields\":[{\"name\":\"boot_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"device_uid\",\"type\":\"bytes12\"},{\"name\":\"build\",\"type\":\"ascii64\"},{\"name\":\"uart_baud\",\"type\":\"u32\"},{\"name\":\"tick_hz\",\"type\":\"u32\"},{\"name\":\"capabilities\",\"type\":\"u32\"},{\"name\":\"clock_provenance\",\"type\":\"u8\"},{\"name\":\"init_status\",\"type\":\"u8\"}],\"payload_bytes\":91,\"raw_bytes\":139,\"wire_max_bytes\":141,\"notes\":[\"Replaces BOOT_ALIVE and all startup text; startup/periodic use same fixed schema; no blocking boot UART text.\",\"boot_id header nonce from bounded hardware RNG; failure makes boot_valid0 and no probe qualification.\"],\"id\":1,\"enabled\":true,\"protobuf_max_payload_bytes\":105},{\"name\":\"LOCALIZATION\",\"rate_hz\":20,\"fields\":[{\"name\":\"ts\",\"type\":\"u32\"},{\"name\":\"lat\",\"type\":\"f64\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"lon\",\"type\":\"f64\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"x\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"y\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"alt\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"heading\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"speed\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"accuracy\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"mode\",\"type\":\"u8\",\"enum\":\"mode\",\"allowed\":[0,1,2,3,4,5,6,7]},{\"name\":\"valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"dual_heading\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"dual_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"fused_heading\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"coord\",\"type\":\"u8\",\"enum\":\"coord\",\"allowed\":[0,1]},{\"name\":\"position_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"speed_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"wheel_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"wheel_source\",\"type\":\"u8\",\"enum\":\"wheel_source\",\"allowed\":[0,1,2]},{\"name\":\"heading_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"fused_heading_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"absolute_position_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"rtk_status\",\"type\":\"u8\"}],\"payload_bytes\":64,\"raw_bytes\":131,\"wire_max_bytes\":133,\"notes\":[\"All original 23 business fields retained. NaN independently denotes never-observed values.\",\"Current quality/origin are paired through TIMED_STATE exact localization sequence, never latest NAV.\"],\"id\":2,\"enabled\":true,\"protobuf_max_payload_bytes\":97},{\"name\":\"HEADING_FUSION\",\"rate_hz\":20,\"fields\":[{\"name\":\"ts\",\"type\":\"u32\"},{\"name\":\"seq\",\"type\":\"u32\"},{\"name\":\"imu\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"dual\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"dual_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"dual_carr\",\"type\":\"u8\"},{\"name\":\"dual_age\",\"type\":\"u32\"},{\"name\":\"error\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"fused\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"source\",\"type\":\"u8\",\"enum\":\"heading_source\",\"allowed\":[0,1,2,3,4,5,6,7,8,9]}],\"payload_bytes\":31,\"raw_bytes\":79,\"wire_max_bytes\":81,\"notes\":[\"ts equals LOCALIZATION FusionPose timestamp; payload seq generation attempts unchanged.\"],\"id\":3,\"enabled\":true,\"protobuf_max_payload_bytes\":45},{\"name\":\"WHEEL\",\"rate_hz\":20,\"fields\":[{\"name\":\"ts\",\"type\":\"u32\"},{\"name\":\"seq\",\"type\":\"u32\"},{\"name\":\"selected_ts\",\"type\":\"u32\"},{\"name\":\"selected_age\",\"type\":\"u32\"},{\"name\":\"selected_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"FL\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"FR\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"FL_VALID\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"FR_VALID\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"PHYSICAL\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"CAN\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"CAN_VALID\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"GNSS_SPEED\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"GNSS_SPEED_VALID\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"OUT\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"SRC\",\"type\":\"u8\",\"enum\":\"wheel_source\",\"allowed\":[0,1,2]},{\"name\":\"SINGLE\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"LR_DELTA\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"LR_RATIO\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"LR_MISMATCH\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"PC_DELTA\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"PC_MISMATCH\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"SLIP_SUSPECTED\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"SLIP_REASON\",\"type\":\"u8\"}],\"payload_bytes\":63,\"raw_bytes\":135,\"wire_max_bytes\":137,\"notes\":[\"selected_ts is chosen source state timestamp, not physical raw sample timestamp; valid flag disambiguates UINT32_MAX wrap.\"],\"id\":4,\"enabled\":true,\"protobuf_max_payload_bytes\":101},{\"name\":\"NAV_DIAG\",\"rate_hz\":1,\"fields\":[{\"name\":\"ts\",\"type\":\"u32\"},{\"name\":\"source\",\"type\":\"u8\"},{\"name\":\"dr\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"continuous\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"aligned\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"alignment_source\",\"type\":\"u8\"},{\"name\":\"estimate_flags\",\"type\":\"u8\"},{\"name\":\"heading_reliable\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"accuracy_current\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"stationary\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"static_hold\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"static_degraded\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"drift_reject\",\"type\":\"u8\"},{\"name\":\"origin_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"origin_lat\",\"type\":\"f64\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"origin_lon\",\"type\":\"f64\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"dr_age\",\"type\":\"u32\"},{\"name\":\"aiding_age\",\"type\":\"u32\"},{\"name\":\"dr_distance\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"limit\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"recovery\",\"type\":\"u8\"},{\"name\":\"gnss_reject\",\"type\":\"u32\"},{\"name\":\"heading_reject\",\"type\":\"u32\"},{\"name\":\"time_gap\",\"type\":\"u32\"},{\"name\":\"reanchors\",\"type\":\"u32\"},{\"name\":\"debug_mask\",\"type\":\"u32\"},{\"name\":\"imu_age\",\"type\":\"u32\"},{\"name\":\"gnss_a_age\",\"type\":\"u32\"},{\"name\":\"gnss_b_age\",\"type\":\"u32\"},{\"name\":\"wheel_age\",\"type\":\"u32\"},{\"name\":\"gnss_hacc_limit\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"fusion_policy\",\"type\":\"u8\"},{\"name\":\"aid_level\",\"type\":\"u8\"},{\"name\":\"aid_target\",\"type\":\"u8\"},{\"name\":\"aid_interval\",\"type\":\"u32\"},{\"name\":\"corrections\",\"type\":\"u32\"},{\"name\":\"imu_reject\",\"type\":\"u32\"},{\"name\":\"static_yaw_hold\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"wheel_slip\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"wheel_dir_fault\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"imu_raw_age\",\"type\":\"u32\"},{\"name\":\"imu_crc\",\"type\":\"u32\"},{\"name\":\"imu_timeout\",\"type\":\"u32\"},{\"name\":\"heading_aid_age\",\"type\":\"u32\"},{\"name\":\"heading_recovery\",\"type\":\"u8\"},{\"name\":\"dual_acc\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"imu_yaw_bias\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"manual_yaw_err\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false}],\"payload_bytes\":134,\"raw_bytes\":277,\"wire_max_bytes\":280,\"notes\":[\"One-hertz diagnostic observations never qualify a new twenty-hertz pose.\"],\"id\":5,\"enabled\":true,\"protobuf_max_payload_bytes\":243},{\"name\":\"RUNTIME_DIAG\",\"rate_hz\":1,\"fields\":[{\"name\":\"ts\",\"type\":\"u32\"},{\"name\":\"protocol\",\"type\":\"u8\"},{\"name\":\"build\",\"type\":\"ascii64\"},{\"name\":\"tx_ok\",\"type\":\"u32\"},{\"name\":\"tx_full\",\"type\":\"u32\"},{\"name\":\"tx_stale\",\"type\":\"u32\"},{\"name\":\"tx_rate\",\"type\":\"u32\"},{\"name\":\"tx_invalid\",\"type\":\"u32\"},{\"name\":\"tx_error\",\"type\":\"u32\"},{\"name\":\"tx_age_max\",\"type\":\"u32\"},{\"name\":\"fusion_skip\",\"type\":\"u32\"},{\"name\":\"wheel_skip\",\"type\":\"u32\"},{\"name\":\"loc_skip\",\"type\":\"u32\"},{\"name\":\"report_skip\",\"type\":\"u32\"},{\"name\":\"rx_budget\",\"type\":\"u32\"},{\"name\":\"rx_overrun\",\"type\":\"u32\"},{\"name\":\"loop_us_max\",\"type\":\"u32\"},{\"name\":\"fusion_us_max\",\"type\":\"u32\"},{\"name\":\"dwt_invalid\",\"type\":\"u32\"},{\"name\":\"debug_build\",\"type\":\"u8\",\"allowed\":[0,1]}],\"payload_bytes\":134,\"raw_bytes\":211,\"wire_max_bytes\":213,\"notes\":[\"Build bytes are printable ASCII1..63 in protobuf; the internal adapter zero-pads to64.\"],\"id\":6,\"enabled\":true,\"protobuf_max_payload_bytes\":177},{\"name\":\"F9P_DIAG\",\"rate_hz\":1,\"fields\":[{\"name\":\"A_BYTES\",\"type\":\"u32\"},{\"name\":\"A_PVT\",\"type\":\"u32\"},{\"name\":\"A_ERR\",\"type\":\"u32\"},{\"name\":\"A_RESTART\",\"type\":\"u32\"},{\"name\":\"A_AGE\",\"type\":\"u32\"},{\"name\":\"A_PVT_AGE\",\"type\":\"u32\"},{\"name\":\"B_BYTES\",\"type\":\"u32\"},{\"name\":\"B_PVT\",\"type\":\"u32\"},{\"name\":\"B_ERR\",\"type\":\"u32\"},{\"name\":\"B_RESTART\",\"type\":\"u32\"},{\"name\":\"B_AGE\",\"type\":\"u32\"},{\"name\":\"B_PVT_AGE\",\"type\":\"u32\"},{\"name\":\"A_HACC\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"B_HACC\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"A_SV\",\"type\":\"u8\"},{\"name\":\"B_SV\",\"type\":\"u8\"}],\"payload_bytes\":58,\"raw_bytes\":123,\"wire_max_bytes\":125,\"notes\":[],\"id\":7,\"enabled\":true,\"protobuf_max_payload_bytes\":89},{\"name\":\"RTK_DIAG\",\"rate_hz\":1,\"fields\":[{\"name\":\"A_pvt\",\"type\":\"u32\"},{\"name\":\"A_fix\",\"type\":\"u8\"},{\"name\":\"A_ok\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"A_diff\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"A_carr\",\"type\":\"u8\"},{\"name\":\"A_state\",\"type\":\"u8\",\"enum\":\"rtk_state\",\"allowed\":[0,1,2,3]},{\"name\":\"A_age\",\"type\":\"u32\"},{\"name\":\"B_pvt\",\"type\":\"u32\"},{\"name\":\"B_fix\",\"type\":\"u8\"},{\"name\":\"B_ok\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"B_diff\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"B_carr\",\"type\":\"u8\"},{\"name\":\"B_state\",\"type\":\"u8\",\"enum\":\"rtk_state\",\"allowed\":[0,1,2,3]},{\"name\":\"B_age\",\"type\":\"u32\"}],\"payload_bytes\":26,\"raw_bytes\":82,\"wire_max_bytes\":84,\"notes\":[],\"id\":8,\"enabled\":true,\"protobuf_max_payload_bytes\":48},{\"name\":\"DUAL_GNSS\",\"rate_hz\":1,\"fields\":[{\"name\":\"count\",\"type\":\"u32\"},{\"name\":\"valid_count\",\"type\":\"u32\"},{\"name\":\"current_rel_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"current_heading_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"current_is_moving\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"current_carr\",\"type\":\"u8\"},{\"name\":\"baseline_mm\",\"type\":\"u32\"},{\"name\":\"rel_heading_1e5deg\",\"type\":\"i32\"},{\"name\":\"vehicle_heading_1e5deg\",\"type\":\"i32\"},{\"name\":\"last_valid_carr\",\"type\":\"u8\"},{\"name\":\"age_ms\",\"type\":\"u32\"},{\"name\":\"fresh\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"raw_count\",\"type\":\"u32\"},{\"name\":\"raw_flags\",\"type\":\"u32\"},{\"name\":\"raw_baseline_mm\",\"type\":\"u32\"},{\"name\":\"raw_rel_heading_1e5deg\",\"type\":\"i32\"},{\"name\":\"raw_acc_heading_1e5deg\",\"type\":\"u32\"},{\"name\":\"raw_itow_ms\",\"type\":\"u32\"},{\"name\":\"raw_age_ms\",\"type\":\"u32\"},{\"name\":\"reject_reason\",\"type\":\"u32\"}],\"payload_bytes\":62,\"raw_bytes\":137,\"wire_max_bytes\":139,\"notes\":[\"Values use F9P_B RELPOS, not F9P_A PPS source.\",\"baseline_mm/rel_heading/vehicle_heading/age remain last parser-admitted historical values. raw_* describes latest checksum-valid64-byte B RELPOS, even software-rejected; raw_count0 means never observed and raw_age_ms UINT32_MAX. raw_flags is receiver flags, distinct from software current_rel_valid/current_heading_valid.\",\"reject_reason is a diagnostic bitmask for driver admission plus fusion accuracy/staleness pre-gates; zero is not proof of fused-heading acceptance, physical installation calibration or absolute heading accuracy. No validity or threshold is weakened.\"],\"id\":9,\"enabled\":true,\"protobuf_max_payload_bytes\":103},{\"name\":\"TIME_DIAG\",\"rate_hz\":1,\"fields\":[{\"name\":\"ts\",\"type\":\"u32\"},{\"name\":\"pps_count\",\"type\":\"u32\"},{\"name\":\"pps_tick_ms\",\"type\":\"u32\"},{\"name\":\"pps_age_ms\",\"type\":\"u32\"},{\"name\":\"period_ms\",\"type\":\"u32\"},{\"name\":\"period_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"capture_mode\",\"type\":\"u8\",\"enum\":\"capture_mode\",\"allowed\":[0,1]},{\"name\":\"source\",\"type\":\"u8\",\"enum\":\"pps_source\",\"allowed\":[0,1]},{\"name\":\"utc_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"protocol\",\"type\":\"u8\"},{\"name\":\"pps_capture_us\",\"type\":\"u32\"},{\"name\":\"timer_hz\",\"type\":\"u32\"},{\"name\":\"timer_now_us\",\"type\":\"u32\"},{\"name\":\"period_us\",\"type\":\"u32\"},{\"name\":\"pps_seen\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"pps_fresh\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"overcapture\",\"type\":\"u32\"},{\"name\":\"period_reject\",\"type\":\"u32\"},{\"name\":\"timer_ready\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"init_count\",\"type\":\"u32\"},{\"name\":\"pps_irq_delay_us\",\"type\":\"u32\"}],\"payload_bytes\":60,\"raw_bytes\":135,\"wire_max_bytes\":137,\"notes\":[\"PA15/TIM2_CH1 PPS capture diagnostics; absolute validity also requires CLOCK_REF proof and same-source GNSS seconds.\"],\"id\":10,\"enabled\":true,\"protobuf_max_payload_bytes\":101},{\"name\":\"POSE\",\"rate_hz\":20,\"fields\":[{\"name\":\"ts\",\"type\":\"u32\"},{\"name\":\"roll\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"pitch\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"yaw\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"velocity_x\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"velocity_y\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"attitude_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"velocity_vector_valid\",\"type\":\"u8\",\"allowed\":[0,1]}],\"payload_bytes\":26,\"raw_bytes\":69,\"wire_max_bytes\":71,\"notes\":[\"Optional small pose only if root freezes rate and input time semantics; no claim real acquisition timestamp.\"],\"id\":11,\"enabled\":false,\"protobuf_max_payload_bytes\":35},{\"name\":\"CLOCK_REF\",\"rate_hz\":20,\"fields\":[{\"name\":\"counter_epoch\",\"type\":\"u32\"},{\"name\":\"reference_id\",\"type\":\"u16\"},{\"name\":\"reference_epoch\",\"type\":\"u32\"},{\"name\":\"mapping_epoch\",\"type\":\"u32\"},{\"name\":\"map_sequence\",\"type\":\"u64\"},{\"name\":\"anchor_tick_us\",\"type\":\"u64\"},{\"name\":\"anchor_tai_ns\",\"type\":\"i64\"},{\"name\":\"tick_hz\",\"type\":\"u32\",\"allowed\":[1000000]},{\"name\":\"rate_correction_ppb\",\"type\":\"i64\"},{\"name\":\"rate_bound_known\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"rate_error_ppb\",\"type\":\"u32\"},{\"name\":\"valid_from_tick_us\",\"type\":\"u64\"},{\"name\":\"valid_until_tick_us\",\"type\":\"u64\"},{\"name\":\"tai_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"utc_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"tai_minus_utc_s\",\"type\":\"i32\"},{\"name\":\"leap_state\",\"type\":\"i16\",\"allowed\":[-1,0,1,2]},{\"name\":\"uncertainty_known\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"uncertainty_ns\",\"type\":\"u64\"},{\"name\":\"qualification\",\"type\":\"u8\",\"enum\":\"time_quality\",\"allowed\":[0,1,2,3]},{\"name\":\"state\",\"type\":\"u8\",\"enum\":\"clock_state\",\"allowed\":[0,1,2,3,4]},{\"name\":\"reason_flags\",\"type\":\"u32\"},{\"name\":\"pps_sequence\",\"type\":\"u32\"},{\"name\":\"association_streak\",\"type\":\"u8\"},{\"name\":\"source_epoch\",\"type\":\"u32\"},{\"name\":\"timegps_sequence\",\"type\":\"u64\"},{\"name\":\"timtp_sequence\",\"type\":\"u64\"},{\"name\":\"raw_qerr_ps\",\"type\":\"i32\"},{\"name\":\"qerr_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"integer_second_qualified\",\"type\":\"u8\",\"allowed\":[0,1]}],\"payload_bytes\":125,\"wire_max_bytes\":231,\"id\":12,\"enabled\":true,\"raw_bytes\":229,\"notes\":[],\"protobuf_max_payload_bytes\":195},{\"name\":\"TIMED_STATE\",\"rate_hz\":20,\"fields\":[{\"name\":\"localization_sequence\",\"type\":\"u32\"},{\"name\":\"heading_sequence\",\"type\":\"u32\"},{\"name\":\"pose_sequence\",\"type\":\"u64\"},{\"name\":\"evaluation_tick_us\",\"type\":\"u64\"},{\"name\":\"counter_epoch\",\"type\":\"u32\"},{\"name\":\"origin_epoch\",\"type\":\"u32\"},{\"name\":\"origin_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"origin_lat\",\"type\":\"f64\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"origin_lon\",\"type\":\"f64\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"continuous\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"heading_reliable\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"estimate_flags\",\"type\":\"u8\"},{\"name\":\"map_sequence\",\"type\":\"u64\"},{\"name\":\"reference_epoch\",\"type\":\"u32\"},{\"name\":\"mapping_epoch\",\"type\":\"u32\"},{\"name\":\"tai_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"tai_ns\",\"type\":\"i64\"},{\"name\":\"utc_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"input_time_qualified\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"input_uncertainty_known\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"input_uncertainty_ns\",\"type\":\"u64\"},{\"name\":\"imu_raw_source_id\",\"type\":\"u16\"},{\"name\":\"imu_raw_source_epoch\",\"type\":\"u32\"},{\"name\":\"imu_raw_source_sequence\",\"type\":\"u64\"},{\"name\":\"imu_raw_event\",\"type\":\"u8\",\"enum\":\"time_event\",\"allowed\":[0,1,2,3,4,5,6,7,8,9,10]},{\"name\":\"imu_raw_event_tick_us\",\"type\":\"u64\"},{\"name\":\"imu_raw_receive_tick_us\",\"type\":\"u64\"},{\"name\":\"imu_raw_interval_start_tick_us\",\"type\":\"u64\"},{\"name\":\"imu_raw_interval_end_tick_us\",\"type\":\"u64\"},{\"name\":\"imu_raw_event_time_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"imu_raw_physical_event_verified\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"imu_raw_uncertainty_known\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"imu_raw_uncertainty_ns\",\"type\":\"u64\"},{\"name\":\"imu_euler_source_id\",\"type\":\"u16\"},{\"name\":\"imu_euler_source_epoch\",\"type\":\"u32\"},{\"name\":\"imu_euler_source_sequence\",\"type\":\"u64\"},{\"name\":\"imu_euler_event\",\"type\":\"u8\",\"enum\":\"time_event\",\"allowed\":[0,1,2,3,4,5,6,7,8,9,10]},{\"name\":\"imu_euler_event_tick_us\",\"type\":\"u64\"},{\"name\":\"imu_euler_receive_tick_us\",\"type\":\"u64\"},{\"name\":\"imu_euler_interval_start_tick_us\",\"type\":\"u64\"},{\"name\":\"imu_euler_interval_end_tick_us\",\"type\":\"u64\"},{\"name\":\"imu_euler_event_time_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"imu_euler_physical_event_verified\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"imu_euler_uncertainty_known\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"imu_euler_uncertainty_ns\",\"type\":\"u64\"},{\"name\":\"wheel_source_id\",\"type\":\"u16\"},{\"name\":\"wheel_source_epoch\",\"type\":\"u32\"},{\"name\":\"wheel_source_sequence\",\"type\":\"u64\"},{\"name\":\"wheel_event\",\"type\":\"u8\",\"enum\":\"time_event\",\"allowed\":[0,1,2,3,4,5,6,7,8,9,10]},{\"name\":\"wheel_event_tick_us\",\"type\":\"u64\"},{\"name\":\"wheel_receive_tick_us\",\"type\":\"u64\"},{\"name\":\"wheel_interval_start_tick_us\",\"type\":\"u64\"},{\"name\":\"wheel_interval_end_tick_us\",\"type\":\"u64\"},{\"name\":\"wheel_event_time_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"wheel_physical_event_verified\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"wheel_uncertainty_known\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"wheel_uncertainty_ns\",\"type\":\"u64\"},{\"name\":\"gnss_aid_source_id\",\"type\":\"u16\"},{\"name\":\"gnss_aid_source_epoch\",\"type\":\"u32\"},{\"name\":\"gnss_aid_source_sequence\",\"type\":\"u64\"},{\"name\":\"gnss_aid_event\",\"type\":\"u8\",\"enum\":\"time_event\",\"allowed\":[0,1,2,3,4,5,6,7,8,9,10]},{\"name\":\"gnss_aid_event_tick_us\",\"type\":\"u64\"},{\"name\":\"gnss_aid_receive_tick_us\",\"type\":\"u64\"},{\"name\":\"gnss_aid_interval_start_tick_us\",\"type\":\"u64\"},{\"name\":\"gnss_aid_interval_end_tick_us\",\"type\":\"u64\"},{\"name\":\"gnss_aid_event_time_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"gnss_aid_physical_event_verified\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"gnss_aid_uncertainty_known\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"gnss_aid_uncertainty_ns\",\"type\":\"u64\"}],\"payload_bytes\":320,\"wire_max_bytes\":516,\"id\":13,\"enabled\":true,\"raw_bytes\":512,\"notes\":[\"Origin validity and latitude/longitude are frozen in the same immutable fusion pose; never borrowed from asynchronous NAV_DIAG.\"],\"protobuf_max_payload_bytes\":478},{\"id\":14,\"name\":\"GNSS_CONFIG_AUDIT\",\"enabled\":true,\"rate_hz\":1,\"fields\":[{\"name\":\"source_id\",\"type\":\"u16\",\"allowed\":[10,11]},{\"name\":\"source_epoch\",\"type\":\"u32\"},{\"name\":\"group\",\"type\":\"u8\",\"allowed\":[0,1,2,3,4,5,6,7]},{\"name\":\"status\",\"type\":\"u8\",\"enum\":\"gnss_audit_status\",\"allowed\":[0,1,2,3,4,5]},{\"name\":\"age_ms\",\"type\":\"u32\"},{\"name\":\"valid_mask\",\"type\":\"u8\",\"allowed_range\":[0,63]},{\"name\":\"value0\",\"type\":\"u32\"},{\"name\":\"value1\",\"type\":\"u32\"},{\"name\":\"value2\",\"type\":\"u32\"},{\"name\":\"value3\",\"type\":\"u32\"},{\"name\":\"value4\",\"type\":\"u32\"},{\"name\":\"value5\",\"type\":\"u32\"}],\"payload_bytes\":37,\"notes\":[\"Read-only RAM CFG-VALGET diagnostic snapshot; source IDs10/11, groups0..5 each source round-robin at total1Hz.\",\"Six u32 raw values follow gnss_readonly_audit.h key order; group5 value5=0. valid_mask identifies usable values only for READBACK; otherwise0.\",\"age_ms is time since last accepted checksum-valid readback in matching source_epoch, UINT32_MAX when unknown. Report timestamp is not readback timestamp.\",\"UNKNOWN/WAITING/TIMEOUT/MALFORMED/TX_ERROR do not imply unsupported or verified readiness. These observations never renew identity proof, host lease or frame TTL.\",\"Groups6/7 are fixed read-only RAM rate/reference-ID and existing message-output-rate snapshots. They never change receiver configuration or claim RTCM usage.\"],\"protobuf_max_payload_bytes\":56,\"raw_bytes\":90,\"wire_max_bytes\":92},{\"name\":\"HEADING_DIAG\",\"id\":15,\"rate_hz\":1,\"fields\":[{\"name\":\"ts\",\"type\":\"u32\"},{\"name\":\"raw_ts\",\"type\":\"u32\"},{\"name\":\"euler_ts\",\"type\":\"u32\"},{\"name\":\"counter_epoch\",\"type\":\"u32\"},{\"name\":\"pose_sequence\",\"type\":\"u64\"},{\"name\":\"evaluation_age_us\",\"type\":\"u32\"},{\"name\":\"imu_source_epoch\",\"type\":\"u32\"},{\"name\":\"raw_sequence\",\"type\":\"u64\"},{\"name\":\"euler_sequence\",\"type\":\"u64\"},{\"name\":\"raw_receive_age_us\",\"type\":\"u32\"},{\"name\":\"euler_receive_age_us\",\"type\":\"u32\"},{\"name\":\"flags\",\"type\":\"u16\"},{\"name\":\"gyro_x_rps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"gyro_y_rps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"gyro_z_rps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"roll_rad\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"pitch_rad\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"raw_yaw_rate_dps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"applied_yaw_rate_dps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"turn_step_deg\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"raw_turn_deg\",\"type\":\"f64\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"applied_turn_deg\",\"type\":\"f64\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"cal_scale\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"cal_bias_dps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"cal_updates\",\"type\":\"u32\"},{\"name\":\"cal_rejected\",\"type\":\"u32\"},{\"name\":\"cal_window_count\",\"type\":\"u8\"},{\"name\":\"cal_stable_intervals\",\"type\":\"u8\"}],\"payload_bytes\":124,\"protobuf_max_payload_bytes\":184,\"raw_bytes\":218,\"wire_max_bytes\":220,\"enabled\":true,\"notes\":[\"Fixed1Hz diagnostic of one completed fusion evaluation; never a physical IMU acquisition or20Hz business payload.\",\"Normal header retains boot/per-kind report sequence/TIM2 report tick. ts/raw_ts/euler_ts are independent HAL milliseconds. Age fields recover TIM2 validation/evaluation ticks only when flags are valid; UINT32_MAX unknown.\",\"IMU raw source20 and Euler21 share imu_source_epoch; full original sequences retained. flags bits0/1/2/3/4/5/6=evaluation time/raw sample/Euler sample/raw receive time/Euler receive time/static yaw hold/observer calibrated; reserved bits generated zero.\",\"gyro XYZ rad/s and roll/pitch rad are prepolicy decoder floats. raw/applied rates are compass degrees/s; propagation step is actual heading propagation, excluding GNSS corrections.\",\"f64 turn totals integrate valid raw/corrected intervals, not gaps, before static yaw hold.1Hz snapshots do not reconstruct100Hz raw data.\",\"Observer scale/bias/counters/window status are after the evaluation, applied to the next evaluation. No calibration or time-quality promotion from diagnosis.\"]},{\"name\":\"PROBE_REQ\",\"rate_hz\":2,\"fields\":[],\"payload_bytes\":0,\"raw_bytes\":26,\"wire_max_bytes\":28,\"notes\":[\"Envelope full host nonce128 and request sequence32; empty protobuf message. h1 stays on the host.\"],\"id\":240,\"enabled\":true,\"protobuf_max_payload_bytes\":0},{\"name\":\"PROBE_REPLY\",\"rate_hz\":2,\"fields\":[{\"name\":\"echo_nonce\",\"type\":\"bytes16\"},{\"name\":\"m2_tick_us\",\"type\":\"u64\",\"protobuf_type\":\"fixed64\"},{\"name\":\"m3_delta_us\",\"type\":\"u32\",\"allowed_range\":[0,200000]}],\"payload_bytes\":28,\"raw_bytes\":57,\"wire_max_bytes\":59,\"notes\":[\"Envelope nonce is MCU boot, seq is request ID; echo_nonce is complete host session nonce.\",\"m3_delta_us is queue-head m3 minus validated-request m2; bounded by 200000us software policy, not hardware latency bound.\"],\"id\":241,\"enabled\":true,\"protobuf_max_payload_bytes\":31},{\"name\":\"COARSE_UTC_SEED\",\"rate_hz\":0,\"fields\":[{\"name\":\"echo_host_nonce\",\"type\":\"bytes16\"},{\"name\":\"utc_lower_ns\",\"type\":\"i64\",\"protobuf_type\":\"sfixed64\"},{\"name\":\"interval_width_ns\",\"type\":\"u32\",\"allowed_range\":[0,999999999]}],\"payload_bytes\":28,\"protobuf_max_payload_bytes\":33,\"raw_bytes\":59,\"wire_max_bytes\":61,\"id\":242,\"enabled\":true,\"direction\":\"host_to_mcu\",\"notes\":[\"On-demand only; at most one seed for an accepted probe transaction, never a periodic navigation/control command.\",\"Header full nonce targets the MCU boot and header sequence is the successful probe request ID; payload carries the full host nonce.\",\"Exact UTC(m2) closed interval [utc_lower_ns,utc_lower_ns+interval_width_ns]; reject signed overflow or mathematical floor endpoints in different seconds.\",\"MCU actual-TX ledger binds m2, counter/source/config epochs and pulse continuity; stale/missing/consumed/mismatched ledger is rejected.\",\"Seed evidence selects an integer-second index only; NTP uncertainty is never claimed as PPS total precision.\"]},{\"id\":243,\"name\":\"GNSS_RELAY_OPEN\",\"rate_hz\":0,\"header_bytes\":22,\"direction\":\"host_to_mcu\",\"fields\":[{\"name\":\"relay_nonce\",\"type\":\"bytes16\"},{\"name\":\"expected_uid\",\"type\":\"bytes5\"},{\"name\":\"target_epoch\",\"type\":\"u32\"}],\"payload_bytes\":25,\"protobuf_max_payload_bytes\":31,\"raw_bytes\":57,\"wire_max_bytes\":59,\"enabled\":true,\"notes\":[\"expected_uid is a reserved five-byte compatibility field. OPEN and heartbeat ignore its contents; fixed GPIO source10, fresh configuration/role proof and exact epochs/session remain mandatory.\"]},{\"id\":244,\"name\":\"GNSS_RTCM_FRAGMENT\",\"rate_hz\":0,\"header_bytes\":22,\"direction\":\"host_to_mcu\",\"fields\":[{\"name\":\"relay_nonce\",\"type\":\"bytes16\"},{\"name\":\"target_epoch\",\"type\":\"u32\"},{\"name\":\"offset\",\"type\":\"u16\",\"allowed_range\":[0,1028]},{\"name\":\"total_length\",\"type\":\"u16\",\"allowed_range\":[6,1029]},{\"name\":\"remaining_ttl_ms\",\"type\":\"u16\",\"allowed_range\":[1,1000]},{\"name\":\"data\",\"type\":\"blob64\",\"min_length\":1}],\"payload_bytes\":92,\"protobuf_max_payload_bytes\":99,\"raw_bytes\":125,\"wire_max_bytes\":127,\"enabled\":true},{\"id\":245,\"name\":\"GNSS_RELAY_ACK\",\"rate_hz\":0,\"header_bytes\":22,\"direction\":\"mcu_to_host\",\"fields\":[{\"name\":\"relay_nonce\",\"type\":\"bytes16\"},{\"name\":\"target_epoch\",\"type\":\"u32\"},{\"name\":\"next_offset\",\"type\":\"u16\",\"allowed_range\":[0,1029]},{\"name\":\"credit_bytes\",\"type\":\"u8\",\"allowed\":[0,64]},{\"name\":\"state\",\"type\":\"u8\",\"enum\":\"relay_state\",\"allowed\":[0,1,2,3,4,5,6]},{\"name\":\"reason\",\"type\":\"u8\",\"enum\":\"relay_reason\",\"allowed\":[0,1,2,3,4,5,6,7,8,9,10,11,12,13]}],\"payload_bytes\":25,\"protobuf_max_payload_bytes\":33,\"raw_bytes\":59,\"wire_max_bytes\":61,\"enabled\":true},{\"id\":246,\"name\":\"GNSS_GGA\",\"rate_hz\":1,\"header_bytes\":22,\"direction\":\"mcu_to_host\",\"fields\":[{\"name\":\"relay_nonce\",\"type\":\"bytes16\"},{\"name\":\"target_epoch\",\"type\":\"u32\"},{\"name\":\"target_source_id\",\"type\":\"u16\",\"allowed\":[10,11]},{\"name\":\"target_uid\",\"type\":\"bytes5\"},{\"name\":\"source_epoch\",\"type\":\"u32\"},{\"name\":\"configuration_sequence\",\"type\":\"u32\"},{\"name\":\"pvt_itow_ms\",\"type\":\"u32\",\"allowed_range\":[0,604799999]},{\"name\":\"pvt_received_tick_us\",\"type\":\"u64\"},{\"name\":\"pvt_receive_age_ms\",\"type\":\"u16\",\"allowed_range\":[0,1500]},{\"name\":\"pvt_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"gga\",\"type\":\"blob128\",\"min_length\":0}],\"payload_bytes\":180,\"protobuf_max_payload_bytes\":198,\"raw_bytes\":224,\"wire_max_bytes\":226,\"enabled\":true,\"notes\":[\"target_uid is diagnostic only. Fixed GPIO target source10 and matching source/configuration/target epochs/session bind GGA; UID equality is not an admission condition.\"]},{\"id\":247,\"name\":\"GNSS_RELAY_STATUS\",\"rate_hz\":2,\"header_bytes\":30,\"direction\":\"mcu_to_host\",\"fields\":[{\"name\":\"source_id\",\"type\":\"u16\",\"allowed\":[10,11]},{\"name\":\"source_epoch\",\"type\":\"u32\"},{\"name\":\"target_epoch\",\"type\":\"u32\"},{\"name\":\"receiver_uid\",\"type\":\"bytes5\"},{\"name\":\"receiver_uart\",\"type\":\"u8\",\"allowed\":[0,1,2]},{\"name\":\"uart_baud\",\"type\":\"u32\"},{\"name\":\"proof_flags\",\"type\":\"u8\"},{\"name\":\"moving_rate\",\"type\":\"u8\"},{\"name\":\"configuration_sequence\",\"type\":\"u32\"},{\"name\":\"proof_age_ms\",\"type\":\"u32\"},{\"name\":\"role\",\"type\":\"u8\",\"enum\":\"gnss_role\",\"allowed\":[0,1,2]},{\"name\":\"reason\",\"type\":\"u8\",\"enum\":\"relay_reason\",\"allowed\":[0,1,2,3,4,5,6,7,8,9,10,11,12,13]},{\"name\":\"tx_completed_frames\",\"type\":\"u32\"},{\"name\":\"tx_failed_frames\",\"type\":\"u32\"}],\"payload_bytes\":40,\"protobuf_max_payload_bytes\":63,\"raw_bytes\":97,\"wire_max_bytes\":99,\"enabled\":true,\"notes\":[\"receiver_uid is optional diagnostic SEC-UNIQID. proof_flags bit0 (legacy IDENTITY_VALID) reports presence only; independent bit1 reports fresh configuration proof and bit6 target readiness. GPIO source fixes MOVING_BASE/ROVER role, not UID comparison.\"]},{\"id\":248,\"name\":\"GNSS_RELAY_CLOSE\",\"rate_hz\":0,\"header_bytes\":22,\"direction\":\"host_to_mcu\",\"fields\":[{\"name\":\"relay_nonce\",\"type\":\"bytes16\"}],\"payload_bytes\":16,\"protobuf_max_payload_bytes\":18,\"raw_bytes\":44,\"wire_max_bytes\":46,\"enabled\":true},{\"name\":\"GNSS_PVT\",\"id\":16,\"enabled\":true,\"rate_hz\":10,\"fields\":[{\"name\":\"source_id\",\"type\":\"u16\",\"allowed\":[10,11]},{\"name\":\"counter_epoch\",\"type\":\"u32\"},{\"name\":\"source_epoch\",\"type\":\"u32\"},{\"name\":\"source_sequence\",\"type\":\"u64\"},{\"name\":\"itow_ms\",\"type\":\"u32\",\"allowed_range\":[0,604799999]},{\"name\":\"received_tick_us\",\"type\":\"u64\"},{\"name\":\"receive_age_ms\",\"type\":\"u32\"},{\"name\":\"latitude_deg\",\"type\":\"f64\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"longitude_deg\",\"type\":\"f64\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"ellipsoid_height_m\",\"type\":\"f64\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"velocity_east_mps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"velocity_north_mps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"velocity_up_mps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"horizontal_accuracy_m\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"vertical_accuracy_m\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"speed_accuracy_mps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"fix_type\",\"type\":\"u8\"},{\"name\":\"rtk_status\",\"type\":\"u8\",\"allowed\":[0,1,2,3]},{\"name\":\"num_sv\",\"type\":\"u8\"},{\"name\":\"fix_ok\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"differential\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"position_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"velocity_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"receive_time_valid\",\"type\":\"u8\",\"allowed\":[0,1]}],\"payload_bytes\":90,\"notes\":[\"Independent receiver PVT, not MCU fused pose. Five snapshots per second per receiver, unchanged source_sequence is never a new measurement.\",\"iTOW is GNSS week-relative measurement time; received_tick_us is software validation time, not verified physical acquisition. Validity may revoke without advancing source_sequence.\"],\"protobuf_max_payload_bytes\":132,\"raw_bytes\":166,\"wire_max_bytes\":168},{\"name\":\"RAW_IMU\",\"rate_hz\":100,\"fields\":[{\"name\":\"source_id\",\"type\":\"u16\",\"allowed\":[20]},{\"name\":\"counter_epoch\",\"type\":\"u32\"},{\"name\":\"source_epoch\",\"type\":\"u32\"},{\"name\":\"source_sequence\",\"type\":\"u64\"},{\"name\":\"received_tick_us\",\"type\":\"u64\"},{\"name\":\"receive_age_ms\",\"type\":\"u32\"},{\"name\":\"accel_x_mps2\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"accel_y_mps2\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"accel_z_mps2\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"gyro_x_rps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"gyro_y_rps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"gyro_z_rps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"raw_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"receive_time_valid\",\"type\":\"u8\",\"allowed\":[0,1]}],\"payload_bytes\":56,\"notes\":[\"Original sensor axes; SI conversion only, no MCU attitude or gyro observer.\",\"Latest validated RAW packet identity and receive event remain unchanged on repeated/expired reports.\"],\"id\":17,\"enabled\":true,\"protobuf_max_payload_bytes\":76,\"raw_bytes\":110,\"wire_max_bytes\":112},{\"name\":\"RAW_WHEEL\",\"rate_hz\":20,\"fields\":[{\"name\":\"source_id\",\"type\":\"u16\",\"allowed\":[30]},{\"name\":\"counter_epoch\",\"type\":\"u32\"},{\"name\":\"source_epoch\",\"type\":\"u32\"},{\"name\":\"source_sequence\",\"type\":\"u64\"},{\"name\":\"received_tick_us\",\"type\":\"u64\"},{\"name\":\"receive_age_ms\",\"type\":\"u32\"},{\"name\":\"interval_start_tick_us\",\"type\":\"u64\"},{\"name\":\"interval_end_tick_us\",\"type\":\"u64\"},{\"name\":\"left_mps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"right_mps\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"left_pulse_count\",\"type\":\"u32\"},{\"name\":\"right_pulse_count\",\"type\":\"u32\"},{\"name\":\"left_age_ms\",\"type\":\"u32\"},{\"name\":\"right_age_ms\",\"type\":\"u32\"},{\"name\":\"left_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"right_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"direction_mismatch\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"event_time_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"receive_time_valid\",\"type\":\"u8\",\"allowed\":[0,1]}],\"payload_bytes\":75,\"notes\":[\"Physical front wheel decoder only; no CAN/GNSS/selected vehicle speed.\",\"Pulse counts wrap uint32 within source epoch; ADC sample sequence and software DMA receive tick identify the snapshot.\"],\"id\":18,\"enabled\":true,\"protobuf_max_payload_bytes\":112,\"raw_bytes\":146,\"wire_max_bytes\":148},{\"id\":19,\"name\":\"RAW_MAG\",\"rate_hz\":10,\"enabled\":true,\"fields\":[{\"name\":\"source_id\",\"type\":\"u16\",\"allowed\":[20]},{\"name\":\"counter_epoch\",\"type\":\"u32\"},{\"name\":\"source_epoch\",\"type\":\"u32\"},{\"name\":\"source_sequence\",\"type\":\"u64\"},{\"name\":\"received_tick_us\",\"type\":\"u64\"},{\"name\":\"receive_age_ms\",\"type\":\"u32\"},{\"name\":\"mag_x_ut\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"mag_y_ut\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"mag_z_ut\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"raw_valid\",\"type\":\"u8\",\"allowed\":[0,1]},{\"name\":\"receive_time_valid\",\"type\":\"u8\",\"allowed\":[0,1]}],\"payload_bytes\":44,\"notes\":[\"Original YB raw-packet magnetic axes in microtesla; scale raw int16 * 800 / 32767. No calibration or Euler heading applied.\",\"Shares source20 and original counter/source epochs, source_sequence and received_tick_us with RAW_IMU from the same raw packet. Independent10Hz report cadence does not create a sensor sequence.\",\"raw_valid means packet and software receipt validity only; magnetic calibration, mounting, declination, physical event time and true-north qualification remain unknown.\"]},{\"id\":249,\"name\":\"BOOT_ENTER_REQ\",\"rate_hz\":0,\"header_bytes\":22,\"direction\":\"host_to_mcu\",\"fields\":[{\"name\":\"request_nonce\",\"type\":\"bytes16\"}],\"payload_bytes\":16,\"enabled\":true,\"notes\":[\"Explicit maintenance request bound to current MCU boot nonce; no GNSS, UTC or motion precondition.\"],\"protobuf_max_payload_bytes\":18,\"raw_bytes\":44,\"wire_max_bytes\":46},{\"id\":250,\"name\":\"BOOT_ENTER_ACK\",\"rate_hz\":0,\"header_bytes\":22,\"direction\":\"mcu_to_host\",\"fields\":[{\"name\":\"request_nonce\",\"type\":\"bytes16\"},{\"name\":\"status\",\"type\":\"u8\",\"allowed\":[0]}],\"payload_bytes\":17,\"enabled\":true,\"notes\":[\"ACCEPTED=0; reset only after this exact acknowledgement physically completes.\"],\"protobuf_max_payload_bytes\":20,\"raw_bytes\":46,\"wire_max_bytes\":48},{\"id\":20,\"name\":\"POWER_SAMPLE_REQ\",\"rate_hz\":0,\"enabled\":true,\"direction\":\"host_to_mcu\",\"fields\":[{\"name\":\"request_nonce\",\"type\":\"bytes16\"}],\"payload_bytes\":16,\"notes\":[\"On-demand PC1/J1.7 supply ADC request, bound to current MCU boot nonce in the normal30B envelope. The nonzero request nonce identifies one host transaction, not a requested voltage or channel.\",\"No autonomous MCU sampling schedule. Same pending nonce does not start another conversion; the most recent completed nonce returns its original sample tick.\"]},{\"id\":21,\"name\":\"POWER_SAMPLE\",\"rate_hz\":0,\"enabled\":true,\"direction\":\"mcu_to_host\",\"fields\":[{\"name\":\"echo_nonce\",\"type\":\"bytes16\"},{\"name\":\"status\",\"type\":\"u8\",\"enum\":\"power_status\",\"allowed\":[0,1,2,3,4,5,6,7,8]},{\"name\":\"sample_tick_us\",\"type\":\"u64\"},{\"name\":\"input_voltage_v\",\"type\":\"f32\",\"allow_nan\":true,\"allow_infinity\":false},{\"name\":\"raw_pc1\",\"type\":\"u16\"},{\"name\":\"raw_ref\",\"type\":\"u16\"},{\"name\":\"vdda_mv\",\"type\":\"u16\"},{\"name\":\"resolution_bits\",\"type\":\"u8\",\"allowed\":[16]}],\"payload_bytes\":36,\"notes\":[\"Only status OK qualifies input_voltage_v; non-OK requires NaN. A failure never means zero volts. Divider reconstruction uses100k/10k=11 and the same request ADC3 VREFINT measurement with factory calibration.\",\"sample_tick_us is the monotonic foreground observation of this conversion completion, not physical aperture or qualified UTC. Replayed cached responses retain this original tick.\",\"vdda_mv is the VREFINT-derived ADC reference estimate; it equals VDDA where board VREF+ and VDDA share the same rail. Raw counts and nominal divider do not prove resistance tolerance or calibrated total measurement accuracy.\",\"Only the most recently completed request nonce is cached. An evicted older nonce is a new explicit command; hosts never reuse nonces and accept only current in-flight boot/nonce.\"]}],\"rules\":[\"Canonical floating NaN denotes absent numeric independently of validity. Finite source f32/f64 precision is preserved.\",\"HELLO authoritative full128 boot nonce plus boot_valid; telemetry with unavailable identity may be observed but not time-qualified.\",\"POSE schema reserved but not published in this cutover; no new message rate or fake acquisition time.\",\"CLOCK_REF maps TIM2 to TAI only with same-source integer-second proof; unknown uncertainty stays unknown. reference_id10 is front F9P_A PPS on PA15 and USART2 labels.\",\"TIMED_STATE is an immutable fusion evaluation sidecar with exact LOC/HEAD attempt sequence references; sensor records describe actual consumed inputs, not latest observations.\",\"Event PACKET_VALIDATED means decoder validation, never acquisition. Leap state -1 deletion, 0 normal, 1 insertion, 2 unknown.\",\"Wire version3. Normal header30B: version8,kind8,boot_nonce128,per-kind attempt sequence32,extended TIM2 report_tick_us64; little endian.\",\"Probe header22B omits report counter; COBS raw length supplies payload length for every kind.\",\"COBS plus delimiter0; CRC32C Castagnoli reflected0x82F63B78 init/xorFFFFFFFF covers complete raw header and protobuf payload.\",\"PROBE_REQ kind240: header nonce=host session128,seq=requestID; empty message. Host h1 is never serialized.\",\"PROBE_REPLY kind241: header nonce=MCU boot128,seq=echo requestID; full echo host nonce, fixed64 m2, uint32 m3_delta_us<=200000. Checked m3=m2+delta.\",\"Reply transaction sequence is not a per-kind generation counter; session/unique in-flight request/TTL/consume-once reject replays.\",\"Every protobuf scalar and submessage is proto2 required, including false/zero/unknown. No fixed-payload or text wire fallback.\",\"Standard protobuf payloads additionally reject unknown/duplicate fields, missing required, wrong wire type, nonminimal/overflow varints, enum/bool/range errors, Inf, invalid fixed bytes or ASCII.\",\"Canonical fixed-LE offsets/payload_bytes exist only for in-process typed adapters; protobuf_max_payload_bytes and raw_bytes/wire_max_bytes define actual UART maxima.\",\"A boot/session or counter/reference/mapping epoch mismatch invalidates the corresponding time proof; never infer physical acquisition or UTC validity from packet receipt.\",\"COARSE_UTC_SEED242 uses the22B transaction header. It references one actual-TX probe ledger by full MCUboot/header request ID/full host nonce and is consumed once; interval width<1e9ns, signed upper bound checked, mathematical UTC floor endpoints must agree. It does not set clocks or authorize movement and does not qualify total timing uncertainty.\",\"All relay frame headers retain complete MCUboot nonce; relaynonce is complete128-bit PB field for all session messages. STATUS has no active relay identity and uses normal30B header.\",\"OPEN must match current target_epoch; every accepted-session close/fault invalidation advances target_epoch, never wrap; same OPEN duplicate is idempotent and never resets frame deadline. Closed epoch cannot re-open even under same MCUboot.\",\"Initial OPEN and CLOSE use sequence0. OPEN with nonzero sequence is a host-liveness heartbeat: only an active identical relaynonce/current targetepoch/fixed GPIO source/fresh role and configuration proof may accept it; strictly increasing IDs renew the unchanged3s lease, identical IDs ACK without renewal, older IDs reject, IDs never wrap. Heartbeat ACK echoes ID with IDLE/off0/current slot credit; the host schedules heartbeat only with no frame and requires credit64 and never means RTCM TC. RTCM frameID starts1; ACK phase/state and immutable nonce/epoch/ID gates distinguish it from heartbeat control.\",\"single complete1029B RTCM3 slot;data1..64;offset+len<=total;target_epoch/session/currentnextoffset exact;1fragment credit;CRC24Q entireframe validated before GNSSUART;duplicates identical may ACK without extending original TTL or retransmitting UART.\",\"IDLE open ready;ASSEMBLING acceptedpartial;QUEUED/SENDING credit0;UART_COMPLETE only HALTC success, original frame/epoch/nonce immutable. UART_COMPLETE is not GNSSdecoder acceptance or fused correction.\",\"Only fixed GPIO source10 target fresh original receiverPVT;sequence/iTOW/time/source/epoch and receive-age preserved;not fused LOC, not physical acquisition timing or qualified host UTC.\",\"CLOSE requires matching MCUboot and active or most-recent retired relaynonce; advance epoch at most once, return CLOSED/sequence0 in the original session targetepoch on every retry, including after idle expiry. It never closes a different new nonce or aborts an on-UART frame; actualTC retains originalcontext. Native disconnect/MCUboot change clears IPC/frame ledgers.\",\"GNSS_GGA invalidation is atomic: pvt_valid=false requires empty gga; pvt_valid=true requires1..128 bytes. Receiver UID is raw SEC-UNIQID five bytes in payload order.\",\"Bounded blob canonical adapter is little-endian uint16 actual length followed by fixed capacity zero padding, never padded on wire.\",\"Relay transaction header22B except GNSS_RELAY_STATUS247 normal30B; public GNSS source IDs10/11. Route target_epoch is distinct from source/configuration epochs.\",\"GNSS_CONFIG_AUDIT14 rotates sixteen source/group snapshots at total1Hz; each key readback has independent epoch/status/age. Read-only audits use sole relay UART owner, one query at a time, never delay queued RTCM while awaiting reply, and never gate navigation or ready proof.\",\"Relay roles are fixed by H743 GPIO wiring: source10 A USART2 PA2/PA3 is the moving-base/NTRIP target; source11 B USART3 PB10/PB11 is the rover. Fresh role/configuration/source and target epochs gate admission; receiver UID is optional diagnostic data and never selects or authorizes a route.\",\"relay_proof_flags.IDENTITY_VALID retains its historical wire-compatible name and value1, but bit0 means only optional SEC-UNIQID diagnostic presence. It is not verified identity, authentication, a configuration proof, or a required ready bit. Nonzero, zero, duplicate or changed UIDs do not select a role or block ready proof.\",\"POWER_SAMPLE_REQ20 and POWER_SAMPLE21 use ordinary30B headers. Requests match the current nonzero MCUboot nonce and use nonzero128-bit transaction nonces. Sampling occurs only after an accepted host request, with one in-flight ADC owner.\",\"POWER_SAMPLE status0 means valid finite nonnegative input voltage; other statuses carry NaN. Cache retransmission retains the original completion tick; host age includes response header clock minus sample tick plus elapsed host receipt time. HELLO capability bit2(4) advertises on-demand power support independently of GNSS fix, PPS or raw-source readiness.\"],\"source_ids\":{\"H743_FUSED\":1,\"CAMERA\":2,\"LIDAR_POINTS\":3,\"LIDAR_IMU\":4,\"F9P_A\":10,\"F9P_B\":11,\"IMU_RAW\":20,\"IMU_EULER\":21,\"PHYSICAL_WHEEL\":30,\"CAN_WHEEL\":31},\"payload_encoding\":\"google_protobuf_proto2_required\",\"canonical_payload_layout\":\"internal_only_fixed_le_never_received_as_wire\",\"probe_header_bytes\":22,\"probe_header_format\":\"<BB16sI\",\"probe_residence_max_us\":200000,\"transaction_kinds\":[240,241,242,243,244,245,246,248,249,250],\"relay_proof_flags\":{\"IDENTITY_VALID\":1,\"PROOF_VALID\":2,\"RTCM_INPUT\":4,\"UBX_INPUT\":8,\"UBX_OUTPUT\":16,\"MOVING_OUTPUT\":32,\"TARGET_READY\":64,\"PVT_VALID\":128},\"dual_gnss_reject_bits\":{\"VERSION\":1,\"HIGH_PRECISION_RANGE\":2,\"BASELINE_INSTALLATION\":4,\"ACCURACY_RANGE\":8,\"RECEIVER_REQUIRED_FLAGS\":16,\"REFERENCE_MISSING\":32,\"CARRIER\":64,\"INVALID_FIX_EPOCH\":128,\"EPOCH_TIMING\":256,\"EPOCH_ORDER\":512,\"SOURCE_DISCONTINUITY\":1024,\"FUSION_ACCURACY\":2048,\"STALE_RAW\":4096},\"heading_diag_flags\":{\"EVALUATION_TIME_VALID\":1,\"RAW_VALID\":2,\"EULER_VALID\":4,\"RAW_RECEIVE_TIME_VALID\":8,\"EULER_RECEIVE_TIME_VALID\":16,\"STATIC_YAW_HOLD\":32,\"CALIBRATED\":64}}";
+
+enum Wire_mode {
+  MODE_NO_SENSORS = 0;
+  MODE_GNSS_ONLY = 1;
+  MODE_IMU_ONLY = 2;
+  MODE_WHEEL_ONLY = 3;
+  MODE_GNSS_IMU = 4;
+  MODE_GNSS_WHEEL = 5;
+  MODE_IMU_WHEEL = 6;
+  MODE_FULL = 7;
+}
+
+enum Wire_wheel_source {
+  WHEEL_SOURCE_NONE = 0;
+  WHEEL_SOURCE_PHYSICAL = 1;
+  WHEEL_SOURCE_CAN = 2;
+}
+
+enum Wire_heading_source {
+  HEADING_SOURCE_NONE = 0;
+  HEADING_SOURCE_UNALIGNED = 1;
+  HEADING_SOURCE_IMU_ALIGNED = 2;
+  HEADING_SOURCE_DUAL_GNSS = 3;
+  HEADING_SOURCE_DUAL_REALIGNED = 4;
+  HEADING_SOURCE_DUAL_RECOVERING = 5;
+  HEADING_SOURCE_COURSE_INIT = 6;
+  HEADING_SOURCE_IMU_INITIAL = 7;
+  HEADING_SOURCE_IMU_PROVISIONAL = 8;
+  HEADING_SOURCE_IMU_MANUAL_COARSE = 9;
+}
+
+enum Wire_rtk_state {
+  RTK_STATE_NO_FIX = 0;
+  RTK_STATE_GNSS = 1;
+  RTK_STATE_RTK_FLOAT = 2;
+  RTK_STATE_RTK_FIXED = 3;
+}
+
+enum Wire_coord {
+  COORD_UNKNOWN = 0;
+  COORD_ENU = 1;
+}
+
+enum Wire_capture_mode {
+  CAPTURE_MODE_UNKNOWN = 0;
+  CAPTURE_MODE_tim2_ch1 = 1;
+}
+
+enum Wire_pps_source {
+  PPS_SOURCE_UNKNOWN = 0;
+  PPS_SOURCE_gps_pps = 1;
+}
+
+enum Wire_time_event {
+  TIME_EVENT_UNKNOWN = 0;
+  TIME_EVENT_RECEIPT = 1;
+  TIME_EVENT_STATE_EVALUATION = 2;
+  TIME_EVENT_EXPOSURE_START_DECLARED = 3;
+  TIME_EVENT_FRAME_END_DECLARED = 4;
+  TIME_EVENT_LIDAR_FIRST_POINT = 5;
+  TIME_EVENT_IMU_SAMPLE = 6;
+  TIME_EVENT_WHEEL_INTERVAL = 7;
+  TIME_EVENT_FSYNC_COMMAND = 8;
+  TIME_EVENT_GNSS_EPOCH = 9;
+  TIME_EVENT_PACKET_VALIDATED = 10;
+}
+
+enum Wire_time_quality {
+  TIME_QUALITY_UNKNOWN = 0;
+  TIME_QUALITY_ESTIMATE = 1;
+  TIME_QUALITY_TRANSPORT_BOUND = 2;
+  TIME_QUALITY_TOTAL_BOUND = 3;
+}
+
+enum Wire_clock_state {
+  CLOCK_STATE_UNSYNCED = 0;
+  CLOCK_STATE_ACQUIRING = 1;
+  CLOCK_STATE_LOCKED = 2;
+  CLOCK_STATE_HOLDOVER = 3;
+  CLOCK_STATE_FAULT = 4;
+}
+
+enum Wire_relay_state {
+  RELAY_STATE_IDLE = 0;
+  RELAY_STATE_ASSEMBLING = 1;
+  RELAY_STATE_UART_QUEUED = 2;
+  RELAY_STATE_UART_SENDING = 3;
+  RELAY_STATE_UART_COMPLETE = 4;
+  RELAY_STATE_REJECTED = 5;
+  RELAY_STATE_CLOSED = 6;
+}
+
+enum Wire_relay_reason {
+  RELAY_REASON_OK = 0;
+  RELAY_REASON_NOT_READY = 1;
+  RELAY_REASON_BUSY = 2;
+  RELAY_REASON_SESSION = 3;
+  RELAY_REASON_EPOCH = 4;
+  RELAY_REASON_LENGTH = 5;
+  RELAY_REASON_ORDER = 6;
+  RELAY_REASON_EXPIRED = 7;
+  RELAY_REASON_CRC = 8;
+  RELAY_REASON_TX_ERROR = 9;
+  RELAY_REASON_CLOCK = 10;
+  RELAY_REASON_IDENTITY = 11;
+  RELAY_REASON_DUPLICATE = 12;
+  RELAY_REASON_TX_STALLED = 13;
+}
+
+enum Wire_gnss_role {
+  GNSS_ROLE_UNKNOWN = 0;
+  GNSS_ROLE_MOVING_BASE = 1;
+  GNSS_ROLE_ROVER = 2;
+}
+
+enum Wire_gnss_audit_status {
+  GNSS_AUDIT_STATUS_UNKNOWN = 0;
+  GNSS_AUDIT_STATUS_WAITING = 1;
+  GNSS_AUDIT_STATUS_READBACK = 2;
+  GNSS_AUDIT_STATUS_TIMEOUT = 3;
+  GNSS_AUDIT_STATUS_MALFORMED = 4;
+  GNSS_AUDIT_STATUS_TX_ERROR = 5;
+}
+
+enum Wire_power_status {
+  POWER_STATUS_OK = 0;
+  POWER_STATUS_BUSY = 1;
+  POWER_STATUS_TIMEOUT = 2;
+  POWER_STATUS_ADC_ERROR = 3;
+  POWER_STATUS_INVALID_REFERENCE = 4;
+  POWER_STATUS_CALIBRATION_INVALID = 5;
+  POWER_STATUS_SATURATED = 6;
+  POWER_STATUS_CLOCK_ERROR = 7;
+  POWER_STATUS_UNAVAILABLE = 8;
+}
+
+message InputTime {
+  required uint32 source_id = 1;
+  required uint32 source_epoch = 2;
+  required uint64 source_sequence = 3;
+  required Wire_time_event event = 4;
+  required uint64 event_tick_us = 5;
+  required uint64 receive_tick_us = 6;
+  required uint64 interval_start_tick_us = 7;
+  required uint64 interval_end_tick_us = 8;
+  required bool event_time_valid = 9;
+  required bool physical_event_verified = 10;
+  required bool uncertainty_known = 11;
+  required uint64 uncertainty_ns = 12;
+}
+
+message HELLO {
+  required bool boot_valid = 1;
+  required bytes device_uid = 2;
+  required bytes build = 3;
+  required uint32 uart_baud = 4;
+  required uint32 tick_hz = 5;
+  required uint32 capabilities = 6;
+  required uint32 clock_provenance = 7;
+  required uint32 init_status = 8;
+}
+
+message LOCALIZATION {
+  required uint32 ts = 1;
+  required double lat = 2;
+  required double lon = 3;
+  required float x = 4;
+  required float y = 5;
+  required float alt = 6;
+  required float heading = 7;
+  required float speed = 8;
+  required float accuracy = 9;
+  required Wire_mode mode = 10;
+  required bool valid = 11;
+  required float dual_heading = 12;
+  required bool dual_valid = 13;
+  required float fused_heading = 14;
+  required Wire_coord coord = 15;
+  required bool position_valid = 16;
+  required bool speed_valid = 17;
+  required bool wheel_valid = 18;
+  required Wire_wheel_source wheel_source = 19;
+  required bool heading_valid = 20;
+  required bool fused_heading_valid = 21;
+  required bool absolute_position_valid = 22;
+  required uint32 rtk_status = 23;
+}
+
+message HEADING_FUSION {
+  required uint32 ts = 1;
+  required uint32 seq = 2;
+  required float imu = 3;
+  required float dual = 4;
+  required bool dual_valid = 5;
+  required uint32 dual_carr = 6;
+  required uint32 dual_age = 7;
+  required float error = 8;
+  required float fused = 9;
+  required Wire_heading_source source = 10;
+}
+
+message WHEEL {
+  required uint32 ts = 1;
+  required uint32 seq = 2;
+  required uint32 selected_ts = 3;
+  required uint32 selected_age = 4;
+  required bool selected_valid = 5;
+  required float FL = 6;
+  required float FR = 7;
+  required bool FL_VALID = 8;
+  required bool FR_VALID = 9;
+  required float PHYSICAL = 10;
+  required float CAN = 11;
+  required bool CAN_VALID = 12;
+  required float GNSS_SPEED = 13;
+  required bool GNSS_SPEED_VALID = 14;
+  required float OUT = 15;
+  required Wire_wheel_source SRC = 16;
+  required bool SINGLE = 17;
+  required float LR_DELTA = 18;
+  required float LR_RATIO = 19;
+  required bool LR_MISMATCH = 20;
+  required float PC_DELTA = 21;
+  required bool PC_MISMATCH = 22;
+  required bool SLIP_SUSPECTED = 23;
+  required uint32 SLIP_REASON = 24;
+}
+
+message NAV_DIAG {
+  required uint32 ts = 1;
+  required uint32 source = 2;
+  required bool dr = 3;
+  required bool continuous = 4;
+  required bool aligned = 5;
+  required uint32 alignment_source = 6;
+  required uint32 estimate_flags = 7;
+  required bool heading_reliable = 8;
+  required bool accuracy_current = 9;
+  required bool stationary = 10;
+  required bool static_hold = 11;
+  required bool static_degraded = 12;
+  required uint32 drift_reject = 13;
+  required bool origin_valid = 14;
+  required double origin_lat = 15;
+  required double origin_lon = 16;
+  required uint32 dr_age = 17;
+  required uint32 aiding_age = 18;
+  required float dr_distance = 19;
+  required bool limit = 20;
+  required uint32 recovery = 21;
+  required uint32 gnss_reject = 22;
+  required uint32 heading_reject = 23;
+  required uint32 time_gap = 24;
+  required uint32 reanchors = 25;
+  required uint32 debug_mask = 26;
+  required uint32 imu_age = 27;
+  required uint32 gnss_a_age = 28;
+  required uint32 gnss_b_age = 29;
+  required uint32 wheel_age = 30;
+  required float gnss_hacc_limit = 31;
+  required uint32 fusion_policy = 32;
+  required uint32 aid_level = 33;
+  required uint32 aid_target = 34;
+  required uint32 aid_interval = 35;
+  required uint32 corrections = 36;
+  required uint32 imu_reject = 37;
+  required bool static_yaw_hold = 38;
+  required bool wheel_slip = 39;
+  required bool wheel_dir_fault = 40;
+  required uint32 imu_raw_age = 41;
+  required uint32 imu_crc = 42;
+  required uint32 imu_timeout = 43;
+  required uint32 heading_aid_age = 44;
+  required uint32 heading_recovery = 45;
+  required float dual_acc = 46;
+  required float imu_yaw_bias = 47;
+  required float manual_yaw_err = 48;
+}
+
+message RUNTIME_DIAG {
+  required uint32 ts = 1;
+  required uint32 protocol = 2;
+  required bytes build = 3;
+  required uint32 tx_ok = 4;
+  required uint32 tx_full = 5;
+  required uint32 tx_stale = 6;
+  required uint32 tx_rate = 7;
+  required uint32 tx_invalid = 8;
+  required uint32 tx_error = 9;
+  required uint32 tx_age_max = 10;
+  required uint32 fusion_skip = 11;
+  required uint32 wheel_skip = 12;
+  required uint32 loc_skip = 13;
+  required uint32 report_skip = 14;
+  required uint32 rx_budget = 15;
+  required uint32 rx_overrun = 16;
+  required uint32 loop_us_max = 17;
+  required uint32 fusion_us_max = 18;
+  required uint32 dwt_invalid = 19;
+  required bool debug_build = 20;
+}
+
+message F9P_DIAG {
+  required uint32 A_BYTES = 1;
+  required uint32 A_PVT = 2;
+  required uint32 A_ERR = 3;
+  required uint32 A_RESTART = 4;
+  required uint32 A_AGE = 5;
+  required uint32 A_PVT_AGE = 6;
+  required uint32 B_BYTES = 7;
+  required uint32 B_PVT = 8;
+  required uint32 B_ERR = 9;
+  required uint32 B_RESTART = 10;
+  required uint32 B_AGE = 11;
+  required uint32 B_PVT_AGE = 12;
+  required float A_HACC = 13;
+  required float B_HACC = 14;
+  required uint32 A_SV = 15;
+  required uint32 B_SV = 16;
+}
+
+message RTK_DIAG {
+  required uint32 A_pvt = 1;
+  required uint32 A_fix = 2;
+  required bool A_ok = 3;
+  required bool A_diff = 4;
+  required uint32 A_carr = 5;
+  required Wire_rtk_state A_state = 6;
+  required uint32 A_age = 7;
+  required uint32 B_pvt = 8;
+  required uint32 B_fix = 9;
+  required bool B_ok = 10;
+  required bool B_diff = 11;
+  required uint32 B_carr = 12;
+  required Wire_rtk_state B_state = 13;
+  required uint32 B_age = 14;
+}
+
+message DUAL_GNSS {
+  required uint32 count = 1;
+  required uint32 valid_count = 2;
+  required bool current_rel_valid = 3;
+  required bool current_heading_valid = 4;
+  required bool current_is_moving = 5;
+  required uint32 current_carr = 6;
+  required uint32 baseline_mm = 7;
+  required sint32 rel_heading_1e5deg = 8;
+  required sint32 vehicle_heading_1e5deg = 9;
+  required uint32 last_valid_carr = 10;
+  required uint32 age_ms = 11;
+  required bool fresh = 12;
+  required uint32 raw_count = 13;
+  required uint32 raw_flags = 14;
+  required uint32 raw_baseline_mm = 15;
+  required sint32 raw_rel_heading_1e5deg = 16;
+  required uint32 raw_acc_heading_1e5deg = 17;
+  required uint32 raw_itow_ms = 18;
+  required uint32 raw_age_ms = 19;
+  required uint32 reject_reason = 20;
+}
+
+message TIME_DIAG {
+  required uint32 ts = 1;
+  required uint32 pps_count = 2;
+  required uint32 pps_tick_ms = 3;
+  required uint32 pps_age_ms = 4;
+  required uint32 period_ms = 5;
+  required bool period_valid = 6;
+  required Wire_capture_mode capture_mode = 7;
+  required Wire_pps_source source = 8;
+  required bool utc_valid = 9;
+  required uint32 protocol = 10;
+  required uint32 pps_capture_us = 11;
+  required uint32 timer_hz = 12;
+  required uint32 timer_now_us = 13;
+  required uint32 period_us = 14;
+  required bool pps_seen = 15;
+  required bool pps_fresh = 16;
+  required uint32 overcapture = 17;
+  required uint32 period_reject = 18;
+  required bool timer_ready = 19;
+  required uint32 init_count = 20;
+  required uint32 pps_irq_delay_us = 21;
+}
+
+message POSE {
+  required uint32 ts = 1;
+  required float roll = 2;
+  required float pitch = 3;
+  required float yaw = 4;
+  required float velocity_x = 5;
+  required float velocity_y = 6;
+  required bool attitude_valid = 7;
+  required bool velocity_vector_valid = 8;
+}
+
+message CLOCK_REF {
+  required uint32 counter_epoch = 1;
+  required uint32 reference_id = 2;
+  required uint32 reference_epoch = 3;
+  required uint32 mapping_epoch = 4;
+  required uint64 map_sequence = 5;
+  required uint64 anchor_tick_us = 6;
+  required sfixed64 anchor_tai_ns = 7;
+  required uint32 tick_hz = 8;
+  required sint64 rate_correction_ppb = 9;
+  required bool rate_bound_known = 10;
+  required uint32 rate_error_ppb = 11;
+  required uint64 valid_from_tick_us = 12;
+  required uint64 valid_until_tick_us = 13;
+  required bool tai_valid = 14;
+  required bool utc_valid = 15;
+  required sint32 tai_minus_utc_s = 16;
+  required sint32 leap_state = 17;
+  required bool uncertainty_known = 18;
+  required uint64 uncertainty_ns = 19;
+  required Wire_time_quality qualification = 20;
+  required Wire_clock_state state = 21;
+  required uint32 reason_flags = 22;
+  required uint32 pps_sequence = 23;
+  required uint32 association_streak = 24;
+  required uint32 source_epoch = 25;
+  required uint64 timegps_sequence = 26;
+  required uint64 timtp_sequence = 27;
+  required sint32 raw_qerr_ps = 28;
+  required bool qerr_valid = 29;
+  required bool integer_second_qualified = 30;
+}
+
+message TIMED_STATE {
+  required uint32 localization_sequence = 1;
+  required uint32 heading_sequence = 2;
+  required uint64 pose_sequence = 3;
+  required uint64 evaluation_tick_us = 4;
+  required uint32 counter_epoch = 5;
+  required uint32 origin_epoch = 6;
+  required bool origin_valid = 7;
+  required double origin_lat = 8;
+  required double origin_lon = 9;
+  required bool continuous = 10;
+  required bool heading_reliable = 11;
+  required uint32 estimate_flags = 12;
+  required uint64 map_sequence = 13;
+  required uint32 reference_epoch = 14;
+  required uint32 mapping_epoch = 15;
+  required bool tai_valid = 16;
+  required sfixed64 tai_ns = 17;
+  required bool utc_valid = 18;
+  required bool input_time_qualified = 19;
+  required bool input_uncertainty_known = 20;
+  required uint64 input_uncertainty_ns = 21;
+  required InputTime imu_raw = 22;
+  required InputTime imu_euler = 23;
+  required InputTime wheel = 24;
+  required InputTime gnss_aid = 25;
+}
+
+message GNSS_CONFIG_AUDIT {
+  required uint32 source_id = 1;
+  required uint32 source_epoch = 2;
+  required uint32 group = 3;
+  required Wire_gnss_audit_status status = 4;
+  required uint32 age_ms = 5;
+  required uint32 valid_mask = 6;
+  required uint32 value0 = 7;
+  required uint32 value1 = 8;
+  required uint32 value2 = 9;
+  required uint32 value3 = 10;
+  required uint32 value4 = 11;
+  required uint32 value5 = 12;
+}
+
+message HEADING_DIAG {
+  required uint32 ts = 1;
+  required uint32 raw_ts = 2;
+  required uint32 euler_ts = 3;
+  required uint32 counter_epoch = 4;
+  required uint64 pose_sequence = 5;
+  required uint32 evaluation_age_us = 6;
+  required uint32 imu_source_epoch = 7;
+  required uint64 raw_sequence = 8;
+  required uint64 euler_sequence = 9;
+  required uint32 raw_receive_age_us = 10;
+  required uint32 euler_receive_age_us = 11;
+  required uint32 flags = 12;
+  required float gyro_x_rps = 13;
+  required float gyro_y_rps = 14;
+  required float gyro_z_rps = 15;
+  required float roll_rad = 16;
+  required float pitch_rad = 17;
+  required float raw_yaw_rate_dps = 18;
+  required float applied_yaw_rate_dps = 19;
+  required float turn_step_deg = 20;
+  required double raw_turn_deg = 21;
+  required double applied_turn_deg = 22;
+  required float cal_scale = 23;
+  required float cal_bias_dps = 24;
+  required uint32 cal_updates = 25;
+  required uint32 cal_rejected = 26;
+  required uint32 cal_window_count = 27;
+  required uint32 cal_stable_intervals = 28;
+}
+
+message PROBE_REQ {
+}
+
+message PROBE_REPLY {
+  required bytes echo_nonce = 1;
+  required fixed64 m2_tick_us = 2;
+  required uint32 m3_delta_us = 3;
+}
+
+message COARSE_UTC_SEED {
+  required bytes echo_host_nonce = 1;
+  required sfixed64 utc_lower_ns = 2;
+  required uint32 interval_width_ns = 3;
+}
+
+message GNSS_RELAY_OPEN {
+  required bytes relay_nonce = 1;
+  required bytes expected_uid = 2;
+  required uint32 target_epoch = 3;
+}
+
+message GNSS_RTCM_FRAGMENT {
+  required bytes relay_nonce = 1;
+  required uint32 target_epoch = 2;
+  required uint32 offset = 3;
+  required uint32 total_length = 4;
+  required uint32 remaining_ttl_ms = 5;
+  required bytes data = 6;
+}
+
+message GNSS_RELAY_ACK {
+  required bytes relay_nonce = 1;
+  required uint32 target_epoch = 2;
+  required uint32 next_offset = 3;
+  required uint32 credit_bytes = 4;
+  required Wire_relay_state state = 5;
+  required Wire_relay_reason reason = 6;
+}
+
+message GNSS_GGA {
+  required bytes relay_nonce = 1;
+  required uint32 target_epoch = 2;
+  required uint32 target_source_id = 3;
+  required bytes target_uid = 4;
+  required uint32 source_epoch = 5;
+  required uint32 configuration_sequence = 6;
+  required uint32 pvt_itow_ms = 7;
+  required uint64 pvt_received_tick_us = 8;
+  required uint32 pvt_receive_age_ms = 9;
+  required bool pvt_valid = 10;
+  required bytes gga = 11;
+}
+
+message GNSS_RELAY_STATUS {
+  required uint32 source_id = 1;
+  required uint32 source_epoch = 2;
+  required uint32 target_epoch = 3;
+  required bytes receiver_uid = 4;
+  required uint32 receiver_uart = 5;
+  required uint32 uart_baud = 6;
+  required uint32 proof_flags = 7;
+  required uint32 moving_rate = 8;
+  required uint32 configuration_sequence = 9;
+  required uint32 proof_age_ms = 10;
+  required Wire_gnss_role role = 11;
+  required Wire_relay_reason reason = 12;
+  required uint32 tx_completed_frames = 13;
+  required uint32 tx_failed_frames = 14;
+}
+
+message GNSS_RELAY_CLOSE {
+  required bytes relay_nonce = 1;
+}
+
+// Independent raw PVT observations for host estimation; no fusion admission implied.
+message GNSS_PVT {
+  required uint32 source_id = 1;
+  required uint32 counter_epoch = 2;
+  required uint32 source_epoch = 3;
+  required uint64 source_sequence = 4;
+  required uint32 itow_ms = 5;
+  required uint64 received_tick_us = 6;
+  required uint32 receive_age_ms = 7;
+  required double latitude_deg = 8;
+  required double longitude_deg = 9;
+  required double ellipsoid_height_m = 10;
+  required float velocity_east_mps = 11;
+  required float velocity_north_mps = 12;
+  required float velocity_up_mps = 13;
+  required float horizontal_accuracy_m = 14;
+  required float vertical_accuracy_m = 15;
+  required float speed_accuracy_mps = 16;
+  required uint32 fix_type = 17;
+  required uint32 rtk_status = 18;
+  required uint32 num_sv = 19;
+  required bool fix_ok = 20;
+  required bool differential = 21;
+  required bool position_valid = 22;
+  required bool velocity_valid = 23;
+  required bool receive_time_valid = 24;
+}
+
+message RAW_IMU {
+  required uint32 source_id = 1;
+  required uint32 counter_epoch = 2;
+  required uint32 source_epoch = 3;
+  required uint64 source_sequence = 4;
+  required uint64 received_tick_us = 5;
+  required uint32 receive_age_ms = 6;
+  required float accel_x_mps2 = 7;
+  required float accel_y_mps2 = 8;
+  required float accel_z_mps2 = 9;
+  required float gyro_x_rps = 10;
+  required float gyro_y_rps = 11;
+  required float gyro_z_rps = 12;
+  required bool raw_valid = 13;
+  required bool receive_time_valid = 14;
+}
+
+message RAW_WHEEL {
+  required uint32 source_id = 1;
+  required uint32 counter_epoch = 2;
+  required uint32 source_epoch = 3;
+  required uint64 source_sequence = 4;
+  required uint64 received_tick_us = 5;
+  required uint32 receive_age_ms = 6;
+  required uint64 interval_start_tick_us = 7;
+  required uint64 interval_end_tick_us = 8;
+  required float left_mps = 9;
+  required float right_mps = 10;
+  required uint32 left_pulse_count = 11;
+  required uint32 right_pulse_count = 12;
+  required uint32 left_age_ms = 13;
+  required uint32 right_age_ms = 14;
+  required bool left_valid = 15;
+  required bool right_valid = 16;
+  required bool direction_mismatch = 17;
+  required bool event_time_valid = 18;
+  required bool receive_time_valid = 19;
+}
+
+message BOOT_ENTER_REQ {
+  required bytes request_nonce = 1;
+}
+
+message BOOT_ENTER_ACK {
+  required bytes request_nonce = 1;
+  required uint32 status = 2;
+}
+
+message RAW_MAG {
+  required uint32 source_id = 1;
+  required uint32 counter_epoch = 2;
+  required uint32 source_epoch = 3;
+  required uint64 source_sequence = 4;
+  required uint64 received_tick_us = 5;
+  required uint32 receive_age_ms = 6;
+  required float mag_x_ut = 7;
+  required float mag_y_ut = 8;
+  required float mag_z_ut = 9;
+  required bool raw_valid = 10;
+  required bool receive_time_valid = 11;
+}
+
+message POWER_SAMPLE_REQ {
+  required bytes request_nonce = 1;
+}
+
+message POWER_SAMPLE {
+  required bytes echo_nonce = 1;
+  required Wire_power_status status = 2;
+  required uint64 sample_tick_us = 3;
+  required float input_voltage_v = 4;
+  required uint32 raw_pc1 = 5;
+  required uint32 raw_ref = 6;
+  required uint32 vdda_mv = 7;
+  required uint32 resolution_bits = 8;
+}

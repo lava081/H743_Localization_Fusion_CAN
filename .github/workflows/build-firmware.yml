@@ -1,0 +1,346 @@
+name: Build H743 Firmware
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build-firmware.yml'
+      - 'rust/**'
+      - 'profiles/**'
+      - 'protocol/**'
+      - 'tools/h743/build_factory_image.py'
+      - 'tools/h743/h743_boot_cli.py'
+      - 'tools/h743/package_release.py'
+      - 'tools/h743/probe_rs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build-mcu-firmware:
+    name: STM32H743 Firmware & ELF Audits
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve firmware version and release tag
+        id: meta
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 - << 'PY'
+          import pathlib, tomllib
+          data = tomllib.loads(pathlib.Path("rust/Cargo.toml").read_text())
+          print(data["workspace"]["package"]["version"])
+          PY
+          )
+          SHORT_SHA="${GITHUB_SHA::7}"
+          RELEASE_TAG="${VERSION}-${SHORT_SHA}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install ARM binutils
+        run: |
+          set -euo pipefail
+          if ! command -v arm-none-eabi-objcopy >/dev/null 2>&1; then
+            sudo rm -f /var/lib/man-db/auto-update
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends binutils-arm-none-eabi
+          fi
+          arm-none-eabi-objcopy --version | head -n 1
+
+      - name: Cache Python ELF Reset emulation environment
+        id: cache-pyaudit
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/h743-pyaudit-venv
+          key: h743-pyaudit-ubuntu2404-v1
+
+      - name: Prepare Python ELF Reset emulation environment
+        if: steps.cache-pyaudit.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          python3 -m venv ~/.cache/h743-pyaudit-venv
+          ~/.cache/h743-pyaudit-venv/bin/pip install --quiet --disable-pip-version-check pyelftools==0.31 unicorn==2.1.1
+
+      - name: Cache Rust 1.94.0 toolchain and Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.rustup/toolchains/1.94.0-x86_64-unknown-linux-gnu
+            ~/.rustup/update-hashes
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            build/deps
+          key: h743-rust-1.94.0-deps-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock', 'rust/vendor/**') }}
+          restore-keys: |
+            h743-rust-1.94.0-deps-
+
+      - name: Install pinned Rust 1.94.0 toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.94.0 --profile minimal --target thumbv7em-none-eabihf --component rustfmt clippy
+          rustup +1.94.0 show
+
+      - name: Verify Protobuf contract, host checks, and Clippy lints
+        run: |
+          set -euo pipefail
+          python3 rust/proto/tools/generate.py --check
+          ./rust/cargo.sh check --locked --target x86_64-unknown-linux-gnu --workspace --lib
+          ./rust/cargo.sh clippy --locked --target x86_64-unknown-linux-gnu --workspace --lib -- -D warnings
+          ./rust/cargo.sh clippy --locked -p h743-platform -p h743-boot -p h743-app-a -p h743-app-b --features firmware -- -D warnings
+
+      - name: Build, audit, and package Bootloader + per-vehicle APP_A/APP_B images
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.meta.outputs.version }}"
+          SHORT_SHA="${{ steps.meta.outputs.short_sha }}"
+          TAG="${{ steps.meta.outputs.release_tag }}"
+          STAGE="$PWD/build/release-stage"
+          RELEASE_DIR="$PWD/build/rust-target/thumbv7em-none-eabihf/release"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/boot" "$STAGE/profiles" "$PWD/build/ci-bundles"
+
+          DEFAULT_PROF="$PWD/profiles/sd8.json"
+          DEFAULT_SHA=$(sha256sum "$DEFAULT_PROF" | cut -d' ' -f1)
+          WHEEL_PROFILE="$DEFAULT_PROF" WHEEL_PROFILE_SHA256="$DEFAULT_SHA" \
+            ./rust/cargo.sh build --locked --release -p h743-boot --features firmware
+
+          cp "$RELEASE_DIR/h743-boot" "$STAGE/boot/h743-boot.elf"
+          arm-none-eabi-objcopy -O binary "$RELEASE_DIR/h743-boot" "$STAGE/boot/h743-boot.bin"
+          python3 rust/platform/audit_elf.py \
+            --toolbin /usr/bin \
+            --images "$RELEASE_DIR" \
+            --image boot \
+            --output "$PWD/build/audit-boot"
+          cp "$PWD/build/audit-boot/elf-audit.json" "$STAGE/boot/elf-audit.json"
+
+          for prof in "$PWD"/profiles/*.json; do
+            veh=$(basename "$prof" .json)
+            prof_sha=$(sha256sum "$prof" | cut -d' ' -f1)
+            echo "=== Building profile: ${veh} (${prof_sha}) ==="
+            WHEEL_PROFILE="$prof" \
+            WHEEL_PROFILE_SHA256="$prof_sha" \
+            H743_BUILD="h743-collector-${VERSION}-${SHORT_SHA}-${veh}" \
+            H743_BUILD_APP_B="h743-app-b-${VERSION}-${SHORT_SHA}-${veh}" \
+              ./rust/cargo.sh build --locked --release -p h743-app-a -p h743-app-b --features firmware
+
+            pdir="$STAGE/profiles/${veh}"
+            mkdir -p "$pdir"
+            cp "$prof" "$pdir/profile.json"
+
+            python3 - "$RELEASE_DIR" "$prof_sha" "$pdir/wheel_geometry_receipt.json" << 'PY'
+          import json, pathlib, shutil, sys
+          rel_dir = pathlib.Path(sys.argv[1])
+          expected_sha = sys.argv[2]
+          dst = pathlib.Path(sys.argv[3])
+          matches = []
+          for r in sorted((rel_dir / "build").glob("h743-collector-*/out/wheel_geometry_receipt.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+              data = json.loads(r.read_text())
+              if data.get("profile_sha256") == expected_sha:
+                  matches.append(r)
+          if not matches:
+              raise SystemExit(f"missing wheel_geometry_receipt.json for {expected_sha}")
+          shutil.copyfile(matches[0], dst)
+          PY
+
+            python3 rust/platform/audit_elf.py \
+              --toolbin /usr/bin \
+              --images "$RELEASE_DIR" \
+              --output "$PWD/build/audit-${veh}"
+            cp "$PWD/build/audit-${veh}/elf-audit.json" "$pdir/elf-audit.json"
+
+            ~/.cache/h743-pyaudit-venv/bin/python rust/platform/startup_audit.py \
+              --images "$RELEASE_DIR" \
+              --output "$pdir/startup-audit.json"
+            if [ ! -f "$STAGE/boot/startup-audit.json" ]; then
+              cp "$pdir/startup-audit.json" "$STAGE/boot/startup-audit.json"
+            fi
+
+            cp "$RELEASE_DIR/h743-app-a" "$pdir/h743-app-a.elf"
+            cp "$RELEASE_DIR/h743-app-b" "$pdir/h743-app-b.elf"
+            arm-none-eabi-objcopy -O binary "$RELEASE_DIR/h743-app-a" "$pdir/h743-app-a.bin"
+            arm-none-eabi-objcopy -O binary "$RELEASE_DIR/h743-app-b" "$pdir/h743-app-b.bin"
+
+            python3 tools/h743/h743_boot_cli.py package \
+              --slot A --image "$pdir/h743-app-a.bin" --output "$pdir/h743-app-a.manifest.json"
+            python3 tools/h743/h743_boot_cli.py package \
+              --slot B --image "$pdir/h743-app-b.bin" --output "$pdir/h743-app-b.manifest.json"
+            python3 tools/h743/build_factory_image.py \
+              --boot "$STAGE/boot/h743-boot.bin" \
+              --app-a "$pdir/h743-app-a.bin" \
+              --output "$pdir/factory-boot-app-a.bin"
+          done
+
+          BUNDLE="$PWD/build/ci-bundles/h743-firmware-${TAG}.tar.gz"
+          python3 tools/h743/package_release.py \
+            --repo-root "$PWD" \
+            --stage-dir "$STAGE" \
+            --version "$VERSION" \
+            --commit "$GITHUB_SHA" \
+            --tag "$TAG" \
+            --output-tar "$BUNDLE"
+
+          for prof in "$PWD"/profiles/*.json; do
+            veh=$(basename "$prof" .json)
+            python3 tools/h743/h743_boot_cli.py plan --slot A --release-bundle "$BUNDLE" --profile "$veh" >/dev/null
+            python3 tools/h743/h743_boot_cli.py plan --slot B --release-bundle "$BUNDLE" --profile "$veh" >/dev/null
+          done
+
+      - name: Upload MCU firmware bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-mcu-firmware
+          path: build/ci-bundles/h743-firmware-${{ steps.meta.outputs.release_tag }}.tar.gz
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+
+  build-probe-rs:
+    name: probe-rs Boot Helper (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Cache compiled static h743-probe-rs bundle
+        id: cache-probe
+        uses: actions/cache@v6
+        with:
+          path: build/ci-bundles/probe-rs-${{ matrix.arch }}.tar.gz
+          key: h743-probe-rs-${{ matrix.arch }}-v1-${{ hashFiles('tools/h743/probe_rs/**') }}
+
+      - name: Install musl-tools and Rust 1.94.0
+        if: steps.cache-probe.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo rm -f /var/lib/man-db/auto-update
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends musl-tools build-essential pkg-config
+          rustup toolchain install 1.94.0 --profile minimal --target "${{ matrix.target }}"
+
+      - name: Cache Cargo registry for probe-rs
+        if: steps.cache-probe.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: h743-probe-rs-cargo-${{ matrix.arch }}-${{ hashFiles('tools/h743/probe_rs/Cargo.lock') }}
+
+      - name: Build and verify static h743-probe-rs helper
+        if: steps.cache-probe.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          CARGO_TARGET_DIR="$PWD/build/probe-rs-target" \
+            cargo +1.94.0 build --locked --release \
+            --target "${{ matrix.target }}" \
+            --manifest-path tools/h743/probe_rs/Cargo.toml
+
+          STAGE="$PWD/build/probe-stage-${{ matrix.arch }}"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE" "$PWD/build/ci-bundles"
+          cp "$PWD/build/probe-rs-target/${{ matrix.target }}/release/h743-probe-rs" "$STAGE/h743-probe-rs"
+          chmod 0755 "$STAGE/h743-probe-rs"
+          "$STAGE/h743-probe-rs" --describe > "$STAGE/describe.json"
+
+          python3 - "$STAGE/source-sha256.json" << 'PY'
+          import hashlib, json, pathlib, sys
+          base = pathlib.Path("tools/h743/probe_rs")
+          hashes = {
+              name: hashlib.sha256((base / name).read_bytes()).hexdigest()
+              for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src/main.rs")
+          }
+          pathlib.Path(sys.argv[1]).write_text(json.dumps(hashes, indent=2, sort_keys=True) + "\n")
+          PY
+
+          tar -czf "$PWD/build/ci-bundles/probe-rs-${{ matrix.arch }}.tar.gz" -C "$STAGE" \
+            h743-probe-rs describe.json source-sha256.json
+
+      - name: Upload probe-rs bundle artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ci-probe-rs-${{ matrix.arch }}
+          path: build/ci-bundles/probe-rs-${{ matrix.arch }}.tar.gz
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Firmware Release
+    needs:
+      - build-mcu-firmware
+      - build-probe-rs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download build bundles
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ci-*
+          path: build/ci-bundles
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.build-mcu-firmware.outputs.release_tag }}"
+          VERSION="${{ needs.build-mcu-firmware.outputs.version }}"
+          mkdir -p build/release-assets
+          cp "build/ci-bundles/h743-firmware-${TAG}.tar.gz" "build/release-assets/h743-firmware-${TAG}.tar.gz"
+          cp "build/ci-bundles/probe-rs-arm64.tar.gz" "build/release-assets/h743-probe-rs-linux-arm64-${TAG}.tar.gz"
+          cp "build/ci-bundles/probe-rs-x86_64.tar.gz" "build/release-assets/h743-probe-rs-linux-x86_64-${TAG}.tar.gz"
+          (cd build/release-assets && sha256sum *.tar.gz > "SHA256SUMS-${TAG}.txt")
+
+          shopt -s nullglob
+          ASSETS=(build/release-assets/*)
+          NOTES=$(cat <<EOF
+          Automated CI build for commit \`${GITHUB_SHA}\` (firmware version \`${VERSION}\`).
+
+          ### Release Assets
+          - \`h743-firmware-${TAG}.tar.gz\`: Audited STM32H743 \`Boot\` (\`0x08000000\`), per-vehicle \`APP_A\` / \`APP_B\` images (\`sd8\`, \`sd9\`), \`h743-slot-image-v1\` manifests, ELF section/SRAM-closure audits, Unicorn Cortex-M7 Reset emulation receipts, and offline factory layouts.
+          - \`h743-probe-rs-linux-arm64-${TAG}.tar.gz\` / \`h743-probe-rs-linux-x86_64-${TAG}.tar.gz\`: Static \`probe-rs=0.31.0\` host helpers for ST-Link Bootloader-only initial installation.
+          - \`SHA256SUMS-${TAG}.txt\`: SHA-256 checksums for all archives.
+          EOF
+          )
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+            gh release edit "${TAG}" --draft=false --latest
+          else
+            gh release create "${TAG}" "${ASSETS[@]}" \
+              --target "${GITHUB_SHA}" \
+              --title "${TAG}" \
+              --notes "${NOTES}" \
+              --latest
+          fi

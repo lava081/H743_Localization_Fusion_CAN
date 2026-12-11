@@ -82,15 +82,20 @@ def validate_sources(source, repository):
     if not root.is_absolute() or root.resolve() != root:
         raise B.Reject('canonical repository root required')
     files = manifest_files(source)
-    prefix = 'H743_Localization_Fusion_CAN_Final/'
+    if (root / 'rust/Cargo.toml').is_file():
+        prefix = ''
+    elif (root / 'H743_Localization_Fusion_CAN/rust/Cargo.toml').is_file():
+        prefix = 'H743_Localization_Fusion_CAN/'
+    else:
+        raise B.Reject('repository root lacks H743 rust workspace')
     required = {prefix + name for name in (
         'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/.cargo/config.toml',
         'rust/build.rs', 'rust/cargo.sh', 'rust/linker/boot.x', 'rust/boot/build.rs',
         'rust/boot/src/main.rs', 'rust/boot/src/lib.rs', 'rust/platform/src/board.rs',
         'rust/platform/src/boot.rs', 'rust/contract/src/lib.rs')}
-    for path in (root / prefix / 'rust').rglob('*'):
+    for path in (root / (prefix + 'rust')).rglob('*'):
         if (path.is_file() and path.suffix.lower() in SOURCE_SUFFIXES and
-                not {'target', 'examples', 'tests'} & set(path.relative_to(root / prefix).parts)):
+                not {'target', 'examples', 'tests'} & set(path.relative_to(root / prefix.rstrip('/')) if prefix else root.parts)):
             required.add(str(path.relative_to(root)))
     if not required <= set(files):
         raise B.Reject('MCU source inventory lacks production build inputs: ' + str(sorted(required - set(files))[:4]))

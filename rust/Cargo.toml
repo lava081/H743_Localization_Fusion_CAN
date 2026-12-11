@@ -3,6 +3,7 @@ resolver = "2"
 members = ["platform", "proto", "collector", "contract", "boot", "app_a", "app_b"]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
 
@@ -26,4 +27,4 @@ debug = 2
 panic = "abort"
 
 [patch.crates-io]
-embassy-stm32 = { path = "../../.runtime/deps/h743-rust/embassy-stm32-0.6.0" }
+embassy-stm32 = { path = "../build/deps/embassy-stm32-0.6.0" }

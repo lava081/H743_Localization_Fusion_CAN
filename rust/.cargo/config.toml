@@ -1,6 +1,6 @@
 [build]
 target = "thumbv7em-none-eabihf"
-target-dir = "../../../.runtime/build/h743-rust"
+target-dir = "../build/rust-target"
 
 [target.thumbv7em-none-eabihf]
 rustflags = ["-C", "target-cpu=cortex-m7", "-C", "link-arg=--nmagic", "-C", "link-arg=-Tlink.x"]

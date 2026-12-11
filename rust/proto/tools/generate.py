@@ -3,8 +3,8 @@
 Run --check in CI. No Rust build dependencies or MCU allocation are required.
 """
 import hashlib,json,pathlib,re,sys
-ROOT=pathlib.Path(__file__).resolve().parents[4]
-PUB=ROOT/'yinxicar-tree-support-main/protocol/h743/v3'
+REPO=pathlib.Path(__file__).resolve().parents[3]
+PUB=REPO/'protocol/v3'
 SCHEMA=PUB/'schema.json'; PROTO=PUB/'h743.proto'
 schema=json.loads(SCHEMA.read_text()); proto=PROTO.read_text()
 kinds={k['name']:k for k in schema['kinds']}

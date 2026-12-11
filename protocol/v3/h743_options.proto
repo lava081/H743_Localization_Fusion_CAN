@@ -1,0 +1,9 @@
+syntax = "proto2";
+// Imported by the sole contract: protocol/h743/v3/h743.proto.
+package h743.contract;
+import "google/protobuf/descriptor.proto";
+// Application domain/ranges and the internal canonical adapter are co-located
+// with the standard protobuf messages. This option never changes protobuf wire.
+extend google.protobuf.FileOptions {
+  optional string logical_schema_json = 51000;
+}

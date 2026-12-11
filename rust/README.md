@@ -16,22 +16,21 @@ the missing license file. The retired HAL is not retained in the active tree.
 No build command writes a device.
 
 The pinned toolchain is Rust 1.94.0, `thumbv7em-none-eabihf`. `cargo.sh` uses the
-user's `$HOME/.rustup` and `$HOME/.cargo` toolchain/cache directories, with build
-outputs isolated in `.runtime/build/h743-rust`; it does not edit shell profiles
+caller's `RUSTUP_HOME` / `CARGO_HOME` toolchain/cache directories, with build
+outputs isolated in `build/rust-target`; it does not edit shell profiles
 or use source `target/`. Before invoking Cargo it verifies the pinned
-`embassy-stm32-0.6.0.crate` in that cache and materializes its USART RX fix under
-`.runtime/deps/h743-rust/embassy-stm32-0.6.0`. The complete dependency tree and
+`embassy-stm32-0.6.0.crate` (from Cargo cache or `static.crates.io` verified by
+SHA-256) and materializes its USART RX fix under
+`build/deps/embassy-stm32-0.6.0`. The complete dependency tree and
 `h743-origin.json` receipt are checked on every invocation. The tracked inputs
 are `vendor/prepare_embassy.py`, the complete `vendor/rx_status_flags.rs` helper
 and `licenses/Embassy-MIT.txt`; the full upstream HAL is a build dependency.
-If the crate cache is missing, run `cargo info embassy-stm32@0.6.0 --registry
-crates-io` outside this workspace once. Subsequent builds work offline.
 
 ```
-./cargo.sh check --offline --locked -p h743-platform
-./cargo.sh check --offline --locked --target aarch64-unknown-linux-gnu --workspace --lib
-WHEEL_PROFILE=/selected/profile.json WHEEL_PROFILE_SHA256=<expected-sha256> \
-  ./cargo.sh build --offline --locked --release -p h743-boot -p h743-app-a -p h743-app-b --features firmware
+./cargo.sh check --locked -p h743-platform
+./cargo.sh check --locked --target x86_64-unknown-linux-gnu --workspace --lib
+WHEEL_PROFILE=../profiles/sd8.json WHEEL_PROFILE_SHA256=<expected-sha256> \
+  ./cargo.sh build --locked --release -p h743-boot -p h743-app-a -p h743-app-b --features firmware
 ```
 
 Release builds require an explicitly selected `WHEEL_PROFILE` and its expected
@@ -130,9 +129,9 @@ maintenance/NTRIP retries, with no dropped required observations or rate cuts.
 origins/capacities, D2 DMA alignment, hashes, and SRAM flash-writer calls. Example:
 
 ```
-python3 platform/audit_elf.py --toolbin /path/to/arm-none-eabi/bin \
-  --images ../../.runtime/build/h743-rust/thumbv7em-none-eabihf/release \
-  --output ../../.runtime/evidence/h743-rust-platform/final-elf-audit
+python3 platform/audit_elf.py --toolbin /usr/bin \
+  --images ../build/rust-target/thumbv7em-none-eabihf/release \
+  --output ../build/final-elf-audit
 ```
 
 The workspace does not grant a new license to preexisting project code. The

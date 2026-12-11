@@ -43,5 +43,4 @@
 - 区分源码实现、离线验证、现场运行、代表性负载与实车运动精度。静止无轮脉冲时不伪造方向或
   kinematic valid；短窗口、hAcc、CRC 或 mock 不能证明整车厘米级精度。
 
-共享根目录为 `/home/nvidia/Intelligent-Autonomous-Vehicle`。私密配置、构建、候选与证据仅放
-根 `.runtime/`；不依赖回收站/历史临时路径，不提交凭据或产物。
+本仓库支持独立构建并由 GitHub Actions 自动产出经审计的 Release 固件包（`h743-firmware-<tag>.tar.gz`）与静态 `h743-probe-rs` 烧录后端；整车项目主机端不保留本地交叉编译链与构建中间产物，直接消费 GitHub Release 产物。本地构建输出仅放被忽略的 `build/`，私密配置与现场证据不提交入库。

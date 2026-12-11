@@ -19,6 +19,7 @@ from pathlib import Path
 import select
 import socket
 import struct
+import tarfile
 import sys
 import termios
 import time
@@ -267,13 +268,9 @@ class Image:
                 'reset_vector': self.reset}
 
 
-def load_image(path: Path, slot: str, expected_sha256: str | None = None,
-               manifest_path: Path | None = None) -> Image:
+def _validate_image_bytes(data: bytes, slot: str, expected_sha256: str | None = None,
+                          supplied_manifest: dict | None = None) -> Image:
     _, origin, capacity = SLOTS[slot]
-    # Refuse oversize inputs before loading. The immutable bytes are reused for
-    # preflight, hashing and transfer, avoiding a pathname re-read after erase.
-    with path.open('rb') as stream:
-        data = stream.read(capacity + 1)
     if not 8 <= len(data) <= capacity:
         raise BootError(f'image must contain 8..{capacity} bytes for APP_{slot}')
     msp, reset = struct.unpack_from('<II', data)
@@ -283,17 +280,91 @@ def load_image(path: Path, slot: str, expected_sha256: str | None = None,
         raise BootError(f'reset vector is outside APP_{slot} image; build for this slot')
     digest = hashlib.sha256(data).hexdigest()
     if expected_sha256 is not None and digest != expected_sha256.lower():
-        raise BootError('image SHA256 differs from --sha256')
+        raise BootError('image SHA256 differs from expected SHA256')
     image = Image(slot, data, digest, crc32c(data), msp, reset)
+    if supplied_manifest is not None:
+        if not isinstance(supplied_manifest, dict) or any(
+                type(supplied_manifest.get(key)) is not type(value) or supplied_manifest.get(key) != value
+                for key, value in image.manifest().items()):
+            raise BootError('image manifest slot/origin/size/vector/hash mismatch')
+    return image
+
+
+def load_image(path: Path, slot: str, expected_sha256: str | None = None,
+               manifest_path: Path | None = None) -> Image:
+    _, _, capacity = SLOTS[slot]
+    # Refuse oversize inputs before loading. The immutable bytes are reused for
+    # preflight, hashing and transfer, avoiding a pathname re-read after erase.
+    with path.open('rb') as stream:
+        data = stream.read(capacity + 1)
+    supplied = None
     if manifest_path is not None:
         if manifest_path.stat().st_size > 4096:
             raise BootError('image manifest exceeds 4096 bytes')
         supplied = json.loads(manifest_path.read_text())
-        if not isinstance(supplied, dict) or any(
-                type(supplied.get(key)) is not type(value) or supplied.get(key) != value
-                for key, value in image.manifest().items()):
-            raise BootError('image manifest slot/origin/size/vector/hash mismatch')
-    return image
+    return _validate_image_bytes(data, slot, expected_sha256, supplied)
+
+
+def load_release_bundle_image(bundle: Path, profile: str, slot: str,
+                              expected_sha256: str | None = None) -> tuple[Image, dict]:
+    _, _, capacity = SLOTS[slot]
+    if bundle.is_dir():
+        def read_entry(rel: str, limit: int) -> bytes:
+            target = (bundle / rel).resolve()
+            if not target.is_relative_to(bundle.resolve()) or not target.is_file():
+                raise BootError(f'release bundle lacks regular file {rel}')
+            with target.open('rb') as fp:
+                raw = fp.read(limit + 1)
+            if len(raw) > limit:
+                raise BootError(f'release bundle member {rel} exceeds {limit} bytes')
+            return raw
+        meta = json.loads(read_entry('release-manifest.json', 262144))
+        if meta.get('schema') != 'h743-firmware-release-v1':
+            raise BootError('unsupported release bundle schema')
+        prof_entry = (meta.get('profiles') or {}).get(profile)
+        if not isinstance(prof_entry, dict):
+            raise BootError(f'release bundle has no profile {profile!r}')
+        slot_entry = (prof_entry.get('slots') or {}).get(slot)
+        if not isinstance(slot_entry, dict):
+            raise BootError(f'release bundle profile {profile!r} lacks slot {slot}')
+        data = read_entry(slot_entry['image'], capacity)
+        supplied = json.loads(read_entry(slot_entry['manifest'], 4096))
+    elif bundle.is_file():
+        with tarfile.open(bundle, 'r:gz') as tf:
+            members = {m.name.lstrip('./'): m for m in tf.getmembers() if m.isfile()}
+            if 'release-manifest.json' not in members or members['release-manifest.json'].size > 262144:
+                raise BootError('release bundle lacks valid release-manifest.json')
+            meta = json.loads(tf.extractfile(members['release-manifest.json']).read())
+            if meta.get('schema') != 'h743-firmware-release-v1':
+                raise BootError('unsupported release bundle schema')
+            prof_entry = (meta.get('profiles') or {}).get(profile)
+            if not isinstance(prof_entry, dict):
+                raise BootError(f'release bundle has no profile {profile!r}')
+            slot_entry = (prof_entry.get('slots') or {}).get(slot)
+            if not isinstance(slot_entry, dict):
+                raise BootError(f'release bundle profile {profile!r} lacks slot {slot}')
+            img_rel, man_rel = slot_entry.get('image', ''), slot_entry.get('manifest', '')
+            if img_rel not in members or man_rel not in members:
+                raise BootError('release bundle missing slot image or manifest member')
+            if members[img_rel].size > capacity or members[man_rel].size > 4096:
+                raise BootError('release bundle slot image or manifest exceeds bounds')
+            data = tf.extractfile(members[img_rel]).read(capacity + 1)
+            supplied = json.loads(tf.extractfile(members[man_rel]).read(4097))
+    else:
+        raise BootError(f'release bundle not found: {bundle}')
+
+    bundle_sha = slot_entry.get('sha256')
+    if not isinstance(bundle_sha, str):
+        raise BootError('release bundle slot entry lacks sha256')
+    if expected_sha256 is not None and expected_sha256.lower() != bundle_sha.lower():
+        raise BootError('image SHA256 differs from --sha256')
+    image = _validate_image_bytes(data, slot, bundle_sha, supplied)
+    return image, {
+        'release_tag': meta.get('release_tag'),
+        'release_commit': meta.get('commit'),
+        'profile': profile,
+        'profile_sha256': prof_entry.get('profile_sha256'),
+    }
 
 
 class BootClient:
@@ -559,7 +630,14 @@ def parser() -> argparse.ArgumentParser:
     for name in ('plan', 'package', 'flash'):
         command = commands.add_parser(name, aliases=['manifest'] if name == 'package' else [])
         command.add_argument('--slot', choices=tuple(SLOTS), required=True)
-        command.add_argument('--image', type=Path, required=True)
+        if name == 'package':
+            command.add_argument('--image', type=Path, required=True)
+        else:
+            source = command.add_mutually_exclusive_group(required=True)
+            source.add_argument('--image', type=Path, help='raw slot .bin image path')
+            source.add_argument('--release-bundle', type=Path,
+                                help='GitHub Actions Release h743-firmware-*.tar.gz archive or unpacked directory')
+            command.add_argument('--profile', help='vehicle geometry profile inside --release-bundle (e.g. sd8, sd9)')
         command.add_argument('--sha256', help='expected image SHA256, checked before opening the serial device')
         command.add_argument('--image-manifest', type=Path, help='optional h743-slot-image-v1 JSON sidecar')
         if name == 'flash':
@@ -595,8 +673,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
         image = None
+        release_meta = None
         if args.command in ('plan', 'manifest', 'package', 'flash'):
-            image = load_image(args.image, args.slot, args.sha256, args.image_manifest)
+            if getattr(args, 'release_bundle', None) is not None:
+                if not args.profile:
+                    raise BootError('--release-bundle requires --profile (e.g. --profile sd8)')
+                if args.image_manifest is not None:
+                    raise BootError('--image-manifest cannot be combined with --release-bundle')
+                image, release_meta = load_release_bundle_image(
+                    args.release_bundle, args.profile, args.slot, args.sha256)
+            else:
+                if getattr(args, 'profile', None):
+                    raise BootError('--profile requires --release-bundle')
+                image = load_image(args.image, args.slot, args.sha256, args.image_manifest)
         if args.command == 'plan':
             result = {**image.manifest(), 'device_opened': False,
                       'data_frames': math.ceil(len(image.data) / CHUNK),
@@ -659,6 +748,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 device = args.device if args.device is not None else DEFAULT_DEVICE
                 result = operate(device, args.app_baud or args.baud)
+        if release_meta is not None:
+            result.update(release_meta)
         if args.command in ('info', 'flash', 'run', 'abort'):
             result['boot_baud'] = args.baud
             if args.direct_enter:
