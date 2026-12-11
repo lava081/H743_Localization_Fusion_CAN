@@ -91,7 +91,7 @@ jobs:
       - name: Install pinned Rust 1.94.0 toolchain
         run: |
           set -euo pipefail
-          rustup toolchain install 1.94.0 --profile minimal --target thumbv7em-none-eabihf --component rustfmt clippy
+          rustup toolchain install 1.94.0 --profile minimal --target thumbv7em-none-eabihf --component rustfmt,clippy
           rustup +1.94.0 show
 
       - name: Verify Protobuf contract, host checks, and Clippy lints
