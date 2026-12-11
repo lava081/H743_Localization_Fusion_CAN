@@ -27,13 +27,13 @@ PB14 TX 送往主机 RX，主机 TX 经收发器送入 PB15 RX，并连接信号
 ```
 
 主机为 aarch64 时改用 `aarch64-unknown-linux-gnu`。推送至 `main` 的固件或构建输入变更由
-[`.github/workflows/build-firmware.yml`](.github/workflows/build-firmware.yml) 自动执行
-Protobuf 契约核对、主机与 ARM 严格 Clippy、统一 `Boot` / `APP_A` / `APP_B` Release 编译、
+[`.github/workflows/build-firmware.yml`](.github/workflows/build-firmware.yml) 自动并行执行
+Protobuf 契约核对、主机与 ARM 严格 Clippy、统一 `Boot` 与生产 `APP_A` Release 编译、
 `rust/platform/audit_elf.py` 段边界/SRAM 写入闭包审计与 `rust/platform/startup_audit.py`
-Cortex-M7 Reset 仿真，并将裸 ELF 产物（`h743-boot.elf`、`h743-app-a.elf`、`h743-app-b.elf`）
-直接发布到 GitHub Release（不打包压缩归档）。车端主机无需保留 Rust 或 `arm-none-eabi`
-编译工具链，`h743_boot_cli.py` 直接读取 `.elf` 完成串口分区更新，首次 ST-Link 烧录 Bootloader
-直接使用官方预构建 `probe-rs` 工具。
+Cortex-M7 Reset 仿真，并将裸 ELF 产物（`h743-boot.elf`、`h743-app-a.elf`）直接发布到
+GitHub Release（不打包压缩归档；`APP_B` 仅为临时实验槽模板，生产 Release 不编译发布）。
+车端主机无需保留 Rust 或 `arm-none-eabi` 编译工具链，`h743_boot_cli.py` 直接读取 `.elf`
+完成串口分区更新，首次 ST-Link 烧录 Bootloader 直接使用官方预构建 `probe-rs` 工具。
 
 ## 分区和升级
 

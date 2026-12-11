@@ -41,4 +41,4 @@
 - 区分源码实现、离线验证、现场运行、代表性负载与实车运动精度。静止无轮脉冲时不伪造方向或
   kinematic valid；短窗口、hAcc、CRC 或 mock 不能证明整车厘米级精度。
 
-本仓库支持独立构建并由 GitHub Actions 自动产出经审计的通用裸 ELF 固件（`h743-boot.elf`、`h743-app-a.elf`、`h743-app-b.elf`）直接发布至 GitHub Release；整车项目主机端不保留本地交叉编译链与构建中间产物，直接消费 Release ELF（首次 ST-Link 烧录使用官方预构建 `probe-rs`）。本地构建输出仅放被忽略的 `build/`，私密配置与现场证据不提交入库。
+本仓库支持独立构建并由 GitHub Actions 自动并行产出经审计的通用生产裸 ELF 固件（`h743-boot.elf`、`h743-app-a.elf`；`APP_B` 仅保留为临时实验槽模板，不纳入生产 Release 编译）直接发布至 GitHub Release；整车项目主机端不保留本地交叉编译链与构建中间产物，直接消费 Release ELF（首次 ST-Link 烧录使用官方预构建 `probe-rs`）。本地构建输出仅放被忽略的 `build/`，私密配置与现场证据不提交入库。

@@ -1,7 +1,7 @@
 # H743 Rust 维护工具
 
 日常更新只用 `h743_boot_cli.py`，Boot 线速默认 460800 8N1。它直接读取 GitHub Actions Release
-发布的裸 ELF（`h743-app-a.elf`、`h743-app-b.elf`，同样兼容裸 `.bin`），在纯 Python 标准库内
+发布的生产裸 ELF（`h743-app-a.elf`；实验槽 `--slot B` 同样支持自定义实验 ELF 或裸 `.bin`），在纯 Python 标准库内
 提取并校验 ARM `PT_LOAD` Flash 段、向量表、容量和 CRC32C，无需本地 `arm-none-eabi-objcopy`
 或任何交叉编译工具链。支持包清单、只读计划、Boot INFO、所选 APP 分片更新/CRC 重传/COMMIT/RUN
 及明确 ABORT，不写 Boot 或另一槽。

@@ -6,11 +6,25 @@ on:
       - main
     paths:
       - '.github/workflows/build-firmware.yml'
-      - 'rust/**'
+      - 'rust/Cargo.toml'
+      - 'rust/Cargo.lock'
+      - 'rust/rust-toolchain.toml'
+      - 'rust/.cargo/**'
+      - 'rust/build.rs'
+      - 'rust/cargo.sh'
+      - 'rust/vendor/**'
+      - 'rust/licenses/**'
+      - 'rust/linker/boot.x'
+      - 'rust/linker/app_a.x'
+      - 'rust/contract/**'
+      - 'rust/platform/**'
+      - 'rust/proto/**'
+      - 'rust/collector/**'
+      - 'rust/boot/**'
+      - 'rust/app_a/**'
       - 'protocol/**'
       - 'tools/h743/h743_boot_cli.py'
       - 'tools/h743/h743_flash_factory.py'
-      - 'tools/h743/build_factory_image.py'
   workflow_dispatch:
 
 permissions:
@@ -72,7 +86,7 @@ jobs:
           python3 rust/proto/tools/generate.py --check
           ./rust/cargo.sh check --locked --target x86_64-unknown-linux-gnu --workspace --lib
           ./rust/cargo.sh clippy --locked --target x86_64-unknown-linux-gnu --workspace --lib -- -D warnings
-          ./rust/cargo.sh clippy --locked -p h743-platform -p h743-boot -p h743-app-a -p h743-app-b --features firmware -- -D warnings
+          ./rust/cargo.sh clippy --locked -p h743-platform -p h743-boot -p h743-app-a --features firmware -- -D warnings
 
   build-boot:
     name: Build Bootloader ELF
@@ -88,7 +102,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: build/out/h743-boot.elf
-          key: h743-boot-elf-v1-${{ hashFiles('rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/.cargo/config.toml', 'rust/build.rs', 'rust/cargo.sh', 'rust/vendor/**', 'rust/licenses/**', 'rust/linker/boot.x', 'rust/contract/**', 'rust/platform/**', 'rust/boot/**') }}
+          key: h743-boot-elf-v1-${{ hashFiles('rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/.cargo/config.toml', 'rust/build.rs', 'rust/cargo.sh', 'rust/vendor/**', 'rust/licenses/**', 'rust/linker/boot.x', 'rust/contract/**', 'rust/platform/Cargo.toml', 'rust/platform/src/**', 'rust/boot/**') }}
 
       - name: Restore Rust 1.94.0 toolchain and Cargo registry
         if: steps.cache-boot.outputs.cache-hit != 'true'
@@ -122,26 +136,16 @@ jobs:
       - name: Upload h743-boot.elf artifact
         uses: actions/upload-artifact@v7
         with:
-          name: elf-boot
+          name: elf-h743-boot
           path: build/out/h743-boot.elf
           compression-level: 0
           overwrite: true
           if-no-files-found: error
 
-  build-app:
-    name: Build ${{ matrix.label }} ELF
+  build-app-a:
+    name: Build APP_A ELF
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - pkg: h743-app-a
-            bin: h743-app-a
-            label: APP_A
-          - pkg: h743-app-b
-            bin: h743-app-b
-            label: APP_B
 
     steps:
       - name: Checkout repository
@@ -166,7 +170,7 @@ jobs:
           set -euo pipefail
           rustup toolchain install 1.94.0 --profile minimal --target thumbv7em-none-eabihf
 
-      - name: Build ${{ matrix.bin }}.elf
+      - name: Build h743-app-a.elf
         run: |
           set -euo pipefail
           VERSION=$(python3 - << 'PY'
@@ -177,16 +181,15 @@ jobs:
           )
           SHORT_SHA="${GITHUB_SHA::7}"
           H743_BUILD="h743-collector-${VERSION}-${SHORT_SHA}" \
-          H743_BUILD_APP_B="h743-app-b-${VERSION}-${SHORT_SHA}" \
-            ./rust/cargo.sh build --locked --release -p "${{ matrix.pkg }}" --features firmware
+            ./rust/cargo.sh build --locked --release -p h743-app-a --features firmware
           mkdir -p build/out
-          cp "build/rust-target/thumbv7em-none-eabihf/release/${{ matrix.bin }}" "build/out/${{ matrix.bin }}.elf"
+          cp build/rust-target/thumbv7em-none-eabihf/release/h743-app-a build/out/h743-app-a.elf
 
-      - name: Upload ${{ matrix.bin }}.elf artifact
+      - name: Upload h743-app-a.elf artifact
         uses: actions/upload-artifact@v7
         with:
-          name: elf-${{ matrix.bin }}
-          path: build/out/${{ matrix.bin }}.elf
+          name: elf-h743-app-a
+          path: build/out/h743-app-a.elf
           compression-level: 0
           overwrite: true
           if-no-files-found: error
@@ -196,7 +199,7 @@ jobs:
     needs:
       - check-and-lint
       - build-boot
-      - build-app
+      - build-app-a
     runs-on: ubuntu-24.04
     timeout-minutes: 10
 
@@ -240,20 +243,22 @@ jobs:
           mkdir -p build/audit-inputs
           cp build/release-assets/h743-boot.elf build/audit-inputs/h743-boot
           cp build/release-assets/h743-app-a.elf build/audit-inputs/h743-app-a
-          cp build/release-assets/h743-app-b.elf build/audit-inputs/h743-app-b
 
           python3 rust/platform/audit_elf.py \
             --toolbin /usr/bin \
             --images build/audit-inputs \
+            --image boot \
+            --image app-a \
             --output build/elf-audit
 
           ~/.cache/h743-pyaudit-venv/bin/python rust/platform/startup_audit.py \
             --images build/audit-inputs \
+            --image boot \
+            --image app-a \
             --output build/elf-audit/startup-audit.json
 
           python3 tools/h743/h743_flash_factory.py --boot build/release-assets/h743-boot.elf
           python3 tools/h743/h743_boot_cli.py plan --slot A --image build/release-assets/h743-app-a.elf
-          python3 tools/h743/h743_boot_cli.py plan --slot B --image build/release-assets/h743-app-b.elf
 
       - name: Publish ELF files directly to GitHub Release
         env:
@@ -265,16 +270,14 @@ jobs:
           ASSETS=(
             build/release-assets/h743-boot.elf
             build/release-assets/h743-app-a.elf
-            build/release-assets/h743-app-b.elf
           )
-          SHA_LINES=$(cd build/release-assets && sha256sum h743-boot.elf h743-app-a.elf h743-app-b.elf)
+          SHA_LINES=$(cd build/release-assets && sha256sum h743-boot.elf h743-app-a.elf)
           NOTES=$(cat <<EOF
           Automated CI build for commit \`${GITHUB_SHA}\` (firmware version \`${VERSION}\`).
 
           ### Firmware ELF Images
           - \`h743-boot.elf\`: STM32H743 Bootloader (\`0x08000000\`, 128 KiB partition; flash initially via official prebuilt \`probe-rs\`).
           - \`h743-app-a.elf\`: Unified raw observation collector \`APP_A\` (\`0x08020000\`, 1664 KiB partition; flash over serial via \`h743_boot_cli.py flash --slot A --image h743-app-a.elf\`).
-          - \`h743-app-b.elf\`: Maintenance/diagnostic \`APP_B\` (\`0x081C0000\`, 256 KiB partition; flash over serial via \`h743_boot_cli.py flash --slot B --image h743-app-b.elf\`).
 
           ### SHA-256
           \`\`\`text

@@ -10,8 +10,8 @@ from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from unicorn import Uc,UcError,UC_ARCH_ARM,UC_MODE_THUMB,UC_MODE_MCLASS,UC_HOOK_CODE,UC_HOOK_MEM_INVALID
 from unicorn.arm_const import UC_ARM_REG_SP,UC_ARM_REG_XPSR,UC_ARM_REG_PC
-p=argparse.ArgumentParser();p.add_argument('--images',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--expect-failure',action='store_true');args=p.parse_args();records={}
-for name in ['boot','app-a','app-b']:
+p=argparse.ArgumentParser();p.add_argument('--images',type=Path,required=True);p.add_argument('--output',type=Path,required=True);p.add_argument('--image',action='append',choices=('boot','app-a','app-b'));p.add_argument('--expect-failure',action='store_true');args=p.parse_args();records={}
+for name in dict.fromkeys(args.image or ['boot','app-a','app-b']):
  path=args.images/f'h743-{name}';
  if not path.exists():path=path.with_suffix('.elf')
  with path.open('rb')as file:
